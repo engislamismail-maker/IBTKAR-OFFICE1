@@ -11,6 +11,7 @@ const DEFAULTS = {
     dailyCapUsd: 2,
     workStart: 8,
     workEnd: 17,
+    autoStart: true,     // البرنامج يفتح لوحده مع تشغيل الويندوز
   },
   chars: {},     // id -> { rules: [], skills: {}, emotion }
   chats: {},     // id -> [ { role, text, at, files } ]

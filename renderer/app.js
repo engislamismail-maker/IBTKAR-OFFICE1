@@ -421,7 +421,7 @@ function openReportModal() {
 function openSettings() {
   const s = S.settings;
   openModal(`
-    <h2>⚙️ الإعدادات</h2>
+    <h2>⚙️ الإعدادات <span class="hint">نسخة ${esc(S.version || '')}</span></h2>
     <label class="field"><span>مفتاح Claude API ${s.hasKey ? '(محفوظ ✅، اكتب جديد لو عايز تغيّره)' : '(مش محطوط لسه)'}</span>
       <input id="sKey" type="password" placeholder="sk-ant-..." dir="ltr" /></label>
     <p class="hint">المفتاح بيتعمل من console.anthropic.com، وبيتحفظ متشفر على الجهاز ده بس.</p>
@@ -431,6 +431,7 @@ function openSettings() {
       <label class="field"><span>المكتب بيفتح الساعة</span><input id="sStart" type="number" min="0" max="23" value="${s.workStart}" /></label>
       <label class="field"><span>والمكتب بيقفل الساعة</span><input id="sEnd" type="number" min="1" max="24" value="${s.workEnd}" /></label>
     </div>
+    <label class="field" style="display:flex;gap:8px;align-items:center"><input id="sAuto" type="checkbox" ${s.autoStart ? 'checked' : ''} style="width:auto" /><span style="margin:0">افتح المكتب لوحده مع تشغيل الكمبيوتر</span></label>
     <p class="hint">صرفت النهارده: ${S.spentToday.toFixed(3)}$ من ${s.dailyCapUsd}$.</p>
     <div class="btns">
       <button class="btn primary" id="sSave">حفظ</button>
@@ -439,7 +440,7 @@ function openSettings() {
   $('#sSave').addEventListener('click', async () => {
     S = await office.saveSettings({
       apiKey: $('#sKey').value, model: $('#sModel').value, dailyCapUsd: $('#sCap').value,
-      workStart: $('#sStart').value, workEnd: $('#sEnd').value,
+      workStart: $('#sStart').value, workEnd: $('#sEnd').value, autoStart: $('#sAuto').checked,
     });
     closeModal(); renderTop(); toast('اتحفظ ✅');
   });

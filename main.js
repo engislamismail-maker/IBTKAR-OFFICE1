@@ -141,7 +141,8 @@ function publicState() {
   const s = store.data.settings;
   return {
     characters: CHARACTERS.map((c) => ({ ...c, state: store.charState(c.id, c) })),
-    settings: { model: s.model, dailyCapUsd: s.dailyCapUsd, workStart: s.workStart, workEnd: s.workEnd, hasKey: !!getApiKey() },
+    settings: { model: s.model, dailyCapUsd: s.dailyCapUsd, workStart: s.workStart, workEnd: s.workEnd, autoStart: s.autoStart !== false, hasKey: !!getApiKey() },
+    version: app.getVersion(),
     models: MODELS,
     spentToday: store.spentToday(),
     tasks: store.data.tasks.slice(-200),
@@ -268,6 +269,7 @@ function registerIpc() {
     if (s.dailyCapUsd !== undefined) cur.dailyCapUsd = Math.max(0, Number(s.dailyCapUsd) || 0);
     if (s.workStart !== undefined) cur.workStart = Math.max(0, Math.min(23, Number(s.workStart)));
     if (s.workEnd !== undefined) cur.workEnd = Math.max(1, Math.min(24, Number(s.workEnd)));
+    if (s.autoStart !== undefined) { cur.autoStart = !!s.autoStart; applyAutoStart(); }
     store.saveNow();
     return publicState();
   });
@@ -280,7 +282,26 @@ function registerIpc() {
   ipcMain.handle('activity:add', (_e, { charId, text }) => { store.addActivity(charId, text); return true; });
 }
 
+// نسخة واحدة بس من المكتب تشتغل؛ لو اتفتح تاني نرجّع الشباك القديم
+const gotLock = app.requestSingleInstanceLock();
+if (!gotLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (win) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); }
+  });
+}
+
+function applyAutoStart() {
+  // بيشتغل بس في النسخة المتسطبة (مش وقت التطوير)
+  if (!app.isPackaged) return;
+  try {
+    app.setLoginItemSettings({ openAtLogin: !!store.data.settings.autoStart, path: process.execPath });
+  } catch { /* ignore */ }
+}
+
 app.whenReady().then(() => {
+  if (!gotLock) return;
   store = new Store(app.getPath('userData'));
   brain = new Brain({ store, getApiKey, characters: CHARACTERS, onToolEvent });
   // أي تاسك كان شغال والبرنامج اتقفل، نرجّعه "اتعطل" علشان إسلام يعيده
@@ -290,6 +311,7 @@ app.whenReady().then(() => {
 
   // الكمبيوتر يفضل صاحي علشان المكتب شغال على طول
   try { powerSaveBlocker.start('prevent-app-suspension'); } catch { /* ignore */ }
+  applyAutoStart();
 
   win = new BrowserWindow({
     width: 1500,

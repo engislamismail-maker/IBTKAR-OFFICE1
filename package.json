@@ -1,14 +1,13 @@
 {
   "name": "ibtkar-office",
   "productName": "Ibtkar Office",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "مكتب ابتكار الافتراضي - موظفين AI متوصلين بـ Claude",
   "main": "main.js",
   "private": true,
   "scripts": {
     "start": "electron .",
-    "check": "node scripts/check.js",
-    "dist:win": "electron-builder --win nsis portable"
+    "dist:win": "electron-builder --win nsis --x64 --publish never"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "1.14.0"
@@ -33,16 +32,27 @@
     ],
     "win": {
       "target": [
-        "nsis",
-        "portable"
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
       ],
-      "icon": "assets/icon.png",
-      "signAndEditExecutable": false
+      "icon": "assets/icon.png"
     },
     "nsis": {
       "oneClick": false,
+      "perMachine": false,
       "allowToChangeInstallationDirectory": true,
-      "shortcutName": "مكتب ابتكار"
+      "createDesktopShortcut": "always",
+      "createStartMenuShortcut": true,
+      "shortcutName": "Ibtkar Office",
+      "runAfterFinish": true,
+      "deleteAppDataOnUninstall": false,
+      "artifactName": "Ibtkar-Office-Setup-${version}.${ext}",
+      "installerIcon": "assets/icon.ico",
+      "uninstallerIcon": "assets/icon.ico"
     },
     "publish": null
   },
