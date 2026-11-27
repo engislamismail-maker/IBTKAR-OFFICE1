@@ -81,12 +81,18 @@ function findClaudeCli() {
   }
   return null;
 }
+// PowerShell 5 بيبوظ لو ورث PSModulePath من PowerShell 7، فبنشيله
+function psEnv(base = process.env) {
+  const env = { ...base };
+  for (const k of Object.keys(env)) if (k.toLowerCase() === 'psmodulepath') delete env[k];
+  return env;
+}
 // تسطيب Claude Code بضغطة من جوه البرنامج (بالسكريبت الرسمي بتاع Anthropic)
 async function installClaude() {
   if (process.platform !== 'win32') return { ok: false, error: 'الزرار ده للويندوز بس.' };
   try {
     const out = await runCli('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', 'irm https://claude.ai/install.ps1 | iex'], '', {
-      cwd: store.dir, env: { ...process.env }, timeoutMs: 10 * 60 * 1000,
+      cwd: store.dir, env: psEnv(), timeoutMs: 10 * 60 * 1000,
     });
     cliCache = null;
     const cli = getClaudeCli();
@@ -556,7 +562,7 @@ function registerIpc() {
     const { spawn } = require('child_process');
     const cmd = cli.args.length ? `& '${cli.cmd}' '${cli.args.join("' '")}'` : `& '${cli.path}'`;
     try {
-      const child = spawn('cmd.exe', ['/c', 'start', 'Claude Code', 'powershell.exe', '-NoExit', '-Command', cmd], { detached: true, stdio: 'ignore', env: cli.env, cwd: store.dir });
+      const child = spawn('cmd.exe', ['/c', 'start', 'Claude Code', 'powershell.exe', '-NoExit', '-Command', cmd], { detached: true, stdio: 'ignore', env: psEnv(cli.env), cwd: store.dir });
       child.on('error', () => {});
       child.unref();
       return { ok: true };
