@@ -459,3 +459,4 @@ h3.sec { font-size: 14px; color: var(--red); margin: 14px 0 6px; }
 .pos { color: #17703f; }
 .neg { color: #b3261e; }
 .card.weekly { border: 2px solid var(--red); }
+.tg-code { font-size: 32px; font-weight: 800; letter-spacing: 6px; text-align: center; background: #fff; border: 2px dashed var(--red); border-radius: 14px; padding: 10px; direction: ltr; }

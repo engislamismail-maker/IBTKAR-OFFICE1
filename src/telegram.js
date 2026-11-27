@@ -1,0 +1,156 @@
+// بوسي على تليجرام: إسلام يكلم المكتب من الموبايل وهو برا.
+// البوت بيرد على تليفون إسلام بس (بعد ما يبعت كود الربط اللي ظاهر في البرنامج).
+const fs = require('fs');
+const path = require('path');
+
+const API = process.env.IBTKAR_TG_API || 'https://api.telegram.org';
+
+class Telegram {
+  // handlers: { onText(text, who) => reply, onVoice(buffer) => text, onFile(localPath, name, caption) => reply, getToken, store, log }
+  constructor({ store, getToken, onText, onVoice, onFile, log }) {
+    this.store = store;
+    this.getToken = getToken;
+    this.onText = onText;
+    this.onVoice = onVoice;
+    this.onFile = onFile;
+    this.log = log || (() => {});
+    this.running = false;
+    this.offset = 0;
+    this.status = 'off';
+    this.lastError = '';
+    this.me = null;
+  }
+
+  get cfg() {
+    if (!this.store.data.telegram) this.store.data.telegram = { chatId: null, pairCode: String(Math.floor(100000 + Math.random() * 900000)) };
+    return this.store.data.telegram;
+  }
+
+  async call(method, body, { timeoutMs = 20000 } = {}) {
+    const { net } = require('electron');
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), timeoutMs);
+    try {
+      const res = await net.fetch(`${API}/bot${this.getToken()}/${method}`, {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body || {}), signal: ctrl.signal,
+      });
+      const j = await res.json().catch(() => ({}));
+      if (!j.ok) {
+        const e = new Error(j.description || `Telegram ${res.status}`);
+        e.status = res.status;
+        throw e;
+      }
+      return j.result;
+    } finally {
+      clearTimeout(t);
+    }
+  }
+
+  async download(fileId, dir) {
+    const { net } = require('electron');
+    const f = await this.call('getFile', { file_id: fileId });
+    const res = await net.fetch(`${API}/file/bot${this.getToken()}/${f.file_path}`);
+    if (!res.ok) throw new Error('ما قدرتش أنزّل الملف');
+    const buf = Buffer.from(await res.arrayBuffer());
+    fs.mkdirSync(dir, { recursive: true });
+    const out = path.join(dir, `${Date.now()}-${path.basename(f.file_path)}`);
+    fs.writeFileSync(out, buf);
+    return { path: out, buf };
+  }
+
+  async send(text) {
+    if (!this.cfg.chatId || !this.getToken()) return;
+    const chunks = String(text || '').match(/[\s\S]{1,3800}/g) || [];
+    for (const c of chunks) await this.call('sendMessage', { chat_id: this.cfg.chatId, text: c }).catch((e) => this.log(`تليجرام: ${e.message}`));
+  }
+
+  async start() {
+    if (this.running || !this.getToken()) return;
+    this.running = true;
+    this.status = 'connecting';
+    try {
+      this.me = await this.call('getMe');
+      this.status = 'on';
+      this.lastError = '';
+    } catch (err) {
+      this.running = false;
+      this.status = 'error';
+      this.lastError = err.status === 401 || err.status === 404 ? 'التوكن غلط. انسخه تاني من BotFather.' : `مش قادر أوصل لتليجرام: ${err.message}`;
+      return;
+    }
+    this.loop();
+  }
+
+  stop() { this.running = false; this.status = 'off'; }
+
+  async loop() {
+    while (this.running) {
+      try {
+        const ups = await this.call('getUpdates', { offset: this.offset, timeout: 50, allowed_updates: ['message'] }, { timeoutMs: 65000 });
+        for (const u of ups) {
+          this.offset = u.update_id + 1;
+          if (u.message) await this.handle(u.message).catch((e) => this.log(`تليجرام: ${e.message}`));
+        }
+        this.status = 'on';
+      } catch (err) {
+        if (!this.running) break;
+        if (err.status === 401) { this.status = 'error'; this.lastError = 'التوكن اتلغى أو غلط.'; this.running = false; break; }
+        this.status = 'retrying';
+        await new Promise((ok) => setTimeout(ok, 10000));
+      }
+    }
+  }
+
+  async handle(m) {
+    const chat = m.chat?.id;
+    const text = (m.text || m.caption || '').trim();
+    const cfg = this.cfg;
+    // الربط: أول مرة لازم الكود اللي في البرنامج
+    if (!cfg.chatId) {
+      if (text.replace(/^\/start\s*/, '').trim() === cfg.pairCode) {
+        cfg.chatId = chat;
+        cfg.name = [m.from?.first_name, m.from?.last_name].filter(Boolean).join(' ');
+        this.store.save();
+        await this.call('sendMessage', { chat_id: chat, text: 'أهلًا يا باشمهندس 🤍 أنا بوسي. البوت اتربط بتليفونك، وأي حاجة تكتبها هنا هتوصل المكتب.\n\nتقدر تكلم أي حد بإنك تبدأ باسمه، زي: "كيرو فكرة بوست للجمعة".\nوتبعت صور أو ملفات أو فويس.' });
+        return;
+      }
+      await this.call('sendMessage', { chat_id: chat, text: 'البوت ده خاص بمكتب ابتكار. ابعت كود الربط اللي ظاهر في إعدادات البرنامج.' });
+      return;
+    }
+    if (chat !== cfg.chatId) {
+      await this.call('sendMessage', { chat_id: chat, text: 'البوت ده خاص.' }).catch(() => {});
+      return;
+    }
+    await this.call('sendChatAction', { chat_id: chat, action: 'typing' }).catch(() => {});
+    const dir = path.join(this.store.dir, 'telegram');
+    if (m.voice || m.audio) {
+      const f = await this.download((m.voice || m.audio).file_id, dir);
+      const heard = await this.onVoice(f.buf, f.path);
+      if (!heard) { await this.send('ما سمعتش كويس يا باشمهندس، ابعتها تاني أو اكتبها ✍️'); return; }
+      await this.send(`🎤 «${heard}»`);
+      await this.send(await this.onText(heard));
+      return;
+    }
+    const doc = m.document || (m.photo ? m.photo[m.photo.length - 1] : null);
+    if (doc) {
+      const f = await this.download(doc.file_id, dir);
+      await this.send(await this.onFile(f.path, m.document?.file_name || path.basename(f.path), text));
+      return;
+    }
+    if (text) await this.send(await this.onText(text));
+  }
+
+  state() {
+    const c = this.cfg;
+    return { hasToken: !!this.getToken(), status: this.status, error: this.lastError, bot: this.me?.username || '', paired: !!c.chatId, pairName: c.name || '', pairCode: c.pairCode, forward: c.forward !== false };
+  }
+
+  unpair() {
+    this.cfg.chatId = null;
+    this.cfg.name = '';
+    this.cfg.pairCode = String(Math.floor(100000 + Math.random() * 900000));
+    this.store.save();
+  }
+}
+
+module.exports = { Telegram };

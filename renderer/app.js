@@ -1385,6 +1385,45 @@ function openReportModal() {
   });
 }
 
+// ===== بوسي على تليجرام =====
+async function openTelegram() {
+  const t = await office.tgState();
+  const st = { on: '🟢 شغال', connecting: '⏳ بيتوصل...', retrying: '🟠 بيحاول يتوصل تاني', error: '🔴 مش شغال', off: '⚪ مقفول' }[t.status] || t.status;
+  openModal(`
+    <h2>📱 بوسي على تليجرام</h2>
+    <p class="hint">كلّم المكتب من موبايلك وإنت برا: اكتب أو ابعت فويس أو صور، وبوسي (أو أي حد تبدأ باسمه) يرد عليك. والتقارير والتنبيهات توصلك هناك. لازم الكمبيوتر يفضل شغال والبرنامج مفتوح.</p>
+    <div class="card">
+      <h4>١. اعمل بوت (مرة واحدة)</h4>
+      <p>افتح تليجرام وادخل على <b dir="ltr">@BotFather</b>، اكتب <code dir="ltr">/newbot</code>، اختار اسم (مثلاً "بوسي ابتكار") واسم بيخلص بـ bot. هيديك توكن طويل، انسخه.</p>
+      <label class="field"><span>التوكن ${t.hasToken ? '(محفوظ ✅، الصق جديد لو عايز تغيّره)' : ''}</span><input id="tgToken" type="password" dir="ltr" placeholder="123456789:AA..." /></label>
+      <div class="btns"><button class="btn primary" id="tgSave">حفظ وتشغيل</button>${t.hasToken ? '<button class="btn ghost small" id="tgClear">مسح التوكن</button>' : ''}<span class="spacer"></span><span>${st}${t.bot ? ` · <b dir="ltr">@${esc(t.bot)}</b>` : ''}</span></div>
+      ${t.error ? `<div class="msg err">${esc(t.error)}</div>` : ''}
+    </div>
+    <div class="card">
+      <h4>٢. اربطه بتليفونك</h4>
+      ${t.paired
+        ? `<p>✅ مربوط بـ ${esc(t.pairName || 'تليفونك')}. البوت مش هيرد على أي حد غيرك.</p>
+           <label class="field" style="display:flex;gap:8px;align-items:center"><input id="tgFwd" type="checkbox" ${t.forward ? 'checked' : ''} style="width:auto" /><span style="margin:0">ابعتلي التنبيهات والتقارير وصباح الخير على تليجرام</span></label>
+           <div class="btns"><button class="btn small" id="tgTest">ابعت رسالة تجربة</button><button class="btn ghost small" id="tgUnpair">فك الربط</button></div>`
+        : `<p>${t.bot ? `افتح <b dir="ltr">@${esc(t.bot)}</b> على تليجرام، دوس Start، وابعتله الكود ده:` : 'بعد ما تحط التوكن، ابعت للبوت الكود ده:'}</p><div class="tg-code">${esc(t.pairCode)}</div>`}
+    </div>
+    <div class="card"><h4>بتعمل إيه من هناك؟</h4><ul class="plain">
+      <li>اكتب عادي → بوسي ترد.</li><li>ابدأ باسم حد → هو اللي يرد (مثلاً: "كيرو فكرة بوست للجمعة").</li>
+      <li>🎤 فويس → يتكتب ويترد عليه.</li><li>📷 صور وملفات → تتحفظ في ملفات الشركة والمسؤول يقراها.</li>
+      <li><code dir="ltr">/report</code> تقرير النهارده · <code dir="ltr">/projects</code> تنبيهات المشاريع</li></ul></div>`);
+  $('#tgSave').addEventListener('click', async () => {
+    const v = $('#tgToken').value.trim();
+    if (!v) { toast('الصق التوكن الأول'); return; }
+    $('#tgSave').disabled = true; $('#tgSave').textContent = '⏳...';
+    await office.tgSetToken(v); openTelegram();
+  });
+  $('#tgClear')?.addEventListener('click', async () => { await office.tgSetToken(''); openTelegram(); });
+  $('#tgUnpair')?.addEventListener('click', async () => { await office.tgUnpair(); openTelegram(); });
+  $('#tgFwd')?.addEventListener('change', async (e) => { await office.tgForward(e.target.checked); });
+  $('#tgTest')?.addEventListener('click', async () => { const r = await office.tgTest(); toast(r.ok ? 'اتبعتت ✅ بص على تليجرام' : r.error, 5000); });
+  if (!t.paired && t.status === 'on') setTimeout(() => { if (!$('#modal').hidden && $('#tgToken')) office.tgState().then((x) => { if (x.paired) openTelegram(); }); }, 5000);
+}
+
 // ===== الإعدادات =====
 function openSettings() {
   const s = S.settings;
@@ -1426,6 +1465,7 @@ function openSettings() {
     <div class="btns">
       <button class="btn primary" id="sSave">حفظ</button>
       <button class="btn ghost" id="sResetPos">رجّع كل واحد لمكانه الأصلي</button>
+      <button class="btn ghost" id="sTg">📱 بوسي على تليجرام</button>
       ${s.hasKey ? '<button class="btn ghost" id="sClear">مسح المفتاح</button>' : ''}
     </div>`);
   $('#sSave').addEventListener('click', async () => {
@@ -1439,6 +1479,7 @@ function openSettings() {
     });
     closeModal(); renderTop(); toast('اتحفظ ✅');
   });
+  $('#sTg').addEventListener('click', openTelegram);
   $('#sResetPos').addEventListener('click', async () => { S = await office.resetPos(); renderTokens(); closeModal(); toast('رجعوا كلهم لأماكنهم ✅'); });
   $('#sClear')?.addEventListener('click', async () => { S = await office.saveSettings({ clearKey: true }); openSettings(); renderTop(); });
   document.querySelectorAll('input[name="sEngine"]').forEach((r) => r.addEventListener('change', () => {

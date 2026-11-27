@@ -10,6 +10,7 @@ const { CV } = require('./src/cv');
 const { Quotes } = require('./src/quotes');
 const { Projects } = require('./src/projects');
 const { Accounts } = require('./src/accounts');
+const { Telegram } = require('./src/telegram');
 const { pickResponders } = require('./src/group');
 const { Library, CATEGORIES, TEXT_EXT, EXCEL_EXT } = require('./src/library');
 const { Tts } = require('./src/tts');
@@ -19,6 +20,7 @@ let library;
 let quotes;
 let projects;
 let accounts;
+let tg;
 
 let voice;
 
@@ -32,6 +34,40 @@ function getApiKey() {
     try { return safeStorage.decryptString(Buffer.from(s.apiKeyEnc, 'base64')); } catch { /* fallthrough */ }
   }
   return s.apiKeyPlain || process.env.ANTHROPIC_API_KEY || null;
+}
+
+function getTgToken() {
+  const t = store?.data.telegram;
+  if (!t?.tokenEnc) return t?.tokenPlain || null;
+  try { return safeStorage.decryptString(Buffer.from(t.tokenEnc, 'base64')); } catch { return null; }
+}
+function setTgToken(token) {
+  store.data.telegram = store.data.telegram || {};
+  const t = store.data.telegram;
+  t.tokenEnc = null; t.tokenPlain = null;
+  if (!token) return;
+  if (safeStorage.isEncryptionAvailable()) t.tokenEnc = safeStorage.encryptString(token).toString('base64');
+  else t.tokenPlain = token;
+}
+
+// بنفك أي صوت (فويس تليجرام ogg، mp3...) لـ PCM بـ 16kHz في شباك مخفي
+async function decodeToPcm(buf) {
+  const w = new BrowserWindow({ show: false, webPreferences: { offscreen: true } });
+  try {
+    await w.loadURL('about:blank');
+    const pcm = await w.webContents.executeJavaScript(`(async () => {
+      const b = Uint8Array.from(atob('${buf.toString('base64')}'), (c) => c.charCodeAt(0));
+      const tmp = new OfflineAudioContext(1, 16000, 16000);
+      const dec = await tmp.decodeAudioData(b.buffer);
+      const ctx = new OfflineAudioContext(1, Math.ceil(dec.duration * 16000), 16000);
+      const src = ctx.createBufferSource(); src.buffer = dec; src.connect(ctx.destination); src.start();
+      const out = await ctx.startRendering();
+      return Array.from(out.getChannelData(0));
+    })()`);
+    return new Float32Array(pcm);
+  } finally {
+    w.destroy();
+  }
 }
 
 function setApiKey(key) {
@@ -146,7 +182,8 @@ function send(channel, payload) {
   if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
 }
 
-function notify(title, body, { onlyIfAway = false } = {}) {
+function notify(title, body, { onlyIfAway = false, telegram = true } = {}) {
+  if (telegram && tg && store?.data.telegram?.chatId && store.data.telegram.forward !== false) tg.send(`${title}\n${body || ''}`).catch?.(() => {});
   if (store?.data.settings.notifications === false) return;
   if (onlyIfAway && win && !win.isDestroyed() && win.isFocused()) return;
   try {
@@ -197,7 +234,7 @@ async function makeMorningBrief({ manual = false } = {}) {
   }
   postToGroup('boussy', text);
   store.addActivity('boussy', 'قالت صباح الخير وفتحت اليوم ☀️');
-  notify('☀️ المكتب فتح', text.split('\n')[0]);
+  notify('☀️ المكتب فتح', text, { onlyIfAway: false });
   return text;
 }
 
@@ -283,7 +320,8 @@ async function makeDailyReport({ manual = false } = {}) {
     store.data.reports.push(report);
     store.save();
     store.addActivity('boussy', 'التقرير اليومي جاهز 📋');
-    notify('التقرير اليومي من بوسي', 'التقرير جاهز، افتحه من البرنامج.');
+    notify('التقرير اليومي من بوسي', 'التقرير جاهز، افتحه من البرنامج.', { telegram: false });
+    if (store.data.telegram?.chatId) tg?.send(`📋 التقرير اليومي\n\n${text}`);
     send('report:new', report);
     return report;
   } finally {
@@ -329,11 +367,36 @@ async function makeWeeklyReport({ manual = false } = {}) {
     store.data.reports.push(report);
     store.save();
     store.addActivity('boussy', 'التقرير الأسبوعي جاهز 🗓️');
-    notify('🗓️ التقرير الأسبوعي من بوسي', 'تقرير الأسبوع جاهز، افتحه من البرنامج.');
+    notify('🗓️ التقرير الأسبوعي من بوسي', 'تقرير الأسبوع جاهز، افتحه من البرنامج.', { telegram: false });
+    if (store.data.telegram?.chatId) tg?.send(`🗓️ التقرير الأسبوعي\n\n${text}`);
     send('report:new', report);
     return report;
   } finally {
     send('char:busy', { charId: 'boussy', busy: false });
+  }
+}
+
+// رسالة من تليجرام: بتروح لبوسي، إلا لو بدأت باسم حد من الفريق
+async function telegramText(text) {
+  const t = text.replace(/^\/start\s*/, '').trim();
+  if (/^\/(help|مساعدة)/.test(t)) return 'اكتبلي أي حاجة وأنا أرد. ولو عايز حد معين ابدأ باسمه: كيرو، مهرة، كريم، محمود، سارة...\n/report تقرير النهارده\n/projects تنبيهات المشاريع';
+  if (/^\/report/.test(t)) { const r = await makeDailyReport({ manual: true }); return r ? '' : 'مفيش تقرير'; }
+  if (/^\/projects/.test(t)) { const f = projects.allFlags(); return f.length ? f.map((x) => `⚠️ ${x.project}: ${x.text}`).join('\n') : 'كل المشاريع ماشية تمام 👌'; }
+  const who = CHARACTERS.find((c) => t.startsWith(c.name) || t.toLowerCase().startsWith(String(c.nameEn || '').toLowerCase() + ' ')) || CHARACTERS.find((c) => c.id === 'boussy');
+  const msg = who.id === 'boussy' ? t : t.slice(t.startsWith(who.name) ? who.name.length : who.nameEn.length).replace(/^[\s،,:]+/, '') || t;
+  const log = store.chat(who.id);
+  log.push({ role: 'islam', text: `📱 ${msg}`, at: Date.now(), via: 'telegram' });
+  store.save();
+  send('char:busy', { charId: who.id, busy: true, label: 'بيرد على تليجرام' });
+  try {
+    const { text: reply } = await brain.chat(who.id, msg, []);
+    log.push({ role: 'char', text: reply, at: Date.now(), via: 'telegram' });
+    store.save();
+    return who.id === 'boussy' ? reply : `${who.name}: ${reply}`;
+  } catch (err) {
+    return `معلش يا باشمهندس، ${friendlyError(err)}`;
+  } finally {
+    send('char:busy', { charId: who.id, busy: false });
   }
 }
 
@@ -558,6 +621,20 @@ function registerIpc() {
       .finally(() => { store.save(); send('char:busy', { charId: 'kareem', busy: false }); send('reviews:changed', rv.id); });
     return store.data.reviews.slice(-40).reverse();
   });
+
+  // ===== تليجرام =====
+  ipcMain.handle('tg:state', () => tg.state());
+  ipcMain.handle('tg:setToken', async (_e, token) => {
+    tg.stop();
+    setTgToken(String(token || '').trim());
+    store.save();
+    await new Promise((ok) => setTimeout(ok, 300));
+    if (getTgToken()) await tg.start();
+    return tg.state();
+  });
+  ipcMain.handle('tg:unpair', () => { tg.unpair(); return tg.state(); });
+  ipcMain.handle('tg:forward', (_e, on) => { store.data.telegram = store.data.telegram || {}; store.data.telegram.forward = !!on; store.save(); return tg.state(); });
+  ipcMain.handle('tg:test', async () => { try { await tg.send('✅ تجربة من مكتب ابتكار، البوت شغال.'); return { ok: true }; } catch (err) { return { ok: false, error: err.message }; } });
 
   // ===== محمود بيقرا حسابات تطبيق ابتكار =====
   ipcMain.handle('accounts:get', () => accounts.summary);
@@ -1039,6 +1116,25 @@ app.whenReady().then(() => {
   quotes = new Quotes(store);
   projects = new Projects(store);
   accounts = new Accounts(store);
+  tg = new Telegram({
+    store,
+    getToken: getTgToken,
+    log: (t) => store.addActivity('boussy', t),
+    onText: (text) => telegramText(text),
+    onVoice: async (buf) => voice.transcribe(await decodeToPcm(buf)),
+    onFile: async (p, name, caption) => {
+      const f = library.add(p, { category: 'other', note: caption || 'اتبعت من تليجرام' });
+      send('library:changed', {});
+      try {
+        const { text } = await brain.readFile(f.by, f);
+        f.summary = text; store.save();
+        return `📁 استلمت "${name}" وحطيته في ملفات الشركة:\n${text}`;
+      } catch (err) {
+        return `📁 استلمت "${name}" وحطيته في ملفات الشركة، بس مش قادرة أقراه دلوقتي: ${friendlyError(err)}`;
+      }
+    },
+  });
+  tg.start();
   brain = new Brain({ store, getApiKey, getClaudeCli, characters: CHARACTERS, onToolEvent, library, projects, accounts });
   // أي تاسك كان شغال والبرنامج اتقفل، نرجّعه "اتعطل" علشان إسلام يعيده
   for (const t of store.data.tasks) if (t.status === 'running') { t.status = 'error'; t.error = 'البرنامج اتقفل والتاسك شغال، دوس "إعادة".'; }
