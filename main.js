@@ -767,4 +767,4 @@ app.whenReady().then(() => {
 });
 
 app.on('before-quit', () => { try { store?.saveNow(); } catch { /* ignore */ } });
-app.on('window-all-closed', () => app.quit());
+app.on('window-all-closed', () => { if (!process.env.IBTKAR_SELFTEST) app.quit(); });
