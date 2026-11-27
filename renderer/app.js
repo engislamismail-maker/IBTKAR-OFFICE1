@@ -327,6 +327,7 @@ function openChar(id) {
 }
 
 function closeDrawer() {
+  if (call.on) endCall();
   stopSpeaking();
   selected = null;
   $('#drawer').hidden = true;
@@ -334,6 +335,7 @@ function closeDrawer() {
 }
 
 function renderDrawer() {
+  if (call.on) endCall();
   if (selected === GROUP) { renderGroup(); return; }
   const c = byId(selected);
   if (!c) return;
@@ -447,10 +449,12 @@ async function paneChat(c, pane) {
     <div class="composer">
       <div class="suggest" id="suggest">${(c.suggest || []).map((q) => `<button class="sq">${esc(q)}</button>`).join('')}</div>
       <div class="chips" id="chips"></div>
+      <div id="callBar" class="callbar" hidden><span class="lvl"></span><span class="ctext"></span></div>
       <textarea id="chatInput" placeholder="اكتب لـ${esc(c.name)}... (Enter للإرسال، Shift+Enter لسطر جديد)"></textarea>
       <div class="row">
         <button class="btn ghost small" id="attach">📎 صورة أو PDF</button>
-        <button class="btn ghost small mic" id="micBtn" title="دوس واتكلم، ودوس تاني لما تخلص">🎤 اتكلم</button>
+        <button class="btn ghost small mic" id="micBtn" title="دوس واتكلم، وهو بيقف لوحده لما تسكت">🎤 اتكلم</button>
+        <button class="btn small call" id="callBtn" title="كلّمه بصوتك وهو يرد عليك بصوته، زي المكالمة">📞 مكالمة</button>
         <button class="btn ghost small" id="clearChat" title="يمسح الشات بس، دليل الشغل بيفضل زي ما هو">🧹 شات جديد</button>
         <span class="spacer"></span>
         <button class="btn primary" id="sendBtn">إرسال</button>
@@ -476,52 +480,159 @@ async function paneChat(c, pane) {
   $('#sendBtn').addEventListener('click', () => sendChat(c));
   $('#suggest').querySelectorAll('.sq').forEach((b) => b.addEventListener('click', () => { input.value = b.textContent; sendChat(c); }));
   $('#micBtn').addEventListener('click', () => toggleMic($('#micBtn'), input));
+  $('#callBtn').addEventListener('click', () => startCall(c));
+  $('#callBar').addEventListener('click', () => { if (call.on && speakingId) stopSpeaking(); });
   $('#attach')?.addEventListener('click', async () => { pendingFiles.push(...await office.pickFiles()); renderChips(); });
   $('#clearChat').addEventListener('click', async () => { await office.clearChat(c.id); renderDrawer(); });
 }
 
-// ===== المايك: بتتكلم وهو بيكتب =====
-const mic = { rec: null, chunks: [], stream: null, busy: false };
+// ===== المايك: بتتكلم وهو بيكتب، وبيحس لوحده إنك خلصت =====
+const mic = { busy: false, h: null };
+
+// بيسمع لحد ما تسكت شوية بعد ما تتكلم، ويرجع الصوت 16kHz قناة واحدة
+async function listenOnce({ onLevel, silenceMs = 1300, maxMs = 45000, idleMs = 20000 } = {}) {
+  const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+  const ctx = new AudioContext({ sampleRate: 16000 });
+  const src = ctx.createMediaStreamSource(stream);
+  const proc = ctx.createScriptProcessor(2048, 1, 1);
+  const chunks = [];
+  let started = false;
+  let lastVoice = 0;
+  let noise = 0;
+  let n = 0;
+  const t0 = performance.now();
+  let finish;
+  const promise = new Promise((resolve) => {
+    let done = false;
+    finish = (cancel) => {
+      if (done) return;
+      done = true;
+      try { proc.disconnect(); src.disconnect(); } catch { /* ignore */ }
+      stream.getTracks().forEach((t) => t.stop());
+      ctx.close().catch(() => {});
+      if (cancel || !started) { resolve(null); return; }
+      const len = chunks.reduce((a, c) => a + c.length, 0);
+      const out = new Float32Array(len);
+      let o = 0;
+      for (const c of chunks) { out.set(c, o); o += c.length; }
+      resolve(out);
+    };
+    proc.onaudioprocess = (e) => {
+      const d = e.inputBuffer.getChannelData(0);
+      let sum = 0;
+      for (let k = 0; k < d.length; k++) sum += d[k] * d[k];
+      const rms = Math.sqrt(sum / d.length);
+      const now = performance.now();
+      chunks.push(new Float32Array(d));
+      if (now - t0 < 350) { noise = (noise * n + rms) / (n + 1); n += 1; return; }
+      const thr = Math.max(0.01, noise * 2.5);
+      onLevel?.(Math.min(1, rms / (thr * 3)));
+      if (!started) while (chunks.length > 6) chunks.shift(); // نسيب نص ثانية قبل الكلام
+      if (rms > thr) { started = true; lastVoice = now; }
+      if (started && now - lastVoice > silenceMs) finish(false);
+      else if (now - t0 > maxMs) finish(false);
+      else if (!started && now - t0 > idleMs) finish(true);
+    };
+    src.connect(proc);
+    proc.connect(ctx.destination);
+  });
+  return { promise, stop: () => finish(false), cancel: () => finish(true) };
+}
+
+// زرار 🎤: دوس واتكلم، وهو بيقف لوحده لما تسكت (أو دوس تاني علشان يقف)
 async function toggleMic(btn, input) {
   if (mic.busy) return;
-  if (mic.rec && mic.rec.state === 'recording') { mic.rec.stop(); return; }
+  if (mic.h) { mic.h.stop(); return; }
   try {
-    mic.stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
+    mic.h = await listenOnce({ onLevel: (l) => btn.style.setProperty('--lvl', l.toFixed(2)) });
   } catch {
     toast('مش قادر أوصل للمايك. اتأكد إن فيه مايك متوصل وإن الويندوز سامح للبرامج تستخدمه.', 6000);
     return;
   }
-  mic.chunks = [];
-  mic.rec = new MediaRecorder(mic.stream);
-  mic.rec.ondataavailable = (e) => { if (e.data.size) mic.chunks.push(e.data); };
-  mic.rec.onstop = async () => {
-    mic.stream.getTracks().forEach((t) => t.stop());
-    mic.busy = true;
-    btn.classList.remove('rec');
-    btn.textContent = '⏳ بكتب كلامك...';
-    try {
-      const buf = await new Blob(mic.chunks, { type: mic.rec.mimeType }).arrayBuffer();
-      const ctx = new AudioContext({ sampleRate: 16000 });
-      const decoded = await ctx.decodeAudioData(buf);
-      const audio = decoded.getChannelData(0).slice();
-      ctx.close();
-      const r = await office.transcribe(audio);
-      if (r.ok && r.text) {
-        input.value = (input.value ? `${input.value.trimEnd()} ` : '') + r.text;
-        input.focus();
-      } else {
-        toast(r.error || 'ما سمعتش حاجة، جرب تاني.', 6000);
-      }
-    } catch (err) {
-      toast(`حصلت مشكلة في التسجيل: ${err.message}`, 6000);
-    } finally {
-      mic.busy = false;
-      btn.textContent = '🎤 اتكلم';
-    }
-  };
-  mic.rec.start();
   btn.classList.add('rec');
-  btn.textContent = '⏹️ بسمعك... دوس لما تخلص';
+  btn.textContent = '🔴 بسمعك... (بيقف لوحده لما تسكت)';
+  const audio = await mic.h.promise;
+  mic.h = null;
+  btn.classList.remove('rec');
+  if (!audio) { btn.textContent = '🎤 اتكلم'; toast('ما سمعتش حاجة، جرب تاني وقرّب من المايك.', 4000); return; }
+  mic.busy = true;
+  btn.textContent = '⏳ بكتب كلامك...';
+  try {
+    const r = await office.transcribe(audio);
+    if (r.ok && r.text) {
+      input.value = (input.value ? `${input.value.trimEnd()} ` : '') + r.text;
+      input.focus();
+    } else toast(r.error || 'ما فهمتش الكلام، جرب تاني.', 6000);
+  } finally {
+    mic.busy = false;
+    btn.textContent = '🎤 اتكلم';
+  }
+}
+
+// ===== المكالمة: زي وضع الصوت في Claude =====
+// تدوس مرة: يسمعك، لما تسكت يبعت كلامك، الشخصية ترد بصوتها، وبعدها يسمعك تاني لوحده
+const call = { on: false, id: null, h: null };
+function setCallState(state, level) {
+  const bar = $('#callBar');
+  if (!bar) return;
+  const c = byId(call.id);
+  const txt = {
+    listening: '🎧 بسمعك... اتكلم براحتك، ولما تسكت هبعت كلامك',
+    writing: '✍️ بكتب كلامك...',
+    thinking: `💭 ${c?.name || ''} بيفكر...`,
+    speaking: `🔊 ${c?.name || ''} بيتكلم... (دوس على الشريط ده علشان تقاطعه)`,
+  }[state] || '';
+  bar.hidden = !call.on;
+  bar.dataset.state = state;
+  bar.querySelector('.ctext').textContent = txt;
+  if (level !== undefined) bar.style.setProperty('--lvl', level.toFixed(2));
+}
+async function startCall(c) {
+  if (call.on) { endCall(); return; }
+  call.on = true;
+  call.id = c.id;
+  $('#callBtn').classList.add('on');
+  $('#callBtn').textContent = '⏹️ اقفل المكالمة';
+  try {
+    while (call.on && selected === c.id) {
+      setCallState('listening', 0);
+      try {
+        call.h = await listenOnce({ onLevel: (l) => setCallState('listening', l) });
+      } catch {
+        toast('مش قادر أوصل للمايك. اتأكد إن فيه مايك متوصل وإن الويندوز سامح للبرامج تستخدمه.', 6000);
+        break;
+      }
+      const audio = await call.h.promise;
+      call.h = null;
+      if (!call.on) break;
+      if (!audio) continue;
+      setCallState('writing');
+      const r = await office.transcribe(audio);
+      if (!call.on) break;
+      if (!r.ok) { toast(r.error, 6000); if (/إنترنت|مش شغال/.test(r.error || '')) break; continue; }
+      if (!r.text) continue;
+      $('#chatInput').value = r.text;
+      setCallState('thinking');
+      const res = await sendChat(c, { quiet: true });
+      if (!call.on) break;
+      if (res?.ok && res.reply) {
+        setCallState('speaking');
+        await speak(c.id, res.reply);
+      }
+    }
+  } finally {
+    endCall();
+  }
+}
+function endCall() {
+  call.on = false;
+  call.h?.cancel();
+  call.h = null;
+  stopSpeaking();
+  const b = $('#callBtn');
+  if (b) { b.classList.remove('on'); b.textContent = '📞 مكالمة'; }
+  const bar = $('#callBar');
+  if (bar) bar.hidden = true;
 }
 
 function renderChips() {
@@ -544,11 +655,11 @@ function addMsg(role, text, files) {
   return d;
 }
 
-async function sendChat(c) {
+async function sendChat(c, { quiet = false } = {}) {
   const input = $('#chatInput');
   const text = input.value.trim();
   if (!text && pendingFiles.length === 0) return;
-  if (busy.has(c.id)) { toast(`${c.name} لسه بيرد على اللي قبلها`); return; }
+  if (busy.has(c.id)) { toast(`${c.name} لسه بيرد على اللي قبلها`); return null; }
   const files = pendingFiles;
   pendingFiles = [];
   input.value = '';
@@ -559,12 +670,13 @@ async function sendChat(c) {
   if (r.spentToday !== undefined) { S.spentToday = r.spentToday; renderTop(); }
   if (selected === c.id && tab === 'chat') {
     $('#msgs')?.querySelector('.typing')?.remove();
-    if (r.ok) { addMsg('char', r.reply); say(c.id, r.reply.split('\n')[0].slice(0, 90), 7000); if (S.settings.voiceReplies) speak(c.id, r.reply); }
+    if (r.ok) { addMsg('char', r.reply); say(c.id, r.reply.split('\n')[0].slice(0, 90), 7000); if (S.settings.voiceReplies && !quiet) speak(c.id, r.reply); }
     else addMsg('err', r.error);
   } else if (r.ok) {
     say(c.id, 'رديت عليك في الشات 💬', 6000);
   }
   if (!r.ok) toast(r.error, 6000);
+  return r;
 }
 
 // --- التاسكات ---
@@ -802,6 +914,7 @@ function openSettings() {
     <label class="field" style="display:flex;gap:8px;align-items:center"><input id="sAuto" type="checkbox" ${s.autoStart ? 'checked' : ''} style="width:auto" /><span style="margin:0">افتح المكتب لوحده مع تشغيل الكمبيوتر</span></label>
     <label class="field" style="display:flex;gap:8px;align-items:center"><input id="sNotif" type="checkbox" ${s.notifications ? 'checked' : ''} style="width:auto" /><span style="margin:0">إشعارات الويندوز (تاسك خلص، رد في الجروب وإنت مش فاتح البرنامج، التقرير، صباح الخير)</span></label>
     <label class="field" style="display:flex;gap:8px;align-items:center"><input id="sVoice" type="checkbox" ${s.voiceReplies ? 'checked' : ''} style="width:auto" /><span style="margin:0">كل واحد يقرا رده في الشات بصوته (محتاج إنترنت). وتقدر تدوس 🔊 على أي رسالة تسمعها.</span></label>
+    <label class="field"><span>فهم كلامك في المايك والمكالمة</span><select id="sVoiceModel">${Object.entries(s.voiceModels || {}).map(([k, label]) => `<option value="${k}" ${k === s.voiceModel ? 'selected' : ''}>${esc(label)}</option>`).join('')}</select></label>
     <label class="field" style="display:flex;gap:8px;align-items:center"><input id="sBrief" type="checkbox" ${s.morningBrief ? 'checked' : ''} style="width:auto" /><span style="margin:0">بوسي تقول صباح الخير في الجروب أول ما المكتب يفتح</span></label>
     <p class="hint">صرفت النهارده: ${S.spentToday.toFixed(3)}$ من ${s.dailyCapUsd}$.</p>
     <div class="btns">
@@ -816,6 +929,7 @@ function openSettings() {
       apiKey: $('#sKey').value, model: $('#sModel').value, dailyCapUsd: $('#sCap').value,
       workStart: $('#sStart').value, workEnd: $('#sEnd').value, autoStart: $('#sAuto').checked,
       notifications: $('#sNotif').checked, morningBrief: $('#sBrief').checked, voiceReplies: $('#sVoice').checked,
+      voiceModel: $('#sVoiceModel')?.value,
     });
     closeModal(); renderTop(); toast('اتحفظ ✅');
   });
@@ -913,38 +1027,54 @@ function stopSpeaking() {
   try { speechSynthesis.cancel(); } catch { /* ignore */ }
   if (speakingId) tokenEl(speakingId)?.classList.remove('speaking');
   speakingId = null;
+  const d = speakDone;
+  speakDone = null;
+  d?.();
 }
-async function speak(charId, text) {
+let speakDone = null;
+function speak(charId, text) {
   stopSpeaking();
-  speakingId = charId;
-  const el = tokenEl(charId);
-  el?.classList.add('speaking');
-  const done = () => { if (speakingId === charId) { el?.classList.remove('speaking'); speakingId = null; } };
-  const r = await office.speak({ charId, text });
-  if (speakingId !== charId) return;
-  if (r.ok) {
-    player = new Audio(`data:audio/mpeg;base64,${r.mp3}`);
-    player.onended = done;
-    player.onerror = done;
-    player.play().catch(done);
-    return;
-  }
-  // بديل: صوت الويندوز
-  const voices = speechSynthesis.getVoices().filter((v) => v.lang?.toLowerCase().startsWith('ar'));
-  if (!voices.length) {
-    done();
-    if (!ttsWarned) { ttsWarned = true; toast('الردود بالصوت محتاجة إنترنت (أو صوت عربي متسطب على الويندوز).', 6000); }
-    return;
-  }
-  const u = new SpeechSynthesisUtterance(text.replace(/\p{Extended_Pictographic}/gu, '').slice(0, 900));
-  u.voice = voices.find((v) => /EG/i.test(v.lang)) || voices[0];
-  u.lang = u.voice.lang;
-  const ids = S.characters.map((c) => c.id);
-  u.pitch = (FEMALE.includes(charId) ? 1.25 : 0.85) + (ids.indexOf(charId) % 4) * 0.08;
-  u.rate = 1;
-  u.onend = done;
-  u.onerror = done;
-  speechSynthesis.speak(u);
+  return new Promise((resolve) => {
+    speakingId = charId;
+    const el = tokenEl(charId);
+    el?.classList.add('speaking');
+    let finished = false;
+    const done = () => {
+      if (finished) return;
+      finished = true;
+      el?.classList.remove('speaking');
+      if (speakingId === charId) speakingId = null;
+      if (speakDone === done) speakDone = null;
+      resolve();
+    };
+    speakDone = done;
+    office.speak({ charId, text }).then((r) => {
+      if (finished || speakingId !== charId) { done(); return; }
+      if (r.ok) {
+        player = new Audio(`data:audio/mpeg;base64,${r.mp3}`);
+        player.onended = done;
+        player.onerror = done;
+        player.play().catch(done);
+        return;
+      }
+      // بديل: صوت الويندوز
+      const voices = speechSynthesis.getVoices().filter((v) => v.lang?.toLowerCase().startsWith('ar'));
+      if (!voices.length) {
+        if (!ttsWarned) { ttsWarned = true; toast('الردود بالصوت محتاجة إنترنت (أو صوت عربي متسطب على الويندوز).', 6000); }
+        done();
+        return;
+      }
+      const u = new SpeechSynthesisUtterance(text.replace(/\p{Extended_Pictographic}/gu, '').slice(0, 900));
+      u.voice = voices.find((v) => /EG/i.test(v.lang)) || voices[0];
+      u.lang = u.voice.lang;
+      const ids = S.characters.map((x) => x.id);
+      u.pitch = (FEMALE.includes(charId) ? 1.25 : 0.85) + (ids.indexOf(charId) % 4) * 0.08;
+      u.rate = 1;
+      u.onend = done;
+      u.onerror = done;
+      speechSynthesis.speak(u);
+    }).catch(done);
+  });
 }
 document.addEventListener('click', (e) => {
   const b = e.target.closest('.spk');
@@ -1092,9 +1222,9 @@ async function init() {
 
   office.on('char:busy', ({ charId, busy: on, label }) => {
     if (on) { busy.set(charId, label || 'شغال'); say(charId, `✍️ ${label || 'شغال...'}`, 0, 'busy'); }
-    else { busy.delete(charId); tokenEl(charId)?.querySelector('.bubble.busy')?.remove(); }
+    else { busy.delete(charId); tokenEl(charId)?.querySelector('.bubble.busy')?.remove(); if (selected === charId) $('#msgs')?.querySelector('.typing')?.remove(); }
     refreshTokenStates();
-    if (selected === charId && tab === 'chat' && on) addMsg('typing', `${byId(charId).name} بيكتب...`);
+    if (selected === charId && tab === 'chat' && on && !$('#msgs')?.querySelector('.typing')) addMsg('typing', `${byId(charId).name} بيكتب...`);
   });
   office.on('tasks:changed', async (t) => {
     await reload();
@@ -1130,7 +1260,10 @@ async function init() {
   office.on('library:changed', () => { if (libraryOpen()) openLibrary(); });
   office.on('voice:progress', (p) => {
     const btn = $('#micBtn');
-    if (p.status === 'download' && btn) btn.textContent = `⏳ بنزّل ملف الصوت (مرة واحدة بس، ${p.mb || ''} ميجا) ${p.progress}%`;
+    const msg = `⏳ بنزّل ملف فهم الكلام (مرة واحدة بس، ${p.mb || ''} ميجا) ${p.progress}%`;
+    if (p.status === 'download' && btn && !btn.classList.contains('rec')) btn.textContent = msg;
+    const bar = $('#callBar');
+    if (p.status === 'download' && bar && !bar.hidden) bar.querySelector('.ctext').textContent = msg;
   });
   office.on('report:new', async () => {
     await reload();

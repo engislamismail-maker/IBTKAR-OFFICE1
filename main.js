@@ -5,7 +5,7 @@ const { Store } = require('./src/store');
 const { Brain, MODELS, runCli, cliError } = require('./src/agent');
 const { CHARACTERS } = require('./src/characters');
 const { scriptedReply, suggestionsFor } = require('./src/scripted');
-const { Voice, defaultCacheDir } = require('./src/voice');
+const { Voice, MODELS: VOICE_MODELS, defaultCacheDir } = require('./src/voice');
 const { pickResponders } = require('./src/group');
 const { Library, CATEGORIES, TEXT_EXT, EXCEL_EXT } = require('./src/library');
 const { Tts } = require('./src/tts');
@@ -300,7 +300,7 @@ function publicState() {
   const s = store.data.settings;
   return {
     characters: CHARACTERS.map((c) => ({ ...c, home: c.pos, pos: { ...c.pos, ...(store.data.positions?.[c.id] || {}) }, pos3: store.data.positions3d?.[c.id] || null, suggest: suggestionsFor(c.id), state: store.charState(c.id, c) })),
-    settings: { model: s.model, dailyCapUsd: s.dailyCapUsd, workStart: s.workStart, workEnd: s.workEnd, autoStart: s.autoStart !== false, hasKey: !!getApiKey(), engine: s.engine === 'api' ? 'api' : 'subscription', claudePath: s.claudePath || '', cliFound: getClaudeCli()?.path || '', notifications: s.notifications !== false, morningBrief: s.morningBrief !== false, voiceReplies: s.voiceReplies !== false },
+    settings: { model: s.model, dailyCapUsd: s.dailyCapUsd, workStart: s.workStart, workEnd: s.workEnd, autoStart: s.autoStart !== false, hasKey: !!getApiKey(), engine: s.engine === 'api' ? 'api' : 'subscription', claudePath: s.claudePath || '', cliFound: getClaudeCli()?.path || '', notifications: s.notifications !== false, morningBrief: s.morningBrief !== false, voiceReplies: s.voiceReplies !== false, voiceModel: VOICE_MODELS[s.voiceModel] ? s.voiceModel : 'turbo', voiceModels: Object.fromEntries(Object.entries(VOICE_MODELS).map(([k, m]) => [k, m.label])) },
     version: app.getVersion(),
     models: MODELS,
     spentToday: store.spentToday(),
@@ -562,6 +562,7 @@ function registerIpc() {
     if (s.notifications !== undefined) cur.notifications = !!s.notifications;
     if (s.morningBrief !== undefined) cur.morningBrief = !!s.morningBrief;
     if (s.voiceReplies !== undefined) cur.voiceReplies = !!s.voiceReplies;
+    if (s.voiceModel !== undefined && VOICE_MODELS[s.voiceModel]) { cur.voiceModel = s.voiceModel; voice?.setModel(s.voiceModel); }
     if (s.claudePath !== undefined) { cur.claudePath = String(s.claudePath).trim(); cliCache = null; }
     store.saveNow();
     return publicState();
@@ -674,15 +675,36 @@ function applyAutoStart() {
 app.whenReady().then(() => {
   if (!gotLock) return;
   store = new Store(app.getPath('userData'));
-  voice = new Voice({ cacheDir: defaultCacheDir(app.getPath('userData')), onProgress: (p) => send('voice:progress', p) });
+  voice = new Voice({ cacheDir: defaultCacheDir(app.getPath('userData')), onProgress: (p) => send('voice:progress', p), model: store.data.settings.voiceModel });
   // اختبار ذاتي على جهاز البناء: يتأكد إن المايك (Whisper) شغال جوه البرنامج المتسطب
   if (process.env.IBTKAR_SELFTEST === 'voice') {
-    const sr = 16000;
-    const audio = new Float32Array(sr * 3);
-    for (let i = 0; i < audio.length; i++) audio[i] = 0.05 * Math.sin((2 * Math.PI * 220 * i) / sr);
-    voice.transcribe(audio)
-      .then((t) => { fs.writeFileSync(process.env.IBTKAR_SELFTEST_OUT || 'selftest.txt', `OK ${JSON.stringify(t)}`); app.exit(0); })
-      .catch((e) => { fs.writeFileSync(process.env.IBTKAR_SELFTEST_OUT || 'selftest.txt', `FAIL ${e.stack || e}`); app.exit(1); });
+    // جملة مصري حقيقية: بنعملها بصوت سلمى، ونفكها لـ PCM في شباك مخفي، ونشوف كل موديل كتبها إزاي
+    const out = process.env.IBTKAR_SELFTEST_OUT || 'selftest.txt';
+    const sentence = 'يا كيرو عايزك تعملي بوست جديد عن المطبخ اللي خلصناه في التجمع، وخلي الهاشتاجات تلاتة بس';
+    (async () => {
+      const mp3 = await tts.speak('mohra', sentence);
+      const w = new BrowserWindow({ show: false, webPreferences: { offscreen: true } });
+      await w.loadURL('about:blank');
+      const pcm = await w.webContents.executeJavaScript(`(async () => {
+        const b = Uint8Array.from(atob('${mp3.toString('base64')}'), (c) => c.charCodeAt(0));
+        const ctx = new OfflineAudioContext(1, 16000 * 30, 16000);
+        const dec = await ctx.decodeAudioData(b.buffer);
+        return Array.from(dec.getChannelData(0));
+      })()`);
+      w.destroy();
+      const audio = new Float32Array(pcm);
+      const lines = [`OK expected: ${sentence}`];
+      for (const m of (process.env.IBTKAR_SELFTEST_MODELS || 'turbo,small').split(',')) {
+        voice.setModel(m);
+        const t0 = Date.now();
+        await voice.load();
+        const t1 = Date.now();
+        const text = await voice.transcribe(audio);
+        lines.push(`${m}: load ${((t1 - t0) / 1000).toFixed(1)}s, transcribe ${((Date.now() - t1) / 1000).toFixed(1)}s (audio ${(audio.length / 16000).toFixed(1)}s): ${text}`);
+      }
+      fs.writeFileSync(out, lines.join('\n'));
+      app.exit(0);
+    })().catch((e) => { fs.writeFileSync(out, `FAIL ${e.stack || e}`); app.exit(1); });
     return;
   }
   if (process.env.IBTKAR_SELFTEST === 'claude-install') {

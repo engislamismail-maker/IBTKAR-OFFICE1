@@ -347,3 +347,17 @@ h3.sec { font-size: 14px; color: var(--red); margin: 14px 0 6px; }
 .room-nav[hidden] { display: none; }
 .room-nav .btn { background: rgba(255,255,255,.85); }
 .stage.mode-3d { overflow: hidden; }
+
+/* ===== المايك والمكالمة ===== */
+.mic.rec { box-shadow: 0 0 0 calc(var(--lvl, 0) * 10px) rgba(224, 72, 72, .35); }
+.btn.call { background: #e8f7ee; color: #17703f; border: 1px solid #bfe6cd; }
+.btn.call.on { background: #e04848; color: #fff; border-color: #e04848; animation: pulse-bg 1.6s infinite; }
+.callbar { display: flex; align-items: center; gap: 10px; margin: 6px 0; padding: 10px 12px; border-radius: 14px; background: #f4f1fb; border: 1px solid #e2dbf3; cursor: default; font-size: 13px; }
+.callbar[hidden] { display: none; }
+.callbar .lvl { flex: 0 0 34px; height: 34px; border-radius: 50%; background: #c9b8f0; transform: scale(calc(.75 + var(--lvl, 0) * .9)); transition: transform .08s linear; }
+.callbar[data-state="listening"] .lvl { background: #2fb26a; }
+.callbar[data-state="writing"] .lvl, .callbar[data-state="thinking"] .lvl { background: #f0b43c; animation: call-wait 1s infinite; }
+.callbar[data-state="speaking"] { cursor: pointer; }
+.callbar[data-state="speaking"] .lvl { background: #8a5cf6; animation: call-speak .7s ease-in-out infinite alternate; }
+@keyframes call-speak { from { transform: scale(.8); } to { transform: scale(1.15); } }
+@keyframes call-wait { 50% { opacity: .45; } }
