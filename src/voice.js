@@ -74,17 +74,18 @@ class Voice {
         let device = this.devices[want];
         if (!device && process.platform === 'win32') {
           // أول مرة: نجرب كارت الشاشة والمعالج ونختار الأسرع
+          // المعالج الأول (بينزّل الملفات كاملة)، وبعدين كارت الشاشة من نفس الملفات
+          const cpu = await this.create(want, 'cpu');
+          const cpuMs = await this.timeIt(cpu);
           let gpu = null;
           let gpuMs = Infinity;
           try {
             gpu = await this.create(want, 'dml');
             gpuMs = await this.timeIt(gpu);
-          } catch { gpu?.dispose?.().catch?.(() => {}); gpu = null; }
-          const cpu = await this.create(want, 'cpu');
-          const cpuMs = await this.timeIt(cpu);
+          } catch (err) { this.gpuError = String(err?.message || err).slice(0, 200); gpu?.dispose?.().catch?.(() => {}); gpu = null; }
           if (gpu && gpuMs < cpuMs * 0.8) { asr = gpu; device = 'dml'; cpu.dispose?.().catch?.(() => {}); }
           else { asr = cpu; device = 'cpu'; gpu?.dispose?.().catch?.(() => {}); }
-          this.bench = { gpuMs: Number.isFinite(gpuMs) ? gpuMs : null, cpuMs };
+          this.bench = { gpuMs: Number.isFinite(gpuMs) ? gpuMs : null, cpuMs, ...(this.gpuError ? { gpuError: this.gpuError } : {}) };
           this.devices[want] = device;
           this.onDevice?.(want, device, this.bench);
         } else {
