@@ -44,6 +44,7 @@ const bubbles = new Map();  // charId -> timeout
 
 const byId = (id) => S.characters.find((c) => c.id === id);
 const face = (id) => `../assets/avatars/${id}-face.jpg`;
+const person = (id) => `../assets/people/${id}.png`;
 const portrait = (id) => `../assets/avatars/${id}.jpg`;
 
 function toast(text, ms = 3500) {
@@ -69,9 +70,13 @@ function renderTokens() {
     el.dataset.id = c.id;
     el.style.left = `${c.pos.x}%`;
     el.style.top = `${c.pos.y}%`;
+    el.style.setProperty('--h', `${c.pos.h || 15}%`);
+    el.style.zIndex = String(Math.round(c.pos.y));
+    el.style.setProperty('--bob', `${(Math.random() * 3).toFixed(2)}s`);
     el.innerHTML = `
-      <div class="face" style="background-image:url('${face(c.id)}')"><span class="dot"></span></div>
-      <div class="tag">${esc(c.name)}</div>`;
+      <span class="shadow"></span>
+      <img class="body" src="${person(c.id)}" alt="${esc(c.name)}" draggable="false" />
+      <div class="tag"><span class="dot"></span>${esc(c.name)}</div>`;
     el.title = `${c.name} · ${c.title}`;
     el.addEventListener('click', () => openChar(c.id));
     box.appendChild(el);
@@ -106,7 +111,7 @@ function say(charId, text, ms = 8000, cls = '') {
 function openChar(id) {
   selected = id;
   const c = byId(id);
-  tab = c.real ? 'chat' : 'about';
+  tab = 'chat';
   pendingFiles = [];
   $('#drawer').hidden = false;
   renderDrawer();
@@ -124,7 +129,7 @@ function renderDrawer() {
   if (!c) return;
   const tabs = c.real
     ? [['chat', 'الشات'], ['tasks', 'التاسكات'], ['rules', 'دليل الشغل'], ['control', 'المهارات والمزاج'], ['about', 'الشخصية']]
-    : [['about', 'الشخصية']];
+    : [['chat', 'الشات'], ['about', 'الشخصية']];
   if (!tabs.some(([k]) => k === tab)) tab = tabs[0][0];
   $('#drawerBody').innerHTML = `
     <div class="profile">
@@ -146,10 +151,11 @@ async function paneChat(c, pane) {
   pane.innerHTML = `
     <div class="messages" id="msgs"><div class="empty">بتحمّل...</div></div>
     <div class="composer">
+      <div class="suggest" id="suggest">${(c.suggest || []).map((q) => `<button class="sq">${esc(q)}</button>`).join('')}</div>
       <div class="chips" id="chips"></div>
       <textarea id="chatInput" placeholder="اكتب لـ${esc(c.name)}... (Enter للإرسال، Shift+Enter لسطر جديد)"></textarea>
       <div class="row">
-        <button class="btn ghost small" id="attach">📎 صورة أو PDF</button>
+        ${c.real ? '<button class="btn ghost small" id="attach">📎 صورة أو PDF</button>' : '<span class="hint">ردود جاهزة من غير أي تكلفة</span>'}
         <button class="btn ghost small" id="clearChat" title="يمسح الشات بس، دليل الشغل بيفضل زي ما هو">🧹 شات جديد</button>
         <span class="spacer"></span>
         <button class="btn primary" id="sendBtn">إرسال</button>
@@ -160,7 +166,9 @@ async function paneChat(c, pane) {
   const msgs = $('#msgs');
   msgs.innerHTML = '';
   if (log.length === 0) {
-    msgs.innerHTML = `<div class="empty">ابدأ الكلام مع ${esc(c.name)}.<br/>أي قاعدة تقولها مرة واحدة زي "بعد كده اعمل كذا" هتتحفظ في دليل الشغل.</div>`;
+    msgs.innerHTML = c.real
+      ? `<div class="empty">ابدأ الكلام مع ${esc(c.name)}.<br/>أي قاعدة تقولها مرة واحدة زي "بعد كده اعمل كذا" هتتحفظ في دليل الشغل.</div>`
+      : `<div class="empty">اتكلم مع ${esc(c.name)} أو دوس على سؤال من تحت.<br/>${esc(c.name)} بيرد بكلام جاهز من شخصيته، من غير Claude ومن غير أي تكلفة.</div>`;
   }
   log.forEach((m) => addMsg(m.role, m.text, m.files));
   if (busy.has(c.id)) addMsg('typing', `${c.name} ${busy.get(c.id)}`);
@@ -171,7 +179,8 @@ async function paneChat(c, pane) {
     if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendChat(c); }
   });
   $('#sendBtn').addEventListener('click', () => sendChat(c));
-  $('#attach').addEventListener('click', async () => { pendingFiles.push(...await office.pickFiles()); renderChips(); });
+  $('#suggest').querySelectorAll('.sq').forEach((b) => b.addEventListener('click', () => { input.value = b.textContent; sendChat(c); }));
+  $('#attach')?.addEventListener('click', async () => { pendingFiles.push(...await office.pickFiles()); renderChips(); });
   $('#clearChat').addEventListener('click', async () => { await office.clearChat(c.id); renderDrawer(); });
 }
 
@@ -205,11 +214,13 @@ async function sendChat(c) {
   input.value = '';
   renderChips();
   addMsg('islam', text, files);
+  if (!c.real) addMsg('typing', `${c.name} بيكتب...`);
   const r = await office.sendChat({ charId: c.id, text, files });
+  if (r.scripted) await new Promise((ok) => setTimeout(ok, 500 + Math.random() * 700));
   if (r.spentToday !== undefined) { S.spentToday = r.spentToday; renderTop(); }
   if (selected === c.id && tab === 'chat') {
     $('#msgs')?.querySelector('.typing')?.remove();
-    if (r.ok) addMsg('char', r.reply);
+    if (r.ok) { addMsg('char', r.reply); say(c.id, r.reply.split('\n')[0].slice(0, 90), 7000); }
     else addMsg('err', r.error);
   } else if (r.ok) {
     say(c.id, 'رديت عليك في الشات 💬', 6000);
@@ -286,7 +297,7 @@ function paneTasks(c, pane) {
     </div>
     ${mine.length ? mine.map((t) => taskCard(t)).join('') : '<div class="empty">مفيش تاسكات لسه.</div>'}`;
   renderChips();
-  $('#attach').addEventListener('click', async () => { pendingFiles.push(...await office.pickFiles()); renderChips(); });
+  $('#attach')?.addEventListener('click', async () => { pendingFiles.push(...await office.pickFiles()); renderChips(); });
   $('#tCreate').addEventListener('click', async () => {
     const title = $('#tTitle').value.trim();
     if (!title) { toast('اكتب عنوان للتاسك'); return; }
@@ -379,6 +390,7 @@ function openTasksModal() {
         <label class="field"><span>العنوان</span><input id="mTitle" /></label>
       </div>
       <label class="field"><span>التفاصيل</span><textarea id="mDetails" rows="3"></textarea></label>
+      <div class="suggest" id="suggest">${(c.suggest || []).map((q) => `<button class="sq">${esc(q)}</button>`).join('')}</div>
       <div class="chips" id="chips"></div>
       <div class="btns"><button class="btn ghost small" id="attach">📎 صورة أو PDF</button><span class="spacer"></span><button class="btn primary" id="mCreate">ابدأ التاسك</button></div>
     </div>

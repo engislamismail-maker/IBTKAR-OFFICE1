@@ -4,6 +4,7 @@ const path = require('path');
 const { Store } = require('./src/store');
 const { Brain, MODELS } = require('./src/agent');
 const { CHARACTERS } = require('./src/characters');
+const { scriptedReply, suggestionsFor } = require('./src/scripted');
 
 let win;
 let store;
@@ -140,7 +141,7 @@ function startScheduler() {
 function publicState() {
   const s = store.data.settings;
   return {
-    characters: CHARACTERS.map((c) => ({ ...c, state: store.charState(c.id, c) })),
+    characters: CHARACTERS.map((c) => ({ ...c, suggest: suggestionsFor(c.id), state: store.charState(c.id, c) })),
     settings: { model: s.model, dailyCapUsd: s.dailyCapUsd, workStart: s.workStart, workEnd: s.workEnd, autoStart: s.autoStart !== false, hasKey: !!getApiKey() },
     version: app.getVersion(),
     models: MODELS,
@@ -175,9 +176,20 @@ function registerIpc() {
   ipcMain.handle('chat:get', (_e, charId) => store.chat(charId).slice(-100));
 
   ipcMain.handle('chat:send', async (_e, { charId, text, files }) => {
+    const char = CHARACTERS.find((c) => c.id === charId);
+    if (!char) return { ok: false, error: 'الشخصية دي مش موجودة.' };
     const log = store.chat(charId);
     log.push({ role: 'islam', text: text || '', files: files || [], at: Date.now() });
     store.save();
+
+    // الجو العام: ردود متبرمجة من غير Claude ومن غير تكلفة
+    if (!char.real) {
+      const reply = scriptedReply(char, text);
+      log.push({ role: 'char', text: reply, at: Date.now(), scripted: true });
+      store.save();
+      return { ok: true, reply, scripted: true, spentToday: store.spentToday() };
+    }
+
     send('char:busy', { charId, busy: true, label: 'بيكتب...' });
     try {
       const { text: reply } = await brain.chat(charId, text, files);
@@ -185,6 +197,13 @@ function registerIpc() {
       store.save();
       return { ok: true, reply, spentToday: store.spentToday() };
     } catch (err) {
+      // من غير مفتاح أو بعد الحد اليومي: يرد برد متبرمج بدل ما يسكت
+      if (err.code === 'NO_KEY' || err.code === 'CAP') {
+        const reply = `${scriptedReply(char, text)}\n\n(${err.code === 'NO_KEY' ? 'رد متبرمج، علشان مفتاح Claude لسه مش متحط' : 'رد متبرمج، علشان الحد اليومي للصرف خلص'})`;
+        log.push({ role: 'char', text: reply, at: Date.now(), scripted: true });
+        store.save();
+        return { ok: true, reply, scripted: true, spentToday: store.spentToday() };
+      }
       return { ok: false, error: friendlyError(err) };
     } finally {
       send('char:busy', { charId, busy: false });

@@ -28,6 +28,14 @@ function buildSystem(char, state, allChars) {
   lines.push('ابتكار شركة تصميم وتنفيذ (إنتيريور، مطابخ، نجارة، دريسنج، شوب دروينج).');
   lines.push('الهيكل: المهندس إسلام رئيس مجلس الإدارة، وتحته مباشرة بوسي الـ Director، وبعدها باقي الفريق.');
   lines.push('');
+  lines.push('## زمايلك في المكتب (تعرفهم كويس وممكن تجيب سيرتهم بشكل طبيعي)');
+  for (const o of allChars || []) {
+    if (o.id === char.id) continue;
+    lines.push(`- ${o.name}: ${o.title}، ${o.age} سنة. ${(o.personality || [])[0] || ''}`);
+  }
+  lines.push('- مواعيد الشغل من ٨ الصبح لـ ٥ المسا. فريدة بتلف بالقهوة وبتستأذن الساعة ٥ علشان جوزها مستنيها بالموتوسيكل، ومحمود دايمًا يقول "ما فيش فلوس في الخزنة".');
+  lines.push('- مراحل جاية (لسه ما اتعملتش): واتساب مع العملاء، وفيسبوك وإنستجرام، والإيميل، وتطبيق ابتكار. لو إسلام سأل عنهم قوله إنها في المرحلة الجاية.');
+  lines.push('');
   lines.push('## شخصيتك');
   char.personality.forEach((p) => lines.push(`- ${p}`));
   if (char.background) lines.push(`- الخلفية: ${char.background}`);
@@ -149,7 +157,7 @@ class Brain {
     const state = this.store.charState(charId, char);
     const model = this.store.data.settings.model;
     const client = this.client();
-    const system = [{ type: 'text', text: buildSystem(char, state), cache_control: { type: 'ephemeral' } }];
+    const system = [{ type: 'text', text: buildSystem(char, state, Object.values(this.chars)), cache_control: { type: 'ephemeral' } }];
     const tools = toolsFor(char);
     const events = [];
     const convo = [...messages];
