@@ -98,7 +98,10 @@ textarea, input, select { font: inherit; }
   transition: transform .2s, filter .2s;
   pointer-events: auto;
 }
-.token .shadow {
+.token .shadow { display: none;
+}
+.token[data-id="simo"] .shadow {
+  display: block;
   position: absolute; bottom: -3%; left: 50%; width: 60%; height: 7%;
   transform: translateX(-50%); border-radius: 50%;
   background: radial-gradient(rgba(0,0,0,.45), transparent 70%);
