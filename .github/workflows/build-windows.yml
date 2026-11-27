@@ -40,6 +40,16 @@ jobs:
           if (-not $p.WaitForExit(180000)) { $p.Kill(); throw 'tts self-test timed out' }
           Get-Content $env:IBTKAR_SELFTEST_OUT
           if (-not (Get-Content $env:IBTKAR_SELFTEST_OUT | Select-String '^OK')) { throw 'tts self-test failed' }
+      - name: Test the one-click Claude Code install inside the packaged app
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $env:IBTKAR_SELFTEST = 'claude-install'
+          $env:IBTKAR_SELFTEST_OUT = "$env:RUNNER_TEMP\selftest-claude.txt"
+          $p = Start-Process -FilePath "dist\win-unpacked\Ibtkar Office.exe" -PassThru
+          if (-not $p.WaitForExit(600000)) { $p.Kill(); throw 'claude install self-test timed out' }
+          Get-Content $env:IBTKAR_SELFTEST_OUT
+          if (-not (Get-Content $env:IBTKAR_SELFTEST_OUT | Select-String '^OK')) { throw 'claude install self-test failed' }
       - uses: actions/upload-artifact@v4
         with:
           name: Ibtkar-Office-Setup

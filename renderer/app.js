@@ -719,7 +719,12 @@ function openSettings() {
     </div>
     <div id="subBox" class="card" ${s.engine === 'api' ? 'hidden' : ''}>
       <div>${s.cliFound ? `لقيت Claude Code هنا ✅<br/><code dir="ltr">${esc(s.cliFound)}</code>` : '⚠️ مش لاقي Claude Code على الجهاز ده.'}</div>
-      <p class="hint">مرة واحدة بس: سطّب Claude Code (افتح PowerShell والصق <code dir="ltr">irm https://claude.ai/install.ps1 | iex</code>)، وبعدين اكتب <code dir="ltr">claude</code> وسجّل دخول بحساب Claude بتاعك. بعد كده البرنامج بيستخدمه في الخلفية لوحده.</p>
+      <div class="setup">
+        <div class="step"><b>١</b> <button class="btn primary small" id="sInstall">${s.cliFound ? 'سطّبه تاني / حدّثه' : 'سطّب Claude Code'}</button> <span class="hint">بضغطة واحدة، بياخد دقيقة أو اتنين.</span></div>
+        <div class="step"><b>٢</b> <button class="btn primary small" id="sLogin">سجّل دخول بحسابك</button> <span class="hint">هيفتح شباك أسود: اختار أي شكل ودوس Enter، وبعدين اختار حساب Claude (الاشتراك)، والمتصفح هيفتح تسجّل فيه. لو المتصفح ما فتحش، دوس حرف c وبعدين الصق اللينك في المتصفح.</span></div>
+        <div class="step"><b>٣</b> <span class="hint">بعد ما تسجّل، دوس "جرّب الاتصال" تحت. البرنامج كمان بيجرب لوحده أول ما يلاقي إنك سجلت.</span></div>
+        <div id="sSetupOut" class="hint"></div>
+      </div>
       <label class="field"><span>مكانه بإيدك (لو البرنامج مش لاقيه)</span><input id="sCliPath" dir="ltr" placeholder="C:\\Users\\اسمك\\.local\\bin\\claude.exe" value="${esc(s.claudePath || '')}" /></label>
       <div class="btns"><button class="btn ghost small" id="sTest">جرّب الاتصال</button><span id="sTestOut" class="hint"></span></div>
     </div>
@@ -760,6 +765,31 @@ function openSettings() {
     const api = r.value === 'api' && r.checked;
     $('#apiBox').hidden = !api; $('#subBox').hidden = api;
   }));
+  $('#sInstall').addEventListener('click', async (e) => {
+    e.target.disabled = true;
+    $('#sSetupOut').textContent = '⏳ بسطّب Claude Code... سيب البرنامج مفتوح.';
+    const r = await office.installClaude();
+    e.target.disabled = false;
+    $('#sSetupOut').textContent = r.ok ? `اتسطب ✅ ${r.path}. دلوقتي دوس "سجّل دخول بحسابك".` : `ما اتسطبش ❌ ${r.error}`;
+    if (r.ok) { await office.saveSettings({ claudePath: '' }); $('#sCliPath').value = ''; await reload(); }
+  });
+  $('#sLogin').addEventListener('click', async () => {
+    const r = await office.loginClaude();
+    if (!r.ok) { $('#sSetupOut').textContent = `❌ ${r.error}`; return; }
+    $('#sSetupOut').textContent = '⏳ مستني تسجّل دخول في الشباك اللي فتح...';
+    const t0 = Date.now();
+    const poll = setInterval(async () => {
+      if (Date.now() - t0 > 15 * 60 * 1000) { clearInterval(poll); return; }
+      if (!(await office.claudeLoggedIn())) return;
+      clearInterval(poll);
+      if ($('#sSetupOut')) $('#sSetupOut').textContent = 'سجّلت ✅ بجرّب الاتصال...';
+      const t = await office.testClaude();
+      const msg = t.ok ? 'Claude شغال مع الموظفين ✅ تقدر تقفل الشباك الأسود.' : `لسه مش شغال ❌ ${t.error}`;
+      if ($('#sSetupOut')) $('#sSetupOut').textContent = msg;
+      toast(msg, 8000);
+      await reload();
+    }, 4000);
+  });
   $('#sTest').addEventListener('click', async () => {
     await office.saveSettings({ claudePath: $('#sCliPath').value });
     $('#sTestOut').textContent = 'بجرّب... (ممكن ياخد دقيقة)';
@@ -888,7 +918,7 @@ function renderTop() {
   $('#reviewCount').hidden = review === 0;
   $('#reviewCount').textContent = review;
   $('#keyBanner').hidden = sub ? !!S.settings.cliFound : S.settings.hasKey;
-  $('#keyBanner .msg-text').textContent = sub ? 'مش لاقي Claude Code على الجهاز، فالموظفين هيردوا بكلام جاهز بس.' : 'مفيش مفتاح API لسه، فالموظفين هيردوا بكلام جاهز بس.';
+  $('#keyBanner .msg-text').textContent = sub ? 'مش لاقي Claude Code على الجهاز، فالموظفين هيردوا بكلام جاهز بس. افتح الإعدادات وسطّبه بضغطة.' : 'مفيش مفتاح API لسه، فالموظفين هيردوا بكلام جاهز بس.';
 }
 
 const tickerItems = [];
@@ -975,6 +1005,7 @@ async function init() {
       tick('batman', line);
     }, 1200);
   }
+  if (S.settings.engine !== 'api' && !S.settings.cliFound) setTimeout(() => { if ($('#modal').hidden) openSettings(); }, 1800);
   try {
     if (!localStorage.getItem('dragHint')) {
       setTimeout(() => toast('جديد: تقدر تسحب أي حد بالماوس وتنقله لأي مكتب، ولو قعدته جنب حد هيتكلموا. ودوس ☕ البار تطلب مشروب.', 9000), 2500);

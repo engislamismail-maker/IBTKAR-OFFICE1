@@ -81,6 +81,22 @@ function findClaudeCli() {
   }
   return null;
 }
+// تسطيب Claude Code بضغطة من جوه البرنامج (بالسكريبت الرسمي بتاع Anthropic)
+async function installClaude() {
+  if (process.platform !== 'win32') return { ok: false, error: 'الزرار ده للويندوز بس.' };
+  try {
+    const out = await runCli('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', 'irm https://claude.ai/install.ps1 | iex'], '', {
+      cwd: store.dir, env: { ...process.env }, timeoutMs: 10 * 60 * 1000,
+    });
+    cliCache = null;
+    const cli = getClaudeCli();
+    if (!cli) return { ok: false, error: `التسطيب خلص بس مش لاقي البرنامج. ${(out.stderr || out.stdout || '').slice(-400)}` };
+    return { ok: true, path: cli.path };
+  } catch (err) {
+    return { ok: false, error: String(err?.message || err).slice(0, 500) };
+  }
+}
+
 function getClaudeCli() {
   if (!cliCache) cliCache = findClaudeCli();
   return cliCache;
@@ -530,6 +546,30 @@ function registerIpc() {
     }
   });
 
+  ipcMain.handle('claude:install', () => installClaude());
+  // يفتح شباك فيه Claude Code علشان إسلام يسجل دخول بحسابه
+  ipcMain.handle('claude:login', () => {
+    cliCache = null;
+    const cli = getClaudeCli();
+    if (!cli) return { ok: false, error: 'سطّب Claude Code الأول.' };
+    if (process.platform !== 'win32') return { ok: false, error: 'الزرار ده للويندوز بس.' };
+    const { spawn } = require('child_process');
+    const cmd = cli.args.length ? `& '${cli.cmd}' '${cli.args.join("' '")}'` : `& '${cli.path}'`;
+    try {
+      const child = spawn('cmd.exe', ['/c', 'start', 'Claude Code', 'powershell.exe', '-NoExit', '-Command', cmd], { detached: true, stdio: 'ignore', env: cli.env, cwd: store.dir });
+      child.on('error', () => {});
+      child.unref();
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: String(err?.message || err) };
+    }
+  });
+  // هل فيه تسجيل دخول محفوظ؟
+  ipcMain.handle('claude:loggedIn', () => {
+    const home = process.env.USERPROFILE || process.env.HOME || '';
+    return fs.existsSync(path.join(home, '.claude', '.credentials.json'));
+  });
+
   // المايك: كلام إسلام بيتحول لكتابة على الجهاز
   ipcMain.handle('tts:speak', async (_e, { charId, text }) => {
     try {
@@ -591,6 +631,18 @@ app.whenReady().then(() => {
     voice.transcribe(audio)
       .then((t) => { fs.writeFileSync(process.env.IBTKAR_SELFTEST_OUT || 'selftest.txt', `OK ${JSON.stringify(t)}`); app.exit(0); })
       .catch((e) => { fs.writeFileSync(process.env.IBTKAR_SELFTEST_OUT || 'selftest.txt', `FAIL ${e.stack || e}`); app.exit(1); });
+    return;
+  }
+  if (process.env.IBTKAR_SELFTEST === 'claude-install') {
+    const out = process.env.IBTKAR_SELFTEST_OUT || 'selftest-claude.txt';
+    (async () => {
+      const r = await installClaude();
+      if (!r.ok) throw new Error(r.error);
+      const cli = getClaudeCli();
+      const v = await runCli(cli.cmd, [...cli.args, '--version'], '', { cwd: store.dir, env: cli.env, timeoutMs: 60000 });
+      fs.writeFileSync(out, `OK ${r.path} ${v.stdout.trim()}`);
+      app.exit(0);
+    })().catch((e) => { fs.writeFileSync(out, `FAIL ${e.stack || e}`); app.exit(1); });
     return;
   }
   if (process.env.IBTKAR_SELFTEST === 'tts') {
