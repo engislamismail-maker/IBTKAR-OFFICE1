@@ -80,6 +80,17 @@ function findClaudeCli() {
   const exe = isWin ? 'claude.exe' : 'claude';
   candidates.push(() => asCli(path.join(home, '.local', 'bin', exe)));
   candidates.push(() => asCli(path.join(home, '.claude', 'local', isWin ? 'claude.exe' : 'claude')));
+  // نسخة Claude Code اللي بتيجي مع برنامج Claude للديسكتوب (فولدر لكل نسخة، بناخد الأحدث)
+  const scanVersions = (base) => {
+    try {
+      const dirs = fs.readdirSync(base).map((d) => path.join(base, d)).filter((d) => { try { return fs.statSync(d).isDirectory(); } catch { return false; } });
+      dirs.sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs);
+      for (const d of dirs) { const r = asCli(path.join(d, exe)); if (r) return r; }
+    } catch { /* ignore */ }
+    return null;
+  };
+  if (isWin && process.env.APPDATA) candidates.push(() => scanVersions(path.join(process.env.APPDATA, 'Claude', 'claude-code')));
+  if (isWin && process.env.LOCALAPPDATA) candidates.push(() => scanVersions(path.join(process.env.LOCALAPPDATA, 'AnthropicClaude')));
   if (process.env.APPDATA) candidates.push(() => tryPkg(path.join(process.env.APPDATA, 'npm', 'node_modules', '@anthropic-ai', 'claude-code')));
   for (const dir of (process.env.PATH || '').split(path.delimiter)) {
     if (!dir) continue;
