@@ -328,3 +328,4 @@ h3.sec { font-size: 14px; color: var(--red); margin: 14px 0 6px; }
 .setup { display: grid; gap: 8px; margin: 8px 0; }
 .setup .step { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
 .setup .step > b { background: var(--red); color: #fff; border-radius: 50%; width: 22px; height: 22px; display: inline-grid; place-items: center; flex: none; }
+#sTestOut, #sSetupOut { white-space: pre-wrap; user-select: text; display: block; }

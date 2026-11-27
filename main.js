@@ -2,7 +2,7 @@ const { app, BrowserWindow, ipcMain, dialog, safeStorage, Notification, powerSav
 const fs = require('fs');
 const path = require('path');
 const { Store } = require('./src/store');
-const { Brain, MODELS, runCli } = require('./src/agent');
+const { Brain, MODELS, runCli, cliError } = require('./src/agent');
 const { CHARACTERS } = require('./src/characters');
 const { scriptedReply, suggestionsFor } = require('./src/scripted');
 const { Voice, defaultCacheDir } = require('./src/voice');
@@ -538,17 +538,30 @@ function registerIpc() {
   ipcMain.handle('claude:test', async () => {
     cliCache = null;
     const cli = getClaudeCli();
-    if (!cli) return { ok: false, error: 'مش لاقي Claude Code على الجهاز. سطّبه وسجّل دخول، أو حط مكانه بإيدك.' };
+    const home = process.env.USERPROFILE || process.env.HOME || '';
+    const loggedIn = fs.existsSync(path.join(home, '.claude', '.credentials.json'));
+    const diag = (extra) => `\n— تفاصيل للمساعدة: البرنامج: ${cli?.path || 'مش لاقيه'} · تسجيل دخول: ${loggedIn ? 'موجود' : 'مش موجود'}${extra ? ` · ${extra}` : ''}`;
+    if (!cli) return { ok: false, error: `مش لاقي Claude Code على الجهاز. دوس "سطّب Claude Code".${diag()}` };
+    let out;
     try {
-      const out = await runCli(cli.cmd, [...cli.args, '-p', '--output-format', 'json', '--no-session-persistence', '--tools', '', '--model', store.data.settings.model], 'رد بكلمة واحدة: تمام', {
+      out = await runCli(cli.cmd, [...cli.args, '-p', '--output-format', 'json', '--no-session-persistence', '--tools', ''], 'رد بكلمة واحدة: تمام', {
         cwd: store.dir, env: cli.env, timeoutMs: 120000,
       });
+    } catch (err) {
+      return { ok: false, error: `${err.message}${diag()}`, path: cli.path };
+    }
+    const raw = `${out.stdout || ''}\n${out.stderr || ''}`.trim();
+    try {
       const lines = out.stdout.trim().split('\n').filter(Boolean);
       const d = JSON.parse(lines[lines.length - 1]);
-      if (d.is_error) return { ok: false, error: String(d.result || 'خطأ'), path: cli.path };
+      if (d.is_error) {
+        const e = cliError(String(d.result || 'خطأ'));
+        return { ok: false, error: `${e.message}${diag(String(d.result || '').slice(0, 300))}`, path: cli.path };
+      }
       return { ok: true, reply: String(d.result || '').slice(0, 200), path: cli.path };
-    } catch (err) {
-      return { ok: false, error: err.message, path: cli.path };
+    } catch {
+      const e = cliError(raw || 'ما ردش خالص');
+      return { ok: false, error: `${e.message}${diag(raw.slice(-300))}`, path: cli.path };
     }
   });
 

@@ -142,8 +142,8 @@ function fileBlocks(files) {
 function cliError(msg) {
   const m = String(msg);
   let e;
-  if (/not logged in|\/login|authenticat|invalid api key|oauth/i.test(m)) {
-    e = new Error('Claude Code مش متسجل دخول على الجهاز ده. افتح Terminal واكتب claude وسجّل دخول بحساب Claude بتاعك مرة واحدة.');
+  if (/not logged in|\/login|authenticat|invalid api key|oauth|credential|401/i.test(m)) {
+    e = new Error('Claude Code مش متسجل دخول على الجهاز ده. افتح الإعدادات ⚙️ ودوس "سجّل دخول بحسابك".');
     e.code = 'NO_LOGIN';
   } else if (/usage limit|limit reached|rate limit|5-hour|weekly limit/i.test(m)) {
     e = new Error('استهلاك اشتراك Claude وصل للحد بتاعه دلوقتي. استنى شوية أو جرب بعدين.');
@@ -333,7 +333,6 @@ class Brain {
       '--no-session-persistence',
       '--system-prompt-file', sysFile,
       '--json-schema', JSON.stringify(schema),
-      '--model', model,
       '--effort', effort,
       '--disable-slash-commands',
       '--strict-mcp-config',
@@ -528,4 +527,4 @@ class Brain {
   }
 }
 
-module.exports = { Brain, MODELS, buildSystem, costOf, runCli };
+module.exports = { Brain, MODELS, buildSystem, costOf, runCli, cliError };
