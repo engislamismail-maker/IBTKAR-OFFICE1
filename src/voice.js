@@ -10,7 +10,7 @@ const MODELS = {
   small: { id: 'onnx-community/whisper-small', dtype: 'q8', label: 'سريع (Whisper Small)' },
 };
 const DEFAULT_MODEL = 'turbo';
-const THREADS = Math.max(1, Math.floor((os.cpus()?.length || 2) / 2));
+const THREADS = Math.max(1, (os.cpus()?.length || 2) - 1);
 
 // الجهاز الضعيف يبدأ بالسريع؛ إسلام يقدر يغيّره من الإعدادات
 function autoModel() {
@@ -55,7 +55,7 @@ class Voice {
     return pipeline('automatic-speech-recognition', m.id, {
       dtype: m.dtype,
       device,
-      // نسيب نص المعالج فاضي علشان باقي الجهاز والبرنامج ما يهنجوش وهو بيسمع
+      // نسيب نواة واحدة فاضية علشان الجهاز ما يهنجش وهو بيسمع
       session_options: { intraOpNumThreads: THREADS, interOpNumThreads: 1 },
       progress_callback: (p) => {
         if (p.status === 'progress' && p.file) {
