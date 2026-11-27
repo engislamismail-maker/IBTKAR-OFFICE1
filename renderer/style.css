@@ -361,3 +361,28 @@ h3.sec { font-size: 14px; color: var(--red); margin: 14px 0 6px; }
 .callbar[data-state="speaking"] .lvl { background: #8a5cf6; animation: call-speak .7s ease-in-out infinite alternate; }
 @keyframes call-speak { from { transform: scale(.8); } to { transform: scale(1.15); } }
 @keyframes call-wait { 50% { opacity: .45; } }
+
+/* ===== ملفات الموظفين عند زيكو ===== */
+.cv-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); gap: 10px; }
+.cv-card { display: flex; flex-direction: column; align-items: center; gap: 3px; padding: 10px 6px; border: 1px solid var(--line); border-radius: 14px; background: #fff; cursor: pointer; font: inherit; color: var(--ink); }
+.cv-card:hover { border-color: var(--red); box-shadow: 0 4px 14px rgba(0,0,0,.08); }
+.cv-card img { width: 78px; height: 78px; border-radius: 50%; object-fit: cover; object-position: top; border: 3px solid #f3e6ea; }
+.cv-card b { font-size: 14px; }
+.cv-card span { font-size: 12px; text-align: center; }
+.cv-card small { font-size: 11px; color: #8a7c76; }
+.cv { min-width: min(640px, 80vw); }
+.cv-head { display: flex; gap: 18px; align-items: center; padding-bottom: 14px; border-bottom: 3px solid var(--red); margin-bottom: 6px; }
+.cv-head img { width: 150px; height: 150px; border-radius: 18px; object-fit: cover; object-position: top; box-shadow: 0 6px 18px rgba(0,0,0,.15); }
+.cv-head h2 { margin: 2px 0; font-size: 26px; }
+.cv-head h2 small { font-size: 15px; color: #8a7c76; font-weight: 500; }
+.cv-co { font-size: 12px; color: var(--red); font-weight: 700; letter-spacing: .5px; }
+.cv-title { font-size: 16px; font-weight: 600; margin-bottom: 8px; }
+.cv-meta { display: flex; flex-wrap: wrap; gap: 6px; }
+.cv-meta span { background: #f6f1ee; border-radius: 999px; padding: 3px 10px; font-size: 12px; }
+.cv-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+@media print {
+  body.printing-cv > *:not(#modal) { display: none !important; }
+  body.printing-cv #modal { position: static; background: none; display: block; }
+  body.printing-cv .modal-card { box-shadow: none; max-height: none; overflow: visible; width: auto; }
+  body.printing-cv .noprint, body.printing-cv #modalClose { display: none !important; }
+}

@@ -155,7 +155,7 @@ function cliError(msg) {
   return e;
 }
 
-function runCli(cmd, args, input, { cwd, env, timeoutMs }) {
+function runCli(cmd, args, input, { cwd, env, timeoutMs, onLine }) {
   return new Promise((resolve, reject) => {
     let child;
     try {
@@ -167,7 +167,15 @@ function runCli(cmd, args, input, { cwd, env, timeoutMs }) {
     let stdout = '';
     let stderr = '';
     const timer = setTimeout(() => { child.kill(); reject(cliError('Claude Code أخد وقت أطول من اللازم.')); }, timeoutMs);
-    child.stdout.on('data', (d) => { stdout += d; });
+    let partial = '';
+    child.stdout.on('data', (d) => {
+      stdout += d;
+      if (!onLine) return;
+      partial += d;
+      const lines = partial.split('\n');
+      partial = lines.pop();
+      for (const l of lines) if (l.trim()) { try { onLine(l); } catch { /* ignore */ } }
+    });
     child.stderr.on('data', (d) => { stderr += d; });
     child.on('error', (err) => { clearTimeout(timer); reject(cliError(err.message)); });
     child.on('close', () => { clearTimeout(timer); resolve({ stdout, stderr }); });
@@ -213,13 +221,13 @@ class Brain {
   }
 
   // ===== عن طريق مفتاح API (بيتحاسب على قد الاستخدام) =====
-  async converseAPI(charId, job, { effort = 'medium', noActions = false } = {}) {
+  async converseAPI(charId, job, { effort = 'medium', noActions = false, extraSystem = '' } = {}) {
     this.guardSpend();
     const char = this.chars[charId];
     const state = this.store.charState(charId, char);
     const model = this.store.data.settings.model;
     const client = this.client();
-    const system = [{ type: 'text', text: buildSystem(char, state, Object.values(this.chars), this.library?.contextLines() || []), cache_control: { type: 'ephemeral' } }];
+    const system = [{ type: 'text', text: buildSystem(char, state, Object.values(this.chars), this.library?.contextLines() || []) + (extraSystem ? `\n\n${extraSystem}` : ''), cache_control: { type: 'ephemeral' } }];
     const tools = noActions ? [] : toolsFor(char);
     const events = [];
     const convo = (job.history || []).map((m) => ({ role: m.role, content: m.text }));
@@ -414,6 +422,86 @@ class Brain {
   }
 
   // شات: بنبعت آخر ٢٠ رسالة (نص بس) + المرفقات بتاعة الرسالة الجديدة
+  // المكالمة: رد قصير بالكلام، وبيوصل حتة حتة (onDelta) علشان الصوت يبدأ من أول جملة
+  async voiceChat(charId, text, onDelta) {
+    const char = this.chars[charId];
+    const history = this.store.chat(charId).slice(0, -1).slice(-12).map((m) => ({
+      role: m.role === 'islam' ? 'user' : 'assistant',
+      text: m.text,
+    }));
+    const voiceRules = [
+      '## إنت دلوقتي في مكالمة صوتية مع إسلام (مهم)',
+      '- ردك هيتقري بصوتك على طول، فاتكلم زي ما بتتكلم في التليفون بالمصري.',
+      '- جملة لتلات جمل قصيرة بالكتير، إلا لو إسلام طلب تفاصيل.',
+      '- من غير إيموجي ولا نقط ولا عناوين ولا لينكات ولا أي تنسيق.',
+      '- كلام إسلام جاي من المايك، فلو فيه كلمة غريبة خمّن قصده من السياق.',
+    ].join('\n');
+    if (this.engine() !== 'subscription') {
+      const r = await this.converseAPI(charId, { history, prompt: text }, { effort: 'low', noActions: true, extraSystem: voiceRules });
+      onDelta?.(r.text);
+      return r;
+    }
+    const cli = this.getClaudeCli?.();
+    if (!cli) {
+      const e = new Error('Claude Code مش متسطب على الجهاز ده، أو البرنامج مش لاقيه. شوف الإعدادات ⚙️.');
+      e.code = 'NO_CLI';
+      throw e;
+    }
+    const state = this.store.charState(charId, char);
+    const system = [buildSystem(char, state, Object.values(this.chars), []), '', voiceRules].join('\n');
+    const parts = [];
+    if (history.length) {
+      parts.push('## الكلام اللي فات بينك وبين إسلام (للسياق بس)');
+      for (const m of history) parts.push(`${m.role === 'user' ? 'إسلام' : char.name}: ${m.text}`);
+      parts.push('', '## إسلام بيقولك دلوقتي (رد عليه هو)');
+    }
+    parts.push(text);
+    const work = path.join(this.store.dir, 'claude-work');
+    fs.mkdirSync(work, { recursive: true });
+    const sysFile = path.join(work, `voice-${charId}-${Date.now()}.md`);
+    fs.writeFileSync(sysFile, system, 'utf8');
+    let anyDelta = false;
+    const run = async (model) => {
+      let streamed = '';
+      let result = null;
+      const args = [
+        ...cli.args, '-p',
+        '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
+        '--no-session-persistence', '--setting-sources', 'project',
+        '--system-prompt-file', sysFile,
+        ...(model ? ['--model', model] : []),
+        '--effort', 'low', '--disable-slash-commands', '--strict-mcp-config', '--tools', '',
+      ];
+      const out = await runCli(cli.cmd, args, parts.join('\n'), {
+        cwd: work, env: cli.env, timeoutMs: 3 * 60 * 1000,
+        onLine: (l) => {
+          const d = JSON.parse(l);
+          if (d.type === 'stream_event' && d.event?.type === 'content_block_delta' && d.event.delta?.type === 'text_delta') {
+            streamed += d.event.delta.text;
+            anyDelta = true;
+            onDelta?.(d.event.delta.text);
+          } else if (d.type === 'result') result = d;
+        },
+      });
+      if (!result) throw cliError(out.stderr || out.stdout || 'Claude Code ما ردش.');
+      if (result.is_error || (result.subtype && result.subtype !== 'success')) throw cliError(String(result.result || result.subtype || 'خطأ'));
+      const final = String(result.result || streamed).trim();
+      if (!streamed && final) onDelta?.(final);
+      return { text: final || '(مفيش رد)', events: [] };
+    };
+    try {
+      try {
+        return await run('sonnet');
+      } catch (err) {
+        // لو الموديل السريع مش متاح في الاشتراك، نرجع للموديل العادي
+        if (anyDelta || ['NO_CLI', 'NO_LOGIN', 'SUB_LIMIT'].includes(err.code)) throw err;
+        return await run(null);
+      }
+    } finally {
+      fs.rm(sysFile, { force: true }, () => {});
+    }
+  }
+
   async chat(charId, text, files) {
     // آخر رسالة في السجل هي رسالة إسلام الجديدة نفسها، فبنستبعدها ونبعتها لوحدها بالمرفقات
     const history = this.store.chat(charId).slice(0, -1).slice(-20).map((m) => ({

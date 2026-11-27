@@ -342,6 +342,7 @@ function renderDrawer() {
   const tabs = c.real
     ? [['chat', 'الشات'], ['tasks', 'التاسكات'], ['rules', 'دليل الشغل'], ['control', 'المهارات والمزاج'], ['about', 'الشخصية']]
     : [['chat', 'الشات'], ['about', 'الشخصية']];
+  if (c.id === 'ziko') tabs.splice(1, 0, ['hr', '📁 ملفات الموظفين']);
   if (!tabs.some(([k]) => k === tab)) tab = tabs[0][0];
   $('#drawerBody').innerHTML = `
     <div class="profile">
@@ -355,7 +356,7 @@ function renderDrawer() {
     <div class="tabs">${tabs.map(([k, l]) => `<button data-tab="${k}" class="${k === tab ? 'active' : ''}">${l}</button>`).join('')}</div>
     <div id="pane" class="tabpane ${tab === 'chat' ? 'chat' : ''}"></div>`;
   $('#drawerBody').querySelectorAll('.tabs button').forEach((b) => b.addEventListener('click', () => { tab = b.dataset.tab; renderDrawer(); }));
-  ({ chat: paneChat, tasks: paneTasks, rules: paneRules, control: paneControl, about: paneAbout })[tab](c, $('#pane'));
+  ({ chat: paneChat, tasks: paneTasks, rules: paneRules, control: paneControl, about: paneAbout, hr: paneHr })[tab](c, $('#pane'));
 }
 
 // ===== جروب ابتكار =====
@@ -490,7 +491,7 @@ async function paneChat(c, pane) {
 const mic = { busy: false, h: null };
 
 // بيسمع لحد ما تسكت شوية بعد ما تتكلم، ويرجع الصوت 16kHz قناة واحدة
-async function listenOnce({ onLevel, silenceMs = 1300, maxMs = 45000, idleMs = 20000 } = {}) {
+async function listenOnce({ onLevel, silenceMs = 1000, maxMs = 45000, idleMs = 20000 } = {}) {
   const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
   const ctx = new AudioContext({ sampleRate: 16000 });
   const src = ctx.createMediaStreamSource(stream);
@@ -611,18 +612,47 @@ async function startCall(c) {
       if (!call.on) break;
       if (!r.ok) { toast(r.error, 6000); if (/إنترنت|مش شغال/.test(r.error || '')) break; continue; }
       if (!r.text) continue;
-      $('#chatInput').value = r.text;
       setCallState('thinking');
-      const res = await sendChat(c, { quiet: true });
+      const res = await voiceTurn(c, r.text);
       if (!call.on) break;
-      if (res?.ok && res.reply) {
-        setCallState('speaking');
-        await speak(c.id, res.reply);
-      }
+      if (!res?.ok) { toast(res?.error || 'حصلت مشكلة، جرب تاني.', 6000); continue; }
     }
   } finally {
     endCall();
   }
+}
+// دور واحد في المكالمة: كلامك يتكتب في الشات، والرد يتكتب ويتقال جملة جملة وهو لسه بيوصل
+const deltaSinks = new Map();
+async function voiceTurn(c, text) {
+  addMsg('islam', text);
+  const reqId = `v${Date.now()}${Math.random().toString(36).slice(2, 6)}`;
+  let shown = '';
+  let bubble = null;
+  let q = null;
+  deltaSinks.set(reqId, (d) => {
+    if (!call.on) return;
+    if (!q) { q = startSpeech(c.id); setCallState('speaking'); }
+    q.feed(d);
+    shown += d;
+    if (selected === c.id && tab === 'chat') {
+      $('#msgs')?.querySelector('.typing')?.remove();
+      if (!bubble) bubble = addMsg('char', shown);
+      else { bubble.innerHTML = `<button class="spk" data-who="${esc(c.id)}" title="اسمع الرد بصوته">🔊</button>${md(shown)}`; $('#msgs').scrollTop = $('#msgs').scrollHeight; }
+    }
+  });
+  let r;
+  try {
+    r = await office.voiceChat({ charId: c.id, text, reqId });
+  } finally {
+    deltaSinks.delete(reqId);
+  }
+  if (r.spentToday !== undefined) { S.spentToday = r.spentToday; renderTop(); }
+  if (r.ok) {
+    if (selected === c.id && tab === 'chat' && bubble && r.reply && r.reply !== shown) bubble.innerHTML = `<button class="spk" data-who="${esc(c.id)}" title="اسمع الرد بصوته">🔊</button>${md(r.reply)}`;
+    if (r.note) toast(r.note, 6000);
+    if (q) { q.end(); setCallState('speaking'); await q.done; }
+  } else if (selected === c.id && tab === 'chat') addMsg('err', r.error);
+  return r;
 }
 function endCall() {
   call.on = false;
@@ -828,6 +858,84 @@ function paneAbout(c, pane) {
       <p class="hint">${esc(c.name)} من شخصيات الجو العام: كلامه جاهز ومتبرمج، فمش بيصرف أي حاجة من الـ API.</p>` : ''}`;
 }
 
+// ===== ملفات الموظفين (عند زيكو في الـ HR) =====
+function paneHr(_c, pane) {
+  pane.innerHTML = `
+    <p class="hint">ملف كل موظف: صورته، وظيفته، الوصف الوظيفي، ومؤهلاته. دوس على أي حد تفتح الـ CV بتاعه.</p>
+    <div class="cv-grid">${S.characters.map((x) => `
+      <button class="cv-card" data-cv="${x.id}">
+        <img src="${portrait(x.id)}" alt="" />
+        <b>${esc(x.name)}</b>
+        <span>${esc(x.title.split('،')[0])}</span>
+        <small>${esc(S.cv?.[x.id]?.department || '')}</small>
+      </button>`).join('')}</div>`;
+  pane.querySelectorAll('[data-cv]').forEach((b) => b.addEventListener('click', () => openCv(b.dataset.cv)));
+}
+
+const cvList = (arr) => (arr?.length ? `<ul class="plain">${arr.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : '<p class="hint">مفيش.</p>');
+function openCv(id, editing = false) {
+  const c = byId(id);
+  const v = S.cv?.[id] || {};
+  const field = (k, label, rows = 3) => `<label class="field"><span>${label}${rows > 1 ? ' (كل حاجة في سطر)' : ''}</span>${rows > 1
+    ? `<textarea id="cv_${k}" rows="${rows}">${esc((v[k] || []).join('\n'))}</textarea>`
+    : `<input id="cv_${k}" value="${esc(v[k] ?? '')}" />`}</label>`;
+  if (editing) {
+    openModal(`
+      <h2>✏️ تعديل ملف ${esc(c.name)}</h2>
+      <div style="display:grid;grid-template-columns:1fr 1fr 120px;gap:8px">${field('department', 'القسم', 1)}${field('reportsTo', 'المدير المباشر', 1)}${field('since', 'من سنة', 1)}</div>
+      ${field('jd', 'الوصف الوظيفي', 5)}
+      ${field('education', 'المؤهل الدراسي', 2)}
+      ${field('experience', 'الخبرة', 1)}
+      ${field('certificates', 'الشهادات والدورات', 3)}
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">${field('tools', 'البرامج', 3)}${field('languages', 'اللغات', 3)}</div>
+      <div class="btns"><button class="btn primary" id="cvSave">حفظ</button><button class="btn ghost" id="cvBack">رجوع</button><span class="spacer"></span><button class="btn ghost small" id="cvReset">رجّع الأصلي</button></div>`);
+    const val = (k) => $(`#cv_${k}`).value;
+    $('#cvSave').addEventListener('click', async () => {
+      S = await office.saveCv({ id, data: Object.fromEntries(['department', 'reportsTo', 'since', 'jd', 'education', 'experience', 'certificates', 'tools', 'languages'].map((k) => [k, val(k)])) });
+      toast('اتحفظ ✅');
+      openCv(id);
+    });
+    $('#cvBack').addEventListener('click', () => openCv(id));
+    $('#cvReset').addEventListener('click', async () => { S = await office.resetCv(id); openCv(id); });
+    return;
+  }
+  openModal(`
+    <div class="cv">
+      <div class="cv-head">
+        <img src="${portrait(id)}" alt="${esc(c.name)}" />
+        <div>
+          <div class="cv-co">ابتكار · ملف موظف</div>
+          <h2>${esc(c.name)} <small dir="ltr">${esc(c.nameEn || '')}</small></h2>
+          <div class="cv-title">${esc(c.title)}</div>
+          <div class="cv-meta">
+            <span>🎂 ${c.age} سنة</span>
+            ${v.department ? `<span>🏢 ${esc(v.department)}</span>` : ''}
+            ${v.reportsTo ? `<span>👤 تبع: ${esc(v.reportsTo)}</span>` : ''}
+            ${v.since ? `<span>📅 في ابتكار من ${v.since}</span>` : ''}
+          </div>
+        </div>
+      </div>
+      <h3 class="sec">الوصف الوظيفي</h3>${cvList(v.jd)}
+      <div class="cv-cols">
+        <div><h3 class="sec">المؤهل الدراسي</h3>${cvList(v.education)}<h3 class="sec">الخبرة</h3><p>${esc(v.experience || '—')}</p></div>
+        <div><h3 class="sec">الشهادات والدورات</h3>${cvList(v.certificates)}</div>
+      </div>
+      <div class="cv-cols">
+        <div><h3 class="sec">البرامج</h3>${cvList(v.tools)}</div>
+        <div><h3 class="sec">اللغات</h3>${cvList(v.languages)}</div>
+      </div>
+    </div>
+    <div class="btns noprint">
+      <button class="btn ghost" id="cvBack">⬅️ كل الملفات</button>
+      <button class="btn ghost" id="cvEdit">✏️ تعديل</button>
+      <span class="spacer"></span>
+      <button class="btn primary" id="cvPrint">🖨️ طباعة / PDF</button>
+    </div>`);
+  $('#cvBack').addEventListener('click', closeModal);
+  $('#cvEdit').addEventListener('click', () => openCv(id, true));
+  $('#cvPrint').addEventListener('click', () => { document.body.classList.add('printing-cv'); window.print(); setTimeout(() => document.body.classList.remove('printing-cv'), 500); });
+}
+
 // ===== التاسكات (كلها) =====
 let taskFilter = 'review';
 function openTasksModal() {
@@ -915,6 +1023,7 @@ function openSettings() {
     <label class="field" style="display:flex;gap:8px;align-items:center"><input id="sNotif" type="checkbox" ${s.notifications ? 'checked' : ''} style="width:auto" /><span style="margin:0">إشعارات الويندوز (تاسك خلص، رد في الجروب وإنت مش فاتح البرنامج، التقرير، صباح الخير)</span></label>
     <label class="field" style="display:flex;gap:8px;align-items:center"><input id="sVoice" type="checkbox" ${s.voiceReplies ? 'checked' : ''} style="width:auto" /><span style="margin:0">كل واحد يقرا رده في الشات بصوته (محتاج إنترنت). وتقدر تدوس 🔊 على أي رسالة تسمعها.</span></label>
     <label class="field"><span>فهم كلامك في المايك والمكالمة</span><select id="sVoiceModel">${Object.entries(s.voiceModels || {}).map(([k, label]) => `<option value="${k}" ${k === s.voiceModel ? 'selected' : ''}>${esc(label)}</option>`).join('')}</select></label>
+    ${s.voiceDevices?.[s.voiceModel] ? `<p class="hint">فهم الكلام شغال على ${s.voiceDevices[s.voiceModel] === 'dml' ? 'كارت الشاشة 🚀' : 'المعالج (الجهاز ما فيهوش كارت شاشة أسرع)'}.</p>` : ''}
     <label class="field" style="display:flex;gap:8px;align-items:center"><input id="sBrief" type="checkbox" ${s.morningBrief ? 'checked' : ''} style="width:auto" /><span style="margin:0">بوسي تقول صباح الخير في الجروب أول ما المكتب يفتح</span></label>
     <p class="hint">صرفت النهارده: ${S.spentToday.toFixed(3)}$ من ${s.dailyCapUsd}$.</p>
     <div class="btns">
@@ -1017,64 +1126,150 @@ async function openLibrary() {
 const libraryOpen = () => !$('#modal').hidden && $('#modalBody h2')?.textContent.includes('ملفات الشركة');
 
 // ===== الردود بالصوت =====
-// صوت مصري مختلف لكل شخصية من البرنامج الأساسي (محتاج نت)، ولو مفيش نت بنستخدم صوت الويندوز العربي
+// صوت مصري مختلف لكل شخصية (محتاج نت)، ولو مفيش نت بنستخدم صوت الويندوز العربي.
+// الكلام بيتقسم جمل: أول جملة تتقال على طول، والباقي بيتجهز وهي بتتقال، زي Claude بالظبط.
 const FEMALE = ['boussy', 'mohra', 'sarah', 'farida'];
-let player = null;
 let speakingId = null;
 let ttsWarned = false;
+let curQueue = null;
+
+// بيقطع النص لجمل كاملة؛ rest = الحتة اللي لسه ما خلصتش
+function splitSentences(buf, final = false) {
+  const out = [];
+  const re = /[^.!?؟\n…]*[.!?؟\n…]+/gu;
+  let m;
+  let last = 0;
+  while ((m = re.exec(buf))) {
+    const s = m[0].trim();
+    last = re.lastIndex;
+    if (s.replace(/[\s.!?؟…]/gu, '').length) out.push(s);
+  }
+  let rest = buf.slice(last);
+  // جملة طويلة من غير نقطة: نقطعها عند فصلة علشان الصوت ما يتأخرش
+  if (!final && rest.length > 140) {
+    const i = Math.max(rest.lastIndexOf('،'), rest.lastIndexOf(','));
+    if (i > 40) { out.push(rest.slice(0, i + 1).trim()); rest = rest.slice(i + 1); }
+  }
+  if (final && rest.trim()) { out.push(rest.trim()); rest = ''; }
+  return { out, rest };
+}
+
+function fallbackVoice(charId, text) {
+  return new Promise((resolve) => {
+    const voices = speechSynthesis.getVoices().filter((v) => v.lang?.toLowerCase().startsWith('ar'));
+    if (!voices.length) {
+      if (!ttsWarned) { ttsWarned = true; toast('الردود بالصوت محتاجة إنترنت (أو صوت عربي متسطب على الويندوز).', 6000); }
+      resolve();
+      return;
+    }
+    const u = new SpeechSynthesisUtterance(text.replace(/\p{Extended_Pictographic}/gu, '').slice(0, 900));
+    u.voice = voices.find((v) => /EG/i.test(v.lang)) || voices[0];
+    u.lang = u.voice.lang;
+    const ids = S.characters.map((x) => x.id);
+    u.pitch = (FEMALE.includes(charId) ? 1.25 : 0.85) + (ids.indexOf(charId) % 4) * 0.08;
+    u.rate = 1;
+    u.onend = resolve;
+    u.onerror = resolve;
+    speechSynthesis.speak(u);
+  });
+}
+
+class SpeechQueue {
+  constructor(charId) {
+    this.charId = charId;
+    this.items = [];      // [{ text, audio: Promise<{ok, mp3}> }]
+    this.ended = false;
+    this.stopped = false;
+    this.buf = '';
+    this.player = null;
+    this.wake = null;
+    this.done = this.loop();
+  }
+
+  // نص جاي حتة حتة من الرد
+  feed(chunk) {
+    this.buf += chunk;
+    const { out, rest } = splitSentences(this.buf);
+    this.buf = rest;
+    out.forEach((s) => this.push(s));
+  }
+
+  push(text) {
+    if (this.stopped) return;
+    // بنطلب الصوت على طول؛ السيرفر بيجهزهم واحدة ورا التانية
+    this.items.push({ text, audio: office.speak({ charId: this.charId, text }).catch(() => ({ ok: false })) });
+    this.wake?.();
+  }
+
+  end() {
+    if (this.buf.trim()) splitSentences(this.buf, true).out.forEach((s) => this.push(s));
+    this.buf = '';
+    this.ended = true;
+    this.wake?.();
+  }
+
+  stop() {
+    this.stopped = true;
+    this.ended = true;
+    this.items = [];
+    try { this.player?.pause(); } catch { /* ignore */ }
+    try { speechSynthesis.cancel(); } catch { /* ignore */ }
+    this.player?.onended?.();
+    this.wake?.();
+  }
+
+  async loop() {
+    const el = () => tokenEl(this.charId);
+    while (!this.stopped) {
+      if (!this.items.length) {
+        if (this.ended) break;
+        await new Promise((ok) => { this.wake = ok; });
+        this.wake = null;
+        continue;
+      }
+      const it = this.items.shift();
+      const r = await it.audio;
+      if (this.stopped) break;
+      el()?.classList.add('speaking');
+      if (r.ok) {
+        await new Promise((ok) => {
+          this.player = new Audio(`data:audio/mpeg;base64,${r.mp3}`);
+          this.player.onended = ok;
+          this.player.onerror = ok;
+          this.player.play().catch(ok);
+        });
+      } else {
+        await fallbackVoice(this.charId, it.text);
+      }
+    }
+    el()?.classList.remove('speaking');
+  }
+}
+
 function stopSpeaking() {
-  try { player?.pause(); } catch { /* ignore */ }
-  try { speechSynthesis.cancel(); } catch { /* ignore */ }
+  curQueue?.stop();
+  curQueue = null;
   if (speakingId) tokenEl(speakingId)?.classList.remove('speaking');
   speakingId = null;
-  const d = speakDone;
-  speakDone = null;
-  d?.();
 }
-let speakDone = null;
-function speak(charId, text) {
+
+// بيبدأ كلام جديد؛ ترجع الطابور علشان تزود عليه (feed/end)، و q.done بتخلص لما يسكت
+function startSpeech(charId) {
   stopSpeaking();
-  return new Promise((resolve) => {
-    speakingId = charId;
-    const el = tokenEl(charId);
-    el?.classList.add('speaking');
-    let finished = false;
-    const done = () => {
-      if (finished) return;
-      finished = true;
-      el?.classList.remove('speaking');
-      if (speakingId === charId) speakingId = null;
-      if (speakDone === done) speakDone = null;
-      resolve();
-    };
-    speakDone = done;
-    office.speak({ charId, text }).then((r) => {
-      if (finished || speakingId !== charId) { done(); return; }
-      if (r.ok) {
-        player = new Audio(`data:audio/mpeg;base64,${r.mp3}`);
-        player.onended = done;
-        player.onerror = done;
-        player.play().catch(done);
-        return;
-      }
-      // بديل: صوت الويندوز
-      const voices = speechSynthesis.getVoices().filter((v) => v.lang?.toLowerCase().startsWith('ar'));
-      if (!voices.length) {
-        if (!ttsWarned) { ttsWarned = true; toast('الردود بالصوت محتاجة إنترنت (أو صوت عربي متسطب على الويندوز).', 6000); }
-        done();
-        return;
-      }
-      const u = new SpeechSynthesisUtterance(text.replace(/\p{Extended_Pictographic}/gu, '').slice(0, 900));
-      u.voice = voices.find((v) => /EG/i.test(v.lang)) || voices[0];
-      u.lang = u.voice.lang;
-      const ids = S.characters.map((x) => x.id);
-      u.pitch = (FEMALE.includes(charId) ? 1.25 : 0.85) + (ids.indexOf(charId) % 4) * 0.08;
-      u.rate = 1;
-      u.onend = done;
-      u.onerror = done;
-      speechSynthesis.speak(u);
-    }).catch(done);
+  const q = new SpeechQueue(charId);
+  curQueue = q;
+  speakingId = charId;
+  q.done.then(() => {
+    if (curQueue === q) { curQueue = null; speakingId = null; }
   });
+  return q;
+}
+
+function speak(charId, text) {
+  const q = startSpeech(charId);
+  q.feed(String(text || ''));
+  q.end();
+  return q.done;
 }
 document.addEventListener('click', (e) => {
   const b = e.target.closest('.spk');
@@ -1257,6 +1452,7 @@ async function init() {
       $('#groupCount').textContent = String(Number($('#groupCount').textContent || 0) + 1);
     }
   });
+  office.on('chat:delta', ({ reqId, text }) => deltaSinks.get(reqId)?.(text));
   office.on('library:changed', () => { if (libraryOpen()) openLibrary(); });
   office.on('voice:progress', (p) => {
     const btn = $('#micBtn');

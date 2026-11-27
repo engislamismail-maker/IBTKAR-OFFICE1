@@ -38,6 +38,7 @@ class Tts {
   constructor() {
     this.clients = new Map(); // voice -> MsEdgeTTS
     this.cache = new Map();   // key -> Buffer (آخر الردود بس)
+    this.chain = Promise.resolve(); // جملة ورا جملة على نفس الاتصال
   }
 
   async client(voice) {
@@ -50,7 +51,13 @@ class Tts {
   }
 
   // بيرجع mp3 كـ Buffer
-  async speak(charId, text) {
+  speak(charId, text) {
+    const run = this.chain.then(() => this.speakNow(charId, text));
+    this.chain = run.catch(() => {});
+    return run;
+  }
+
+  async speakNow(charId, text) {
     const v = VOICES[charId] || VOICES.boussy;
     const clean = cleanForSpeech(text);
     if (!clean) throw new Error('مفيش كلام يتقري');
@@ -66,7 +73,7 @@ class Tts {
       buf = await this.synth(v, clean);
     }
     this.cache.set(key, buf);
-    if (this.cache.size > 40) this.cache.delete(this.cache.keys().next().value);
+    if (this.cache.size > 80) this.cache.delete(this.cache.keys().next().value);
     return buf;
   }
 

@@ -6,6 +6,7 @@ const { Brain, MODELS, runCli, cliError } = require('./src/agent');
 const { CHARACTERS } = require('./src/characters');
 const { scriptedReply, suggestionsFor } = require('./src/scripted');
 const { Voice, MODELS: VOICE_MODELS, defaultCacheDir } = require('./src/voice');
+const { CV } = require('./src/cv');
 const { pickResponders } = require('./src/group');
 const { Library, CATEGORIES, TEXT_EXT, EXCEL_EXT } = require('./src/library');
 const { Tts } = require('./src/tts');
@@ -300,7 +301,8 @@ function publicState() {
   const s = store.data.settings;
   return {
     characters: CHARACTERS.map((c) => ({ ...c, home: c.pos, pos: { ...c.pos, ...(store.data.positions?.[c.id] || {}) }, pos3: store.data.positions3d?.[c.id] || null, suggest: suggestionsFor(c.id), state: store.charState(c.id, c) })),
-    settings: { model: s.model, dailyCapUsd: s.dailyCapUsd, workStart: s.workStart, workEnd: s.workEnd, autoStart: s.autoStart !== false, hasKey: !!getApiKey(), engine: s.engine === 'api' ? 'api' : 'subscription', claudePath: s.claudePath || '', cliFound: getClaudeCli()?.path || '', notifications: s.notifications !== false, morningBrief: s.morningBrief !== false, voiceReplies: s.voiceReplies !== false, voiceModel: VOICE_MODELS[s.voiceModel] ? s.voiceModel : 'turbo', voiceModels: Object.fromEntries(Object.entries(VOICE_MODELS).map(([k, m]) => [k, m.label])) },
+    settings: { model: s.model, dailyCapUsd: s.dailyCapUsd, workStart: s.workStart, workEnd: s.workEnd, autoStart: s.autoStart !== false, hasKey: !!getApiKey(), engine: s.engine === 'api' ? 'api' : 'subscription', claudePath: s.claudePath || '', cliFound: getClaudeCli()?.path || '', notifications: s.notifications !== false, morningBrief: s.morningBrief !== false, voiceReplies: s.voiceReplies !== false, voiceModel: VOICE_MODELS[s.voiceModel] ? s.voiceModel : 'turbo', voiceModels: Object.fromEntries(Object.entries(VOICE_MODELS).map(([k, m]) => [k, m.label])), voiceDevices: store.data.voiceDevices || {} },
+    cv: Object.fromEntries(CHARACTERS.map((c) => [c.id, { ...(CV[c.id] || {}), ...(store.data.cv?.[c.id] || {}) }])),
     version: app.getVersion(),
     models: MODELS,
     spentToday: store.spentToday(),
@@ -442,6 +444,49 @@ function registerIpc() {
     }
   });
 
+  // ملفات الموظفين عند زيكو: إسلام يقدر يعدّل المؤهلات والوصف الوظيفي
+  ipcMain.handle('cv:save', (_e, { id, data }) => {
+    if (!CHARACTERS.some((c) => c.id === id)) return publicState();
+    const list = (v) => String(v || '').split('\n').map((x) => x.trim()).filter(Boolean);
+    store.data.cv = store.data.cv || {};
+    store.data.cv[id] = {
+      jd: list(data.jd), education: list(data.education), certificates: list(data.certificates),
+      tools: list(data.tools), languages: list(data.languages),
+      experience: String(data.experience || '').trim(), department: String(data.department || '').trim(),
+      reportsTo: String(data.reportsTo || '').trim(), since: Number(data.since) || undefined,
+    };
+    store.save();
+    return publicState();
+  });
+  ipcMain.handle('cv:reset', (_e, id) => { if (store.data.cv) delete store.data.cv[id]; store.save(); return publicState(); });
+
+  // المكالمة: الرد بيوصل حتة حتة علشان الصوت يبدأ على طول
+  ipcMain.handle('chat:voice', async (_e, { charId, text, reqId }) => {
+    const char = CHARACTERS.find((c) => c.id === charId);
+    if (!char) return { ok: false, error: 'الشخصية دي مش موجودة.' };
+    const log = store.chat(charId);
+    log.push({ role: 'islam', text: text || '', at: Date.now(), voice: true });
+    store.save();
+    send('char:busy', { charId, busy: true, label: 'بيرد عليك...' });
+    try {
+      const { text: reply } = await brain.voiceChat(charId, text, (d) => send('chat:delta', { reqId, text: d }));
+      log.push({ role: 'char', text: reply, at: Date.now(), voice: true });
+      store.save();
+      return { ok: true, reply, spentToday: store.spentToday() };
+    } catch (err) {
+      if (['NO_KEY', 'CAP', 'NO_CLI', 'NO_LOGIN', 'SUB_LIMIT'].includes(err.code)) {
+        const reply = scriptedReply(char, text);
+        log.push({ role: 'char', text: reply, at: Date.now(), scripted: true });
+        store.save();
+        send('chat:delta', { reqId, text: reply });
+        return { ok: true, reply, scripted: true, note: friendlyError(err), spentToday: store.spentToday() };
+      }
+      return { ok: false, error: friendlyError(err) };
+    } finally {
+      send('char:busy', { charId, busy: false });
+    }
+  });
+
   // ===== جروب ابتكار =====
   ipcMain.handle('group:get', () => store.data.group.slice(-150));
   ipcMain.handle('group:clear', () => { store.data.group = []; store.save(); return true; });
@@ -562,7 +607,7 @@ function registerIpc() {
     if (s.notifications !== undefined) cur.notifications = !!s.notifications;
     if (s.morningBrief !== undefined) cur.morningBrief = !!s.morningBrief;
     if (s.voiceReplies !== undefined) cur.voiceReplies = !!s.voiceReplies;
-    if (s.voiceModel !== undefined && VOICE_MODELS[s.voiceModel]) { cur.voiceModel = s.voiceModel; voice?.setModel(s.voiceModel); }
+    if (s.voiceModel !== undefined && VOICE_MODELS[s.voiceModel]) { cur.voiceModel = s.voiceModel; voice?.setModel(s.voiceModel); voice?.warmup().catch(() => {}); }
     if (s.claudePath !== undefined) { cur.claudePath = String(s.claudePath).trim(); cliCache = null; }
     store.saveNow();
     return publicState();
@@ -637,7 +682,7 @@ function registerIpc() {
       const data = audio instanceof Float32Array ? audio : new Float32Array(audio);
       if (data.length < 1600) return { ok: false, error: 'التسجيل قصير قوي، اتكلم تاني.' };
       const text = await voice.transcribe(data);
-      return { ok: true, text };
+      return { ok: true, text, ms: voice.lastMs, device: voice.device };
     } catch (err) {
       const net = /fetch failed|ENOTFOUND|ECONN|network|getaddrinfo/i.test(String(err.message));
       return { ok: false, error: net ? 'أول مرة المايك محتاج إنترنت علشان ينزّل ملف التعرّف على الصوت (مرة واحدة بس). اتأكد إن النت شغال وجرب تاني.' : `المايك مش شغال: ${err.message}` };
@@ -675,7 +720,18 @@ function applyAutoStart() {
 app.whenReady().then(() => {
   if (!gotLock) return;
   store = new Store(app.getPath('userData'));
-  voice = new Voice({ cacheDir: defaultCacheDir(app.getPath('userData')), onProgress: (p) => send('voice:progress', p), model: store.data.settings.voiceModel });
+  voice = new Voice({
+    cacheDir: defaultCacheDir(app.getPath('userData')),
+    onProgress: (p) => send('voice:progress', p),
+    model: store.data.settings.voiceModel,
+    devices: process.env.IBTKAR_SELFTEST ? {} : store.data.voiceDevices || {},
+    onDevice: (m, d, bench) => {
+      if (process.env.IBTKAR_SELFTEST) return;
+      store.data.voiceDevices = { ...(store.data.voiceDevices || {}), [m]: d };
+      if (bench) store.data.voiceBench = { ...(store.data.voiceBench || {}), [m]: bench };
+      store.save();
+    },
+  });
   // اختبار ذاتي على جهاز البناء: يتأكد إن المايك (Whisper) شغال جوه البرنامج المتسطب
   if (process.env.IBTKAR_SELFTEST === 'voice') {
     // جملة مصري حقيقية: بنعملها بصوت سلمى، ونفكها لـ PCM في شباك مخفي، ونشوف كل موديل كتبها إزاي
@@ -700,7 +756,10 @@ app.whenReady().then(() => {
         await voice.load();
         const t1 = Date.now();
         const text = await voice.transcribe(audio);
-        lines.push(`${m}: load ${((t1 - t0) / 1000).toFixed(1)}s, transcribe ${((Date.now() - t1) / 1000).toFixed(1)}s (audio ${(audio.length / 16000).toFixed(1)}s): ${text}`);
+        const t2 = Date.now();
+        await voice.transcribe(audio);
+        lines.push(`${m}: device ${voice.device} ${JSON.stringify(voice.bench || {})}, load ${((t1 - t0) / 1000).toFixed(1)}s, transcribe ${((t2 - t1) / 1000).toFixed(1)}s, again ${((Date.now() - t2) / 1000).toFixed(1)}s (audio ${(audio.length / 16000).toFixed(1)}s): ${text}`);
+        voice.bench = null;
       }
       fs.writeFileSync(out, lines.join('\n'));
       app.exit(0);
@@ -764,6 +823,8 @@ app.whenReady().then(() => {
   });
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
   startScheduler();
+  // نجهّز فهم الكلام من بدري في الخلفية علشان المايك يبقى سريع من أول كلمة
+  setTimeout(() => { voice.warmup().catch(() => {}); }, 8000);
 });
 
 app.on('before-quit', () => { try { store?.saveNow(); } catch { /* ignore */ } });
