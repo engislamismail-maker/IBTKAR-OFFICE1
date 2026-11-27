@@ -331,6 +331,8 @@ class Brain {
       '-p',
       '--output-format', 'json',
       '--no-session-persistence',
+      // ما نحمّلش إعدادات المستخدم (hooks وبروكسيات برامج تانية) علشان ما تبوظش الاتصال
+      '--setting-sources', 'project',
       '--system-prompt-file', sysFile,
       '--json-schema', JSON.stringify(schema),
       '--effort', effort,

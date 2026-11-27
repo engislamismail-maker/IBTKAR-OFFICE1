@@ -47,6 +47,11 @@ function findClaudeCli() {
   const env = { ...process.env };
   delete env.ANTHROPIC_API_KEY; // علشان يستخدم تسجيل الدخول بتاع الاشتراك مش مفتاح
   delete env.ELECTRON_RUN_AS_NODE;
+  // برامج زي Headroom بتحوّل Claude على بروكسي محلي؛ لو البروكسي مش شغال الاتصال بيترفض، فبنشيلها
+  delete env.ANTHROPIC_BASE_URL;
+  for (const k of Object.keys(env)) {
+    if (/^(https?_proxy|all_proxy)$/i.test(k) && /localhost|127\.0\.0\.1|\[::1\]/i.test(String(env[k]))) delete env[k];
+  }
   const isFile = (p) => { try { return fs.statSync(p).isFile(); } catch { return false; } };
   const asCli = (p) => {
     if (!p) return null;
@@ -572,7 +577,7 @@ function registerIpc() {
     if (!cli) return { ok: false, error: `مش لاقي Claude Code على الجهاز. دوس "سطّب Claude Code".${diag()}` };
     let out;
     try {
-      out = await runCli(cli.cmd, [...cli.args, '-p', '--output-format', 'json', '--no-session-persistence', '--tools', ''], 'رد بكلمة واحدة: تمام', {
+      out = await runCli(cli.cmd, [...cli.args, '-p', '--output-format', 'json', '--no-session-persistence', '--setting-sources', 'project', '--tools', ''], 'رد بكلمة واحدة: تمام', {
         cwd: store.dir, env: cli.env, timeoutMs: 120000,
       });
     } catch (err) {

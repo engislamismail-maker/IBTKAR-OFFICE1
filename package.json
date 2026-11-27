@@ -1,7 +1,7 @@
 {
   "name": "ibtkar-office",
   "productName": "Ibtkar Office",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "description": "مكتب ابتكار الافتراضي - موظفين AI متوصلين بـ Claude",
   "main": "main.js",
   "private": true,
