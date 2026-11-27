@@ -24,7 +24,7 @@ function costOf(model, usage) {
   return (inTok * p.in + cacheW * p.in * 1.25 + cacheR * p.in * 0.1 + outTok * p.out) / 1e6;
 }
 
-function buildSystem(char, state, allChars) {
+function buildSystem(char, state, allChars, extra = []) {
   const lines = [];
   lines.push(`إنت ${char.name} (${char.nameEn})، ${char.age} سنة، ${char.title} في شركة ابتكار (Ibtkar).`);
   lines.push('ابتكار شركة تصميم وتنفيذ (إنتيريور، مطابخ، نجارة، دريسنج، شوب دروينج).');
@@ -66,6 +66,7 @@ function buildSystem(char, state, allChars) {
     lines.push('- الفريق اللي شغال بجد: كيرو (ماركتينج)، مهرة (كاستمر سيرفيس)، كريم (شوب دروينج وإنتيريور). باقي المكتب (سارة، سيمو، محمود، مو، زيكو، باتمان، فريدة) موجودين بس مش بياخدوا تاسكات لسه.');
   }
   lines.push('');
+  if (extra.length) { lines.push(...extra); lines.push(''); }
   lines.push('## دليل الشغل (قواعد إسلام اللي حفظتها، طبّقها دايمًا من غير ما يفكرك)');
   if (state.rules.length === 0) lines.push('- (لسه مفيش قواعد محفوظة)');
   state.rules.forEach((r, i) => lines.push(`${i + 1}. ${r.text}`));
@@ -118,6 +119,14 @@ const MIME = {
 function fileBlocks(files) {
   const blocks = [];
   for (const f of files || []) {
+    const rp = f.readPath || f.path;
+    const ext = path.extname(rp).toLowerCase();
+    if (['.txt', '.csv', '.md', '.json', '.tsv'].includes(ext)) {
+      let t = fs.readFileSync(rp, 'utf8');
+      if (t.length > 120000) t = `${t.slice(0, 120000)}\n...(الملف أطول من كده واتقص)`;
+      blocks.push({ type: 'text', text: `--- ملف: ${f.name} ---\n${t}` });
+      continue;
+    }
     const mt = MIME[path.extname(f.path).toLowerCase()];
     if (!mt) continue;
     const data = fs.readFileSync(f.path).toString('base64');
@@ -167,8 +176,9 @@ function runCli(cmd, args, input, { cwd, env, timeoutMs }) {
 }
 
 class Brain {
-  constructor({ store, getApiKey, getClaudeCli, characters, onToolEvent }) {
+  constructor({ store, getApiKey, getClaudeCli, characters, onToolEvent, library }) {
     this.store = store;
+    this.library = library;
     this.getApiKey = getApiKey;
     this.getClaudeCli = getClaudeCli; // () => { cmd, args, env } | null
     this.chars = Object.fromEntries(characters.map((c) => [c.id, c]));
@@ -209,7 +219,7 @@ class Brain {
     const state = this.store.charState(charId, char);
     const model = this.store.data.settings.model;
     const client = this.client();
-    const system = [{ type: 'text', text: buildSystem(char, state, Object.values(this.chars)), cache_control: { type: 'ephemeral' } }];
+    const system = [{ type: 'text', text: buildSystem(char, state, Object.values(this.chars), this.library?.contextLines() || []), cache_control: { type: 'ephemeral' } }];
     const tools = toolsFor(char);
     const events = [];
     const convo = (job.history || []).map((m) => ({ role: m.role, content: m.text }));
@@ -270,7 +280,7 @@ class Brain {
     }
 
     const system = [
-      buildSystem(char, state, Object.values(this.chars)),
+      buildSystem(char, state, Object.values(this.chars), this.library?.contextLines() || []),
       '',
       '## طريقة الرد (مهم)',
       '- ردك بيروح لإسلام كرسالة شات جوه برنامج المكتب. حط الرد كله في reply.',
@@ -292,7 +302,7 @@ class Brain {
     const files = (job.files || []).filter((f) => f?.path && fs.existsSync(f.path));
     if (files.length) {
       parts.push('', 'المرفقات (افتحها بأداة Read):');
-      files.forEach((f) => parts.push(`- ${f.name}: ${f.path}`));
+      files.forEach((f) => parts.push(`- ${f.name}: ${f.readPath || f.path}`));
     }
 
     const schema = {
@@ -329,7 +339,9 @@ class Brain {
       '--disable-slash-commands',
       '--strict-mcp-config',
     ];
-    if (files.length) args.push('--tools', 'Read', '--allowedTools', 'Read', '--add-dir', ...[...new Set(files.map((f) => path.dirname(f.path)))]);
+    const dirs = new Set(files.map((f) => path.dirname(f.readPath || f.path)));
+    if (this.library && this.store.data.files?.length) dirs.add(this.library.dir);
+    if (dirs.size) args.push('--tools', 'Read', '--allowedTools', 'Read', '--add-dir', ...dirs);
     else args.push('--tools', '');
 
     let out;
@@ -410,6 +422,22 @@ class Brain {
     return this.converse(charId, { history, prompt: text, files }, { effort: 'medium' });
   }
 
+  // رد في جروب ابتكار: الشخصية بتشوف آخر الكلام في الجروب وبترد بشخصيتها
+  async groupReply(charId, groupLog, files) {
+    const names = (who) => (who === 'islam' ? 'إسلام' : this.chars[who]?.name || who);
+    const recent = groupLog.slice(-25);
+    const last = recent[recent.length - 1];
+    const before = recent.slice(0, -1);
+    const lines = ['إنت دلوقتي في "جروب ابتكار" على البرنامج: جروب شات فيه إسلام وكل الفريق.'];
+    if (before.length) {
+      lines.push('', '## آخر الكلام في الجروب');
+      for (const m of before) lines.push(`${names(m.who)}: ${m.text}${m.files?.length ? ` [مرفقات: ${m.files.map((f) => f.name).join('، ')}]` : ''}`);
+    }
+    lines.push('', `## آخر رسالة (${names(last.who)}):`, last.text || '(مرفقات)');
+    lines.push('', `اكتب ردك إنت (${this.chars[charId].name}) في الجروب: قصير زي رسايل الواتساب، بشخصيتك، ومن غير ما تكتب اسمك في الأول. لو حد من زمايلك رد قبلك ما تكررش كلامه، كمّل عليه أو اختلف معاه بأدب.`);
+    return this.converse(charId, { prompt: lines.join('\n'), files }, { effort: 'low' });
+  }
+
   async runTask(task) {
     const lines = [`تاسك جديد${task.by === 'boussy' ? ' من بوسي' : ' من المهندس إسلام'}: ${task.title}`];
     if (task.details) lines.push('', task.details);
@@ -422,6 +450,38 @@ class Brain {
       lines.push('', 'نفّذ التاسك وسلّم النتيجة جاهزة لمراجعة إسلام. في الآخر اكتب ملاحظاتك أو أسئلتك لو فيه.');
     }
     return this.converse(task.charId, { prompt: lines.join('\n'), files: task.files }, { effort: 'high' });
+  }
+
+  // موظف بيقرا ملف إسلام رفعه ويكتب ملخص ليه
+  async readFile(charId, f) {
+    const focus = {
+      accounts: 'طلّع أهم الأرقام: الداخل والخارج والرصيد، وأي بند غريب أو مصروف كبير، وأي حاجة محتاجة قرار.',
+      photos: 'وصف المرحلة اللي المشروع وصلها من الصور، وأي ملاحظة تنفيذية أو مشكلة شايفها.',
+      update: 'إيه الجديد في المشروع، وإيه المطلوب بعد كده، ومين في الفريق يتابع.',
+    }[f.category] || 'إيه أهم حاجة في الملف وإيه المطلوب منه.';
+    const prompt = [
+      `إسلام رفع ملف جديد في مكتبة الشركة: "${f.name}"${f.project ? ` (مشروع: ${f.project})` : ''}.`,
+      f.note ? `ملاحظة إسلام: ${f.note}` : '',
+      `اقرا الملف واكتب ملخص قصير (من ٣ لـ ٦ سطور) هيفضل في ذاكرة كل الفريق. ${focus}`,
+      'اكتب الملخص بأسلوبك بس خليه دقيق ومن غير ما تألف أرقام مش موجودة في الملف.',
+    ].filter(Boolean).join('\n');
+    return this.converse(charId, { prompt, files: [f] }, { effort: 'medium' });
+  }
+
+  async morningBrief(info) {
+    const d = new Date();
+    const lines = [
+      `النهارده ${d.toLocaleDateString('ar-EG', { weekday: 'long', day: 'numeric', month: 'long' })}، والمكتب لسه فاتح.`,
+      'اكتبي في جروب ابتكار رسالة "صباح الخير" قصيرة لإسلام والفريق (من ٣ لـ ٦ سطور)، بأسلوبك: إن المكتب فتح، وأهم حاجة النهارده.',
+    ];
+    if (info.review.length) lines.push(`- تاسكات مستنية رأي إسلام: ${info.review.join('، ')}`);
+    if (info.running.length) lines.push(`- تاسكات شغالة: ${info.running.join('، ')}`);
+    if (info.errors.length) lines.push(`- تاسكات اتعطلت ومحتاجة تتعاد: ${info.errors.join('، ')}`);
+    if (info.files?.length) lines.push(`- آخر ملفات إسلام رفعها: ${info.files.join('، ')}`);
+    if (info.lastReport) lines.push('', 'آخر تقرير يومي عملتيه (للسياق):', info.lastReport.slice(0, 1200));
+    if (!info.review.length && !info.running.length && !info.errors.length) lines.push('- مفيش تاسكات مفتوحة دلوقتي، فاسألي إسلام إيه أهم حاجة عايزنا نشتغل عليها النهارده.');
+    lines.push('', 'ما توزعيش تاسكات من نفسك.');
+    return this.converse('boussy', { prompt: lines.join('\n') }, { effort: 'low' });
   }
 
   async dailyReport(tasksToday) {

@@ -138,7 +138,7 @@ textarea, input, select { font: inherit; }
   border: 7px solid transparent; border-top-color: #fff; transform: translateX(50%);
 }
 .bubble.busy { background: #fff8e1; }
-@keyframes pop { from { transform: scale(.7); opacity: 0; } }
+@keyframes pop { from { scale: .7; opacity: 0; } }
 
 .banner {
   position: absolute; top: 14px; inset-inline: 0; margin: auto; width: max-content;
@@ -275,3 +275,31 @@ h3.sec { font-size: 14px; color: var(--red); margin: 14px 0 6px; }
 
 .mic.rec { background: #e04848; color: #fff; animation: pulse-bg 1.2s infinite; }
 @keyframes pulse-bg { 50% { background: #b52f2f; } }
+
+/* جروب ابتكار */
+.group-head .faces { display: grid; grid-template-columns: repeat(4, 26px); gap: 2px; }
+.group-head .faces img { width: 26px; height: 26px; border-radius: 50%; object-fit: cover; border: 2px solid #fff; }
+.gmsg { display: flex; gap: 6px; align-items: flex-end; align-self: flex-end; max-width: 92%; }
+.gmsg img { width: 30px; height: 30px; border-radius: 50%; object-fit: cover; flex: none; }
+.gmsg .msg { max-width: 100%; }
+.msg .who { font-weight: 700; color: var(--red); font-size: 12px; margin-bottom: 2px; }
+#mentions .sq { padding: 2px 8px; font-size: 11px; }
+
+/* الفقاعات ما تخرجش برا الصورة */
+.token .bubble { left: 50%; right: auto; transform: translateX(-50%); }
+.token.near-right .bubble { left: auto; right: 0; transform: none; }
+.token.near-left .bubble { left: 0; right: auto; transform: none; }
+
+/* مكتبة الملفات */
+.lib-form { background: rgba(203,85,118,.06); border-radius: 12px; padding: 12px; margin-bottom: 12px; }
+.lib-form .row { display: flex; gap: 8px; align-items: center; }
+.lib-list { max-height: 50vh; overflow: auto; display: grid; gap: 8px; }
+.lib-item { border: 1px solid rgba(0,0,0,.08); border-radius: 10px; padding: 10px; background: #fff; }
+.lib-head { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+.lib-meta { font-size: 12px; color: var(--ink-soft); flex: 1; }
+.lib-actions { display: flex; gap: 4px; }
+.lib-note { font-size: 12px; margin-top: 4px; color: var(--ink-soft); }
+.lib-sum { font-size: 13px; margin-top: 6px; }
+.btn.small { padding: 3px 8px; font-size: 12px; }
+.btn[disabled] { opacity: .5; cursor: default; }
+.muted { color: var(--ink-soft); font-size: 13px; }

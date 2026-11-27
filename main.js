@@ -6,6 +6,10 @@ const { Brain, MODELS, runCli } = require('./src/agent');
 const { CHARACTERS } = require('./src/characters');
 const { scriptedReply, suggestionsFor } = require('./src/scripted');
 const { Voice, defaultCacheDir } = require('./src/voice');
+const { pickResponders } = require('./src/group');
+const { Library, CATEGORIES, TEXT_EXT, EXCEL_EXT } = require('./src/library');
+
+let library;
 
 let voice;
 
@@ -84,8 +88,57 @@ function send(channel, payload) {
   if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
 }
 
-function notify(title, body) {
-  try { if (Notification.isSupported()) new Notification({ title, body }).show(); } catch { /* ignore */ }
+function notify(title, body, { onlyIfAway = false } = {}) {
+  if (store?.data.settings.notifications === false) return;
+  if (onlyIfAway && win && !win.isDestroyed() && win.isFocused()) return;
+  try {
+    if (!Notification.isSupported()) return;
+    const n = new Notification({ title, body: String(body || '').slice(0, 200), icon: path.join(__dirname, 'assets', 'icon.png') });
+    n.on('click', () => { if (win && !win.isDestroyed()) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); } });
+    n.show();
+  } catch { /* ignore */ }
+}
+
+// رسالة في جروب ابتكار من أي حد في الفريق
+function postToGroup(who, text) {
+  const m = { who, text, at: Date.now() };
+  store.data.group.push(m);
+  store.save();
+  send('group:msg', m);
+  return m;
+}
+
+// ===== صباح الخير من بوسي أول ما المكتب يفتح =====
+async function makeMorningBrief({ manual = false } = {}) {
+  const today = store.today();
+  if (!manual && store.data.briefs?.[today]) return null;
+  store.data.briefs = store.data.briefs || {};
+  store.data.briefs[today] = true; // علشان ما تتكررش لو حصل خطأ
+  store.save();
+  const t = store.data.tasks;
+  const info = {
+    review: t.filter((x) => x.status === 'review').map((x) => `${charName(x.charId)}: ${x.title}`),
+    running: t.filter((x) => x.status === 'running').map((x) => `${charName(x.charId)}: ${x.title}`),
+    errors: t.filter((x) => x.status === 'error').map((x) => `${charName(x.charId)}: ${x.title}`),
+    lastReport: store.data.reports[store.data.reports.length - 1]?.text || '',
+    files: (store.data.files || []).slice(-5).map((f) => f.name),
+  };
+  send('char:busy', { charId: 'boussy', busy: true, label: 'بتجهز صباح الخير' });
+  let text;
+  try {
+    ({ text } = await brain.morningBrief(info));
+  } catch {
+    const parts = ['صباح الخير يا باشمهندس، المكتب فتح والكل في مكانه ☀️🤍'];
+    if (info.review.length) parts.push(`مستنيين رأيك في ${info.review.length} تاسك: ${info.review.join('، ')}`);
+    if (info.errors.length) parts.push(`فيه ${info.errors.length} تاسك محتاج يتعاد.`);
+    text = parts.join('\n');
+  } finally {
+    send('char:busy', { charId: 'boussy', busy: false });
+  }
+  postToGroup('boussy', text);
+  store.addActivity('boussy', 'قالت صباح الخير وفتحت اليوم ☀️');
+  notify('☀️ المكتب فتح', text.split('\n')[0]);
+  return text;
 }
 
 function charName(id) {
@@ -180,7 +233,11 @@ async function makeDailyReport({ manual = false } = {}) {
 function startScheduler() {
   setInterval(() => {
     const now = new Date();
-    const { workEnd } = store.data.settings;
+    const { workEnd, workStart } = store.data.settings;
+    // صباح الخير: أول ما المكتب يفتح (ولو الكمبيوتر اتفتح متأخر، لحد الضهر)
+    if (now.getHours() >= workStart && now.getHours() < Math.min(workEnd, workStart + 4) && store.data.settings.morningBrief !== false) {
+      makeMorningBrief().catch(() => {});
+    }
     if (now.getHours() >= workEnd && now.getHours() < 23) {
       makeDailyReport().catch((err) => store.addActivity('boussy', `التقرير ما اتعملش: ${friendlyError(err)}`));
     }
@@ -192,7 +249,7 @@ function publicState() {
   const s = store.data.settings;
   return {
     characters: CHARACTERS.map((c) => ({ ...c, suggest: suggestionsFor(c.id), state: store.charState(c.id, c) })),
-    settings: { model: s.model, dailyCapUsd: s.dailyCapUsd, workStart: s.workStart, workEnd: s.workEnd, autoStart: s.autoStart !== false, hasKey: !!getApiKey(), engine: s.engine === 'api' ? 'api' : 'subscription', claudePath: s.claudePath || '', cliFound: getClaudeCli()?.path || '' },
+    settings: { model: s.model, dailyCapUsd: s.dailyCapUsd, workStart: s.workStart, workEnd: s.workEnd, autoStart: s.autoStart !== false, hasKey: !!getApiKey(), engine: s.engine === 'api' ? 'api' : 'subscription', claudePath: s.claudePath || '', cliFound: getClaudeCli()?.path || '', notifications: s.notifications !== false, morningBrief: s.morningBrief !== false },
     version: app.getVersion(),
     models: MODELS,
     spentToday: store.spentToday(),
@@ -221,6 +278,47 @@ function registerIpc() {
     });
     if (r.canceled) return [];
     return copyIn(r.filePaths);
+  });
+
+  // ===== مكتبة الملفات =====
+  ipcMain.handle('library:list', () => ({ files: library.list().slice().reverse(), categories: CATEGORIES }));
+  ipcMain.handle('library:pick', async () => {
+    const r = await dialog.showOpenDialog(win, {
+      properties: ['openFile', 'multiSelections'],
+      filters: [{ name: 'صور، PDF، إكسيل، نص', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'pdf', ...[...TEXT_EXT, ...EXCEL_EXT].map((e) => e.slice(1))] }],
+    });
+    return r.canceled ? [] : r.filePaths;
+  });
+  ipcMain.handle('library:add', async (_e, { paths, category, project, note }) => {
+    const added = (paths || []).map((p) => library.add(p, { category, project, note }));
+    // الموظف المسؤول بيقرا كل ملف ويكتب ملخص ويقول في الجروب
+    (async () => {
+      for (const f of added) {
+        const who = f.by;
+        send('char:busy', { charId: who, busy: true, label: `بيقرا ${f.name}` });
+        try {
+          const { text } = await brain.readFile(who, f);
+          f.summary = text;
+          store.save();
+          postToGroup(who, `📁 قريت "${f.name}"${f.project ? ` (${f.project})` : ''}:\n${text}`);
+          notify(`${charName(who)} قرا ملف جديد`, f.name);
+        } catch (err) {
+          f.summary = '';
+          store.save();
+          postToGroup(who, `📁 استلمت "${f.name}"، بس مش قادر أقراه دلوقتي: ${friendlyError(err)}`);
+        } finally {
+          send('char:busy', { charId: who, busy: false });
+          send('library:changed', {});
+        }
+      }
+    })();
+    return { ok: true, count: added.length };
+  });
+  ipcMain.handle('library:delete', (_e, id) => library.remove(id));
+  ipcMain.handle('library:open', (_e, id) => {
+    const f = library.list().find((x) => x.id === id);
+    if (f) require('electron').shell.openPath(f.path);
+    return !!f;
   });
 
   ipcMain.handle('chat:get', (_e, charId) => store.chat(charId).slice(-100));
@@ -257,6 +355,43 @@ function registerIpc() {
     } finally {
       send('char:busy', { charId, busy: false });
     }
+  });
+
+  // ===== جروب ابتكار =====
+  ipcMain.handle('group:get', () => store.data.group.slice(-150));
+  ipcMain.handle('group:clear', () => { store.data.group = []; store.save(); return true; });
+  ipcMain.handle('group:send', async (_e, { text, files }) => {
+    const msg = { who: 'islam', text: text || '', files: files || [], at: Date.now() };
+    store.data.group.push(msg);
+    if (store.data.group.length > 500) store.data.group.splice(0, store.data.group.length - 500);
+    store.save();
+    const responders = pickResponders(text || '');
+    // الردود بتيجي واحد ورا التاني، وكل رد بيتبعت للواجهة أول ما يخلص
+    (async () => {
+      for (const id of responders) {
+        const char = CHARACTERS.find((c) => c.id === id);
+        send('char:busy', { charId: id, busy: true, label: 'بيكتب في الجروب...' });
+        send('group:typing', { charId: id, on: true });
+        let reply;
+        let scripted = false;
+        try {
+          ({ text: reply } = await brain.groupReply(id, store.data.group, id === responders[0] ? files : []));
+        } catch (err) {
+          reply = scriptedReply(char, text);
+          scripted = true;
+          if (!['NO_KEY', 'CAP', 'NO_CLI', 'NO_LOGIN', 'SUB_LIMIT'].includes(err.code)) console.error('group reply failed', err);
+        } finally {
+          send('char:busy', { charId: id, busy: false });
+          send('group:typing', { charId: id, on: false });
+        }
+        const m = { who: id, text: reply, at: Date.now(), scripted };
+        store.data.group.push(m);
+        store.save();
+        send('group:msg', m);
+        notify(`${char.name} في جروب ابتكار`, reply, { onlyIfAway: true });
+      }
+    })();
+    return { ok: true, responders };
   });
 
   ipcMain.handle('chat:clear', (_e, charId) => { store.data.chats[charId] = []; store.save(); return true; });
@@ -339,6 +474,8 @@ function registerIpc() {
     if (s.workEnd !== undefined) cur.workEnd = Math.max(1, Math.min(24, Number(s.workEnd)));
     if (s.autoStart !== undefined) { cur.autoStart = !!s.autoStart; applyAutoStart(); }
     if (s.engine === 'api' || s.engine === 'subscription') cur.engine = s.engine;
+    if (s.notifications !== undefined) cur.notifications = !!s.notifications;
+    if (s.morningBrief !== undefined) cur.morningBrief = !!s.morningBrief;
     if (s.claudePath !== undefined) { cur.claudePath = String(s.claudePath).trim(); cliCache = null; }
     store.saveNow();
     return publicState();
@@ -374,6 +511,8 @@ function registerIpc() {
       return { ok: false, error: net ? 'أول مرة المايك محتاج إنترنت علشان ينزّل ملف التعرّف على الصوت (مرة واحدة بس). اتأكد إن النت شغال وجرب تاني.' : `المايك مش شغال: ${err.message}` };
     }
   });
+
+  ipcMain.handle('brief:make', async () => ({ ok: true, text: await makeMorningBrief({ manual: true }) }));
 
   ipcMain.handle('report:make', async () => {
     try { return { ok: true, report: await makeDailyReport({ manual: true }) }; }
@@ -418,7 +557,8 @@ app.whenReady().then(() => {
   // نسمح للبرنامج يستخدم المايك
   session.defaultSession.setPermissionRequestHandler((_wc, permission, cb) => cb(permission === 'media'));
   session.defaultSession.setPermissionCheckHandler((_wc, permission) => permission === 'media');
-  brain = new Brain({ store, getApiKey, getClaudeCli, characters: CHARACTERS, onToolEvent });
+  library = new Library(store);
+  brain = new Brain({ store, getApiKey, getClaudeCli, characters: CHARACTERS, onToolEvent, library });
   // أي تاسك كان شغال والبرنامج اتقفل، نرجّعه "اتعطل" علشان إسلام يعيده
   for (const t of store.data.tasks) if (t.status === 'running') { t.status = 'error'; t.error = 'البرنامج اتقفل والتاسك شغال، دوس "إعادة".'; }
   store.save();

@@ -72,6 +72,8 @@ function renderTokens() {
     el.style.top = `${c.pos.y}%`;
     el.style.setProperty('--h', `${c.pos.h || 15}%`);
     el.style.zIndex = String(Math.round(c.pos.y));
+    el.classList.toggle('near-right', c.pos.x > 78);
+    el.classList.toggle('near-left', c.pos.x < 18);
     el.style.setProperty('--bob', `${(Math.random() * 3).toFixed(2)}s`);
     el.innerHTML = `
       <span class="shadow"></span>
@@ -125,6 +127,7 @@ function closeDrawer() {
 }
 
 function renderDrawer() {
+  if (selected === GROUP) { renderGroup(); return; }
   const c = byId(selected);
   if (!c) return;
   const tabs = c.real
@@ -144,6 +147,90 @@ function renderDrawer() {
     <div id="pane" class="tabpane ${tab === 'chat' ? 'chat' : ''}"></div>`;
   $('#drawerBody').querySelectorAll('.tabs button').forEach((b) => b.addEventListener('click', () => { tab = b.dataset.tab; renderDrawer(); }));
   ({ chat: paneChat, tasks: paneTasks, rules: paneRules, control: paneControl, about: paneAbout })[tab](c, $('#pane'));
+}
+
+// ===== جروب ابتكار =====
+const GROUP = '__group';
+const groupTyping = new Set();
+function openGroup() {
+  selected = GROUP;
+  pendingFiles = [];
+  $('#drawer').hidden = false;
+  renderDrawer();
+  refreshTokenStates();
+}
+
+function groupMsgHtml(m) {
+  if (m.who === 'islam') {
+    return `<div class="msg islam">${esc(m.text).replace(/\n/g, '<br/>')}${m.files?.length ? `<div class="files">📎 ${m.files.map((f) => esc(f.name)).join('، ')}</div>` : ''}</div>`;
+  }
+  const c = byId(m.who);
+  return `<div class="gmsg"><img src="${face(m.who)}" alt="" /><div class="msg char"><div class="who">${esc(c?.name || m.who)}</div>${md(m.text)}</div></div>`;
+}
+
+async function renderGroup() {
+  $('#drawerBody').innerHTML = `
+    <div class="profile group-head">
+      <div class="faces">${S.characters.map((c) => `<img src="${face(c.id)}" title="${esc(c.name)}" />`).join('')}</div>
+      <div>
+        <h2>جروب ابتكار</h2>
+        <div class="sub">إنت والـ ١١ موظف. نادي حد باسمه علشان هو اللي يرد، أو اكتب للكل وبوسي ترد.</div>
+      </div>
+    </div>
+    <div id="pane" class="tabpane chat">
+      <div class="messages" id="gmsgs"><div class="empty">بتحمّل...</div></div>
+      <div class="composer">
+        <div class="suggest" id="mentions">${S.characters.map((c) => `<button class="sq" data-name="${esc(c.name)}">@${esc(c.name)}</button>`).join('')}</div>
+        <div class="chips" id="chips"></div>
+        <textarea id="chatInput" placeholder="اكتب للجروب... (Enter للإرسال)"></textarea>
+        <div class="row">
+          <button class="btn ghost small" id="attach">📎 صورة أو PDF</button>
+          <button class="btn ghost small mic" id="micBtn">🎤 اتكلم</button>
+          <button class="btn ghost small" id="briefBtn" title="بوسي تقول صباح الخير وتلخص اليوم">☀️ صباح الخير</button>
+          <button class="btn ghost small" id="clearGroup" title="يمسح كلام الجروب">🧹 مسح</button>
+          <span class="spacer"></span>
+          <button class="btn primary" id="sendBtn">إرسال</button>
+        </div>
+      </div>
+    </div>`;
+  const log = await office.getGroup();
+  if (selected !== GROUP) return;
+  const box = $('#gmsgs');
+  box.innerHTML = log.length ? log.map(groupMsgHtml).join('') : '<div class="empty">قول صباح الخير للفريق 😄</div>';
+  renderGroupTyping();
+  box.scrollTop = box.scrollHeight;
+  const input = $('#chatInput');
+  input.focus();
+  const sendIt = async () => {
+    const text = input.value.trim();
+    if (!text && !pendingFiles.length) return;
+    const files = pendingFiles; pendingFiles = []; renderChips();
+    input.value = '';
+    box.querySelector('.empty')?.remove();
+    box.insertAdjacentHTML('beforeend', groupMsgHtml({ who: 'islam', text, files }));
+    box.scrollTop = box.scrollHeight;
+    await office.sendGroup({ text, files });
+  };
+  input.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendIt(); } });
+  $('#sendBtn').addEventListener('click', sendIt);
+  $('#attach').addEventListener('click', async () => { pendingFiles.push(...await office.pickFiles()); renderChips(); });
+  $('#micBtn').addEventListener('click', () => toggleMic($('#micBtn'), input));
+  $('#clearGroup').addEventListener('click', async () => { await office.clearGroup(); renderGroup(); });
+  $('#briefBtn').addEventListener('click', () => office.makeBrief());
+  $('#mentions').querySelectorAll('.sq').forEach((b) => b.addEventListener('click', () => {
+    input.value = `${input.value.trim() ? `${input.value.trimEnd()} ` : ''}يا ${b.dataset.name} `;
+    input.focus();
+  }));
+}
+
+function renderGroupTyping() {
+  const box = $('#gmsgs');
+  if (!box || selected !== GROUP) return;
+  box.querySelector('.msg.typing')?.remove();
+  if (groupTyping.size) {
+    box.insertAdjacentHTML('beforeend', `<div class="msg typing">${[...groupTyping].map((id) => byId(id)?.name).join(' و')} بيكتب...</div>`);
+    box.scrollTop = box.scrollHeight;
+  }
 }
 
 // --- الشات ---
@@ -501,6 +588,8 @@ function openSettings() {
       <label class="field"><span>والمكتب بيقفل الساعة</span><input id="sEnd" type="number" min="1" max="24" value="${s.workEnd}" /></label>
     </div>
     <label class="field" style="display:flex;gap:8px;align-items:center"><input id="sAuto" type="checkbox" ${s.autoStart ? 'checked' : ''} style="width:auto" /><span style="margin:0">افتح المكتب لوحده مع تشغيل الكمبيوتر</span></label>
+    <label class="field" style="display:flex;gap:8px;align-items:center"><input id="sNotif" type="checkbox" ${s.notifications ? 'checked' : ''} style="width:auto" /><span style="margin:0">إشعارات الويندوز (تاسك خلص، رد في الجروب وإنت مش فاتح البرنامج، التقرير، صباح الخير)</span></label>
+    <label class="field" style="display:flex;gap:8px;align-items:center"><input id="sBrief" type="checkbox" ${s.morningBrief ? 'checked' : ''} style="width:auto" /><span style="margin:0">بوسي تقول صباح الخير في الجروب أول ما المكتب يفتح</span></label>
     <p class="hint">صرفت النهارده: ${S.spentToday.toFixed(3)}$ من ${s.dailyCapUsd}$.</p>
     <div class="btns">
       <button class="btn primary" id="sSave">حفظ</button>
@@ -512,6 +601,7 @@ function openSettings() {
       claudePath: $('#sCliPath').value,
       apiKey: $('#sKey').value, model: $('#sModel').value, dailyCapUsd: $('#sCap').value,
       workStart: $('#sStart').value, workEnd: $('#sEnd').value, autoStart: $('#sAuto').checked,
+      notifications: $('#sNotif').checked, morningBrief: $('#sBrief').checked,
     });
     closeModal(); renderTop(); toast('اتحفظ ✅');
   });
@@ -527,6 +617,50 @@ function openSettings() {
     $('#sTestOut').textContent = r.ok ? `شغال ✅ Claude رد: ${r.reply}` : `مش شغال ❌ ${r.error}`;
   });
 }
+
+// ===== مكتبة ملفات الشركة =====
+let libPending = [];
+async function openLibrary() {
+  const { files, categories } = await office.listFiles();
+  const opts = Object.entries(categories).map(([k, c]) => `<option value="${k}">${esc(c.label)} (يقراه ${esc(byId(c.reader)?.name || c.reader)})</option>`).join('');
+  const list = files.length ? files.map((f) => `
+    <div class="lib-item" data-id="${esc(f.id)}">
+      <div class="lib-head">
+        <b>${esc(f.name)}</b>
+        <span class="lib-meta">${esc(categories[f.category]?.label || f.category)}${f.project ? ` · ${esc(f.project)}` : ''} · ${new Date(f.at).toLocaleDateString('ar-EG', { day: 'numeric', month: 'short' })} · ${esc(byId(f.by)?.name || '')}</span>
+        <span class="lib-actions"><button class="btn small" data-open="${esc(f.id)}">فتح</button><button class="btn small ghost" data-del="${esc(f.id)}">مسح</button></span>
+      </div>
+      ${f.note ? `<div class="lib-note">ملاحظتك: ${esc(f.note)}</div>` : ''}
+      <div class="lib-sum">${f.summary ? md(f.summary) : (busy.has(f.by) ? '⏳ بيقراه دلوقتي...' : '<i>لسه مفيش ملخص</i>')}</div>
+    </div>`).join('') : '<p class="muted">لسه مفيش ملفات. ارفع صور مشروع، تحديث، أو تقرير حسابات من تطبيق ابتكار.</p>';
+  openModal(`
+    <h2>📁 ملفات الشركة</h2>
+    <div class="lib-form">
+      <label class="field"><span>نوع الملف</span><select id="libCat">${opts}</select></label>
+      <label class="field"><span>المشروع (اختياري)</span><input id="libProject" placeholder="مثلاً: فيلا التجمع"></label>
+      <label class="field"><span>ملاحظة (اختياري)</span><input id="libNote" placeholder="عايزهم يعرفوا إيه عن الملف ده؟"></label>
+      <div class="row"><button id="libPick" class="btn">اختار ملفات</button><span id="libPicked" class="muted">${libPending.length ? `${libPending.length} ملف متختار` : ''}</span><button id="libUpload" class="btn primary" ${libPending.length ? '' : 'disabled'}>ارفع</button></div>
+    </div>
+    <div class="lib-list">${list}</div>`);
+  $('#libPick').addEventListener('click', async () => {
+    libPending = await office.pickLibrary();
+    $('#libPicked').textContent = libPending.length ? `${libPending.length} ملف متختار` : '';
+    $('#libUpload').disabled = !libPending.length;
+  });
+  $('#libUpload').addEventListener('click', async () => {
+    if (!libPending.length) return;
+    const r = await office.addFiles({ paths: libPending, category: $('#libCat').value, project: $('#libProject').value, note: $('#libNote').value });
+    libPending = [];
+    toast(`اترفع ${r.count} ملف ✅ والمسؤول بيقراهم دلوقتي`);
+    openLibrary();
+  });
+  $('#modalBody').querySelectorAll('[data-open]').forEach((b) => b.addEventListener('click', () => office.openFile(b.dataset.open)));
+  $('#modalBody').querySelectorAll('[data-del]').forEach((b) => b.addEventListener('click', async () => {
+    if (b.dataset.sure !== '1') { b.dataset.sure = '1'; b.textContent = 'متأكد؟'; return; }
+    await office.deleteFile(b.dataset.del); openLibrary();
+  }));
+}
+const libraryOpen = () => !$('#modal').hidden && $('#modalBody h2')?.textContent.includes('ملفات الشركة');
 
 function openModal(html) { $('#modalBody').innerHTML = html; $('#modal').hidden = false; }
 function closeModal() { $('#modal').hidden = true; }
@@ -641,7 +775,9 @@ async function init() {
   $('#modalClose').addEventListener('click', closeModal);
   $('#modal').addEventListener('click', (e) => { if (e.target.id === 'modal') closeModal(); });
   $('#btnTasks').addEventListener('click', openTasksModal);
+  $('#btnGroup').addEventListener('click', () => { $('#groupCount').hidden = true; $('#groupCount').textContent = '0'; openGroup(); });
   $('#btnReport').addEventListener('click', openReportModal);
+  $('#btnFiles').addEventListener('click', openLibrary);
   $('#btnSettings').addEventListener('click', openSettings);
   $('#bannerSettings').addEventListener('click', openSettings);
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { if (!$('#modal').hidden) closeModal(); else closeDrawer(); } });
@@ -665,6 +801,25 @@ async function init() {
     tick(charId, 'حفظ قاعدة جديدة في دليل الشغل 📌');
     if (selected === charId && tab === 'rules') renderDrawer();
   });
+  office.on('group:typing', ({ charId, on }) => {
+    if (on) groupTyping.add(charId); else groupTyping.delete(charId);
+    renderGroupTyping();
+  });
+  office.on('group:msg', (m) => {
+    say(m.who, m.text.split('\n')[0].slice(0, 90), 7000);
+    tick(m.who, `في الجروب: ${m.text.split('\n')[0].slice(0, 60)}`);
+    const box = $('#gmsgs');
+    if (box && selected === GROUP) {
+      box.querySelector('.msg.typing')?.remove();
+      box.insertAdjacentHTML('beforeend', groupMsgHtml(m));
+      renderGroupTyping();
+      box.scrollTop = box.scrollHeight;
+    } else {
+      $('#groupCount').hidden = false;
+      $('#groupCount').textContent = String(Number($('#groupCount').textContent || 0) + 1);
+    }
+  });
+  office.on('library:changed', () => { if (libraryOpen()) openLibrary(); });
   office.on('voice:progress', (p) => {
     const btn = $('#micBtn');
     if (p.status === 'download' && btn) btn.textContent = `⏳ بنزّل ملف الصوت (مرة واحدة بس، ${p.mb || ''} ميجا) ${p.progress}%`;

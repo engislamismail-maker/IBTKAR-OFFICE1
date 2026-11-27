@@ -14,9 +14,13 @@ const DEFAULTS = {
     autoStart: true,     // البرنامج يفتح لوحده مع تشغيل الويندوز
     engine: 'subscription', // subscription = اشتراك Claude عن طريق Claude Code، api = مفتاح API
     claudePath: '',      // مكان Claude Code لو البرنامج مش لاقيه لوحده
+    notifications: true, // إشعارات الويندوز
+    morningBrief: true,  // صباح الخير من بوسي أول ما المكتب يفتح
   },
   chars: {},     // id -> { rules: [], skills: {}, emotion }
   chats: {},     // id -> [ { role, text, at, files } ]
+  briefs: {},    // 'YYYY-MM-DD' -> true (صباح الخير اتقال)
+  group: [],     // جروب ابتكار: [ { who: 'islam' | charId, text, at, files } ]
   tasks: [],
   reports: [],   // { date, text, at }
   spend: {},     // 'YYYY-MM-DD' -> usd
