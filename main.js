@@ -5,7 +5,8 @@ const { Store } = require('./src/store');
 const { Brain, MODELS, runCli, cliError } = require('./src/agent');
 const { CHARACTERS } = require('./src/characters');
 const { scriptedReply, suggestionsFor } = require('./src/scripted');
-const { Voice, MODELS: VOICE_MODELS, defaultCacheDir } = require('./src/voice');
+const { MODELS: VOICE_MODELS, autoModel, defaultCacheDir } = require('./src/voice');
+const { VoiceClient } = require('./src/voice-client');
 const { CV } = require('./src/cv');
 const { Quotes } = require('./src/quotes');
 const { Projects } = require('./src/projects');
@@ -400,28 +401,46 @@ async function telegramText(text) {
   }
 }
 
+// الشغل المجدول: ما يشتغلش مرتين في نفس الوقت، ولو فشل يستنى نص ساعة قبل ما يحاول تاني
+// (من غير كده كان ممكن يفتح Claude كل دقيقة ويتقّل الجهاز)
+const jobs = {};
+function runJob(name, fn) {
+  const j = jobs[name] || (jobs[name] = { busy: false, retryAt: 0 });
+  if (j.busy || Date.now() < j.retryAt) return Promise.resolve(null);
+  j.busy = true;
+  return Promise.resolve().then(fn)
+    .catch((err) => { j.retryAt = Date.now() + 30 * 60 * 1000; throw err; })
+    .finally(() => { j.busy = false; });
+}
+
 function startScheduler() {
   setInterval(() => {
     const now = new Date();
     const { workEnd, workStart } = store.data.settings;
     // صباح الخير: أول ما المكتب يفتح (ولو الكمبيوتر اتفتح متأخر، لحد الضهر)
     if (now.getHours() >= workStart && now.getHours() < Math.min(workEnd, workStart + 4) && store.data.settings.morningBrief !== false) {
-      makeMorningBrief().catch(() => {});
+      runJob('brief', () => makeMorningBrief()).catch(() => {});
     }
     if (now.getHours() >= workEnd && now.getHours() < 23) {
-      makeDailyReport()
-        .then(() => (now.getDay() === 4 ? makeWeeklyReport() : null))
-        .catch((err) => store.addActivity('boussy', `التقرير ما اتعملش: ${friendlyError(err)}`));
+      runJob('daily', () => makeDailyReport())
+        .catch((err) => store.addActivity('boussy', `التقرير ما اتعملش: ${friendlyError(err)}`))
+        .then(() => (now.getDay() === 4 ? runJob('weekly', () => makeWeeklyReport()) : null))
+        .catch((err) => store.addActivity('boussy', `التقرير الأسبوعي ما اتعملش: ${friendlyError(err)}`));
     }
   }, 60 * 1000);
 }
 
 // ===== IPC =====
+function voiceModelSetting() {
+  const m = store.data.settings.voiceModel;
+  return VOICE_MODELS[m] ? m : autoModel();
+}
+
 function publicState() {
   const s = store.data.settings;
   return {
     characters: CHARACTERS.map((c) => ({ ...c, home: c.pos, pos: { ...c.pos, ...(store.data.positions?.[c.id] || {}) }, pos3: store.data.positions3d?.[c.id] || null, suggest: suggestionsFor(c.id), state: store.charState(c.id, c) })),
-    settings: { model: s.model, dailyCapUsd: s.dailyCapUsd, workStart: s.workStart, workEnd: s.workEnd, autoStart: s.autoStart !== false, hasKey: !!getApiKey(), engine: s.engine === 'api' ? 'api' : 'subscription', claudePath: s.claudePath || '', cliFound: getClaudeCli()?.path || '', notifications: s.notifications !== false, morningBrief: s.morningBrief !== false, voiceReplies: s.voiceReplies !== false, voiceModel: VOICE_MODELS[s.voiceModel] ? s.voiceModel : 'turbo', voiceModels: Object.fromEntries(Object.entries(VOICE_MODELS).map(([k, m]) => [k, m.label])), voiceDevices: store.data.voiceDevices || {} },
+    settings: { model: s.model, dailyCapUsd: s.dailyCapUsd, workStart: s.workStart, workEnd: s.workEnd, autoStart: s.autoStart !== false, hasKey: !!getApiKey(), engine: s.engine === 'api' ? 'api' : 'subscription', claudePath: s.claudePath || '', cliFound: getClaudeCli()?.path || '', notifications: s.notifications !== false, morningBrief: s.morningBrief !== false, voiceReplies: s.voiceReplies !== false, voiceModel: voiceModelSetting(), voiceModels: Object.fromEntries(Object.entries(VOICE_MODELS).map(([k, m]) => [k, m.label])), voiceDevices: store.data.voiceDevices || {} },
     cv: Object.fromEntries(CHARACTERS.map((c) => [c.id, { ...(CV[c.id] || {}), ...(store.data.cv?.[c.id] || {}) }])),
     version: app.getVersion(),
     models: MODELS,
@@ -922,7 +941,7 @@ function registerIpc() {
     if (s.notifications !== undefined) cur.notifications = !!s.notifications;
     if (s.morningBrief !== undefined) cur.morningBrief = !!s.morningBrief;
     if (s.voiceReplies !== undefined) cur.voiceReplies = !!s.voiceReplies;
-    if (s.voiceModel !== undefined && VOICE_MODELS[s.voiceModel]) { cur.voiceModel = s.voiceModel; voice?.setModel(s.voiceModel); voice?.warmup().catch(() => {}); }
+    if (s.voiceModel !== undefined && VOICE_MODELS[s.voiceModel]) { cur.voiceModel = s.voiceModel; voice?.setModel(s.voiceModel); }
     if (s.claudePath !== undefined) { cur.claudePath = String(s.claudePath).trim(); cliCache = null; }
     store.saveNow();
     return publicState();
@@ -992,6 +1011,8 @@ function registerIpc() {
       return { ok: false, error: String(err?.message || err) };
     }
   });
+  // المايك اتداس أو المكالمة اتفتحت: نجهّز فهم الكلام وإسلام لسه بيتكلم
+  ipcMain.handle('voice:prepare', () => { voice.load().catch(() => {}); return true; });
   ipcMain.handle('voice:transcribe', async (_e, audio) => {
     try {
       const data = audio instanceof Float32Array ? audio : new Float32Array(audio);
@@ -1038,15 +1059,14 @@ function applyAutoStart() {
 app.whenReady().then(() => {
   if (!gotLock) return;
   store = new Store(app.getPath('userData'));
-  voice = new Voice({
+  voice = new VoiceClient({
     cacheDir: defaultCacheDir(app.getPath('userData')),
     onProgress: (p) => send('voice:progress', p),
-    model: store.data.settings.voiceModel,
+    model: process.env.IBTKAR_SELFTEST ? 'turbo' : voiceModelSetting(),
     devices: process.env.IBTKAR_SELFTEST ? {} : store.data.voiceDevices || {},
-    onDevice: (m, d, bench) => {
+    onDevice: (m, d) => {
       if (process.env.IBTKAR_SELFTEST) return;
       store.data.voiceDevices = { ...(store.data.voiceDevices || {}), [m]: d };
-      if (bench) store.data.voiceBench = { ...(store.data.voiceBench || {}), [m]: bench };
       store.save();
     },
   });
@@ -1076,8 +1096,7 @@ app.whenReady().then(() => {
         const text = await voice.transcribe(audio);
         const t2 = Date.now();
         await voice.transcribe(audio);
-        lines.push(`${m}: device ${voice.device} ${JSON.stringify(voice.bench || {})}, load ${((t1 - t0) / 1000).toFixed(1)}s, transcribe ${((t2 - t1) / 1000).toFixed(1)}s, again ${((Date.now() - t2) / 1000).toFixed(1)}s (audio ${(audio.length / 16000).toFixed(1)}s): ${text}`);
-        voice.bench = null;
+        lines.push(`${m}: device ${voice.device}, load ${((t1 - t0) / 1000).toFixed(1)}s, transcribe ${((t2 - t1) / 1000).toFixed(1)}s, again ${((Date.now() - t2) / 1000).toFixed(1)}s (audio ${(audio.length / 16000).toFixed(1)}s): ${text}`);
       }
       fs.writeFileSync(out, lines.join('\n'));
       app.exit(0);
@@ -1163,8 +1182,6 @@ app.whenReady().then(() => {
   });
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
   startScheduler();
-  // نجهّز فهم الكلام من بدري في الخلفية علشان المايك يبقى سريع من أول كلمة
-  setTimeout(() => { voice.warmup().catch(() => {}); }, 8000);
 });
 
 app.on('before-quit', () => { try { store?.saveNow(); } catch { /* ignore */ } });

@@ -547,6 +547,7 @@ async function listenOnce({ onLevel, silenceMs = 1000, maxMs = 45000, idleMs = 2
 async function toggleMic(btn, input) {
   if (mic.busy) return;
   if (mic.h) { mic.h.stop(); return; }
+  office.voicePrepare?.();
   try {
     mic.h = await listenOnce({ onLevel: (l) => btn.style.setProperty('--lvl', l.toFixed(2)) });
   } catch {
@@ -598,6 +599,7 @@ async function startCall(c) {
   $('#callBtn').classList.add('on');
   $('#callBtn').textContent = '⏹️ اقفل المكالمة';
   try {
+    office.voicePrepare?.();
     while (call.on && selected === c.id) {
       setCallState('listening', 0);
       try {

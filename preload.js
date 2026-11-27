@@ -74,6 +74,7 @@ contextBridge.exposeInMainWorld('office', {
   deleteFile: invoke('library:delete'),
   openFile: invoke('library:open'),
   transcribe: invoke('voice:transcribe'),
+  voicePrepare: invoke('voice:prepare'),
   addActivity: invoke('activity:add'),
   on: (channel, fn) => {
     const allowed = ['tasks:changed', 'char:busy', 'rules:changed', 'report:new', 'voice:progress', 'group:msg', 'group:typing', 'library:changed', 'chat:delta', 'reviews:changed', 'moods:changed'];

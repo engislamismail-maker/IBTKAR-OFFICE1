@@ -99,6 +99,8 @@
         icon.textContent = '☀️';
         text.textContent = 'إضاءة نهارية';
       }
+      if (renderer) renderer.shadowMap.needsUpdate = true;
+      invalidate();
     }
 
     /**
@@ -218,8 +220,8 @@
       sceneLights.sun = new THREE.DirectionalLight(0xffe6cc, 0.85);
       sceneLights.sun.position.set(16, 24, 18);
       sceneLights.sun.castShadow = true;
-      sceneLights.sun.shadow.mapSize.width = 2048;
-      sceneLights.sun.shadow.mapSize.height = 2048;
+      sceneLights.sun.shadow.mapSize.width = 1024;
+      sceneLights.sun.shadow.mapSize.height = 1024;
       sceneLights.sun.shadow.camera.near = 2;
       sceneLights.sun.shadow.camera.far = 65;
       const d = 16;
@@ -705,7 +707,16 @@
   const extras = new Map();  // id -> { el, pos }  (زي زرار البار)
   let onTick = null;
 
-  function size() { return { w: host.clientWidth || 1, h: host.clientHeight || 1 }; }
+  // مقاس الكانفاس محفوظ (بيتحدث لما الشباك يتغير بس) علشان ما نقراش الـ layout كل فريم
+  const vp = { w: 1, h: 1 };
+  function measure() { vp.w = host.clientWidth || 1; vp.h = host.clientHeight || 1; return vp; }
+  function size() { return vp; }
+
+  // بنرسم بس لما حاجة تتغير (الكاميرا، حد ماشي، الإضاءة، المقاس)، مش ٦٠ مرة في الثانية على الفاضي
+  let dirty = true;
+  let lastFrame = 0;
+  const FRAME_MS = 1000 / 30;
+  function invalidate() { dirty = true; }
 
   function start(container, opts = {}) {
     host = container;
@@ -714,14 +725,17 @@
     scene = new THREE.Scene();
     scene.background = new THREE.Color(0x161922);
     scene.fog = new THREE.FogExp2(0x161922, 0.014);
-    const { w, h } = size();
+    const { w, h } = measure();
     camera = new THREE.PerspectiveCamera(42, w / h, 0.15, 140);
     camera.position.copy(ROOM_VIEWS.overview.pos);
-    renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+    renderer = new THREE.WebGLRenderer({ antialias: (window.devicePixelRatio || 1) < 1.5 });
+    renderer.setPixelRatio(1);
     renderer.setSize(w, h);
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     renderer.shadowMap.enabled = true;
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.shadowMap.type = THREE.PCFShadowMap;
+    // المبنى ثابت، فالظل بيتحسب مرة واحدة بس (ولما الإضاءة تتغير)
+    renderer.shadowMap.autoUpdate = false;
+    renderer.shadowMap.needsUpdate = true;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.08;
     renderer.domElement.className = 'office3d-canvas';
@@ -738,6 +752,7 @@
     controls.maxDistance = 42.0;
     controls.maxPolarAngle = Math.PI / 2 - 0.03;
     controls.addEventListener('start', () => { cameraTransition.active = false; });
+    controls.addEventListener('change', invalidate);
 
     initMaterials();
     setupLighting();
@@ -761,15 +776,16 @@
 
     new ResizeObserver(() => {
       if (!host) return;
-      const s = size();
+      const s = measure();
       camera.aspect = s.w / s.h;
       camera.updateProjectionMatrix();
       renderer.setSize(s.w, s.h);
+      invalidate();
     }).observe(host);
     resume();
   }
 
-  function resume() { if (running) return; running = true; clock.getDelta(); loop(); }
+  function resume() { if (running) return; running = true; clock.getDelta(); if (host) measure(); invalidate(); loop(); }
   function stop() { running = false; }
 
   function setDay(day) { if (isNightMode === !!day) toggleLighting(); }
@@ -780,6 +796,7 @@
     cameraTransition.targetPos.copy(v.pos);
     cameraTransition.targetLookAt.copy(v.target);
     cameraTransition.active = true;
+    invalidate();
   }
 
   // من مكان في المبنى لمكان على الشاشة (بكسل جوه الكونتينر)
@@ -811,6 +828,7 @@
   function track(id, el, pos, { instant = true } = {}) {
     const v = new THREE.Vector3(pos.x, pos.y, pos.z);
     const t = tracked.get(id);
+    invalidate();
     if (t) { t.el = el; t.target.copy(v); if (instant) t.cur.copy(v); return; }
     tracked.set(id, { el, cur: v.clone(), target: v });
   }
@@ -819,18 +837,29 @@
     if (!t) return;
     t.target.set(pos.x, pos.y, pos.z);
     if (instant) t.cur.copy(t.target);
+    invalidate();
   }
   function where(id) { const t = tracked.get(id); return t ? { x: t.target.x, y: t.target.y, z: t.target.z } : null; }
   function untrackAll() { tracked.clear(); extras.clear(); }
-  function pin(id, el, pos) { extras.set(id, { el, pos: new THREE.Vector3(pos.x, pos.y, pos.z) }); }
+  function pin(id, el, pos) { extras.set(id, { el, pos: new THREE.Vector3(pos.x, pos.y, pos.z) }); invalidate(); }
+
+  // بنكتب في الـ style بس لو القيمة اتغيرت فعلًا
+  function put(el, key, val) {
+    const c = el._o3 || (el._o3 = {});
+    if (c[key] === val) return;
+    c[key] = val;
+    if (key.startsWith('--')) el.style.setProperty(key, val); else el.style[key] = val;
+  }
 
   const tmpTop = new THREE.Vector3();
   function placeAll(delta) {
-    const { h } = size();
+    const { w, h } = vp;
+    let moving = false;
     for (const [, t] of tracked) {
       // المشي: بيتحرك ناحية المكان الجديد بسرعة ثابتة تقريبًا
       const d = t.cur.distanceTo(t.target);
       if (d > 0.001) {
+        moving = true;
         const step = Math.min(d, Math.max(1.6 * delta, d * (1 - Math.exp(-2.2 * delta))));
         t.cur.lerp(t.target, step / d);
         // لو بيطلع أو ينزل دور، يطلع على طول (السلم)
@@ -840,48 +869,55 @@
       tmpTop.copy(t.cur); tmpTop.y += PERSON_H;
       const top = project(tmpTop);
       const px = Math.max(8, foot.y - top.y);
-      t.el.style.left = `${foot.x}px`;
-      t.el.style.top = `${foot.y}px`;
-      t.el.style.setProperty('--h', `${(px / h) * 100}%`);
-      t.el.style.zIndex = String(Math.round(1000 - t.cur.distanceTo(camera.position) * 20));
-      t.el.style.display = foot.visible ? '' : 'none';
-      const s = size();
-      t.el.classList.toggle('near-right', foot.x > s.w * 0.78);
-      t.el.classList.toggle('near-left', foot.x < s.w * 0.18);
+      put(t.el, 'left', `${foot.x.toFixed(1)}px`);
+      put(t.el, 'top', `${foot.y.toFixed(1)}px`);
+      put(t.el, '--h', `${((px / h) * 100).toFixed(2)}%`);
+      put(t.el, 'zIndex', String(Math.round(1000 - t.cur.distanceTo(camera.position) * 20)));
+      put(t.el, 'display', foot.visible ? '' : 'none');
+      const nr = foot.x > w * 0.78;
+      const nl = foot.x < w * 0.18;
+      if (t._nr !== nr) { t._nr = nr; t.el.classList.toggle('near-right', nr); }
+      if (t._nl !== nl) { t._nl = nl; t.el.classList.toggle('near-left', nl); }
     }
     for (const [, x] of extras) {
       const p = project(x.pos);
-      x.el.style.left = `${p.x}px`;
-      x.el.style.top = `${p.y}px`;
-      x.el.style.display = p.visible ? '' : 'none';
+      put(x.el, 'left', `${p.x.toFixed(1)}px`);
+      put(x.el, 'top', `${p.y.toFixed(1)}px`);
+      put(x.el, 'display', p.visible ? '' : 'none');
     }
     for (const r of roomEls) {
       const p = project(r.pos);
-      r.el.style.left = `${p.x}px`;
-      r.el.style.top = `${p.y}px`;
-      r.el.style.display = p.visible ? '' : 'none';
+      put(r.el, 'left', `${p.x.toFixed(1)}px`);
+      put(r.el, 'top', `${p.y.toFixed(1)}px`);
+      put(r.el, 'display', p.visible ? '' : 'none');
     }
+    return moving;
   }
 
   const clock = new THREE.Clock();
-  function loop() {
+  function loop(now = performance.now()) {
     if (!running) return;
     requestAnimationFrame(loop);
+    if (now - lastFrame < FRAME_MS) return;
     const delta = Math.min(clock.getDelta(), 0.1);
+    lastFrame = now;
     if (cameraTransition.active) {
       const a = 1 - Math.exp(-4.2 * delta);
       camera.position.lerp(cameraTransition.targetPos, a);
       controls.target.lerp(cameraTransition.targetLookAt, a);
       if (camera.position.distanceTo(cameraTransition.targetPos) < 0.04 && controls.target.distanceTo(cameraTransition.targetLookAt) < 0.04) cameraTransition.active = false;
+      dirty = true;
     }
-    controls.update();
+    controls.update(); // بيبعت change لو الكاميرا لسه بتتحرك (damping)
+    if (onTick) { onTick(delta); dirty = true; }
+    if (!dirty) return;
+    dirty = false;
     renderer.render(scene, camera);
-    placeAll(delta);
-    onTick?.(delta);
+    if (placeAll(delta)) dirty = true;
   }
 
   window.Office3D = {
-    start, stop, resume, focus, setDay, project, floorAt, track, moveTo, where, untrackAll, pin,
+    start, stop, resume, focus, setDay, invalidate, project, floorAt, track, moveTo, where, untrackAll, pin,
     ROOMS: ROOM_LABELS.map((r) => ({ key: r.key, text: r.text })),
     GROUND_Y, UPPER_Y,
     set onTick(fn) { onTick = fn; },

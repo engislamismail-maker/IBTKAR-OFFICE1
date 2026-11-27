@@ -1,7 +1,8 @@
 // تحويل الكلام لكتابة (عربي مصري) على الجهاز نفسه بموديل Whisper، من غير أي تكلفة.
 // الموديل بيتنزل مرة واحدة بس، وبيتحفظ في فولدر بيانات البرنامج.
-// على الويندوز بنجرب كارت الشاشة (DirectML) والمعالج، ونختار الأسرع ونفتكره.
+// بيشتغل في عملية لوحده (asr-worker) علشان البرنامج نفسه ما يتقلش.
 const path = require('path');
+const os = require('os');
 
 // "دقيق" أقوى بكتير في العربي بس أتقل؛ "سريع" أخف للأجهزة الضعيفة
 const MODELS = {
@@ -9,6 +10,13 @@ const MODELS = {
   small: { id: 'onnx-community/whisper-small', dtype: 'q8', label: 'سريع (Whisper Small)' },
 };
 const DEFAULT_MODEL = 'turbo';
+const THREADS = Math.max(1, Math.floor((os.cpus()?.length || 2) / 2));
+
+// الجهاز الضعيف يبدأ بالسريع؛ إسلام يقدر يغيّره من الإعدادات
+function autoModel() {
+  const gb = os.totalmem() / 1024 ** 3;
+  return gb >= 15 && (os.cpus()?.length || 0) >= 8 ? 'turbo' : 'small';
+}
 
 class Voice {
   // devices: { [model]: 'dml'|'cpu' } اللي اتختار قبل كده؛ onDevice بيتنادى لما نختار جهاز جديد
@@ -47,6 +55,8 @@ class Voice {
     return pipeline('automatic-speech-recognition', m.id, {
       dtype: m.dtype,
       device,
+      // نسيب نص المعالج فاضي علشان باقي الجهاز والبرنامج ما يهنجوش وهو بيسمع
+      session_options: { intraOpNumThreads: THREADS, interOpNumThreads: 1 },
       progress_callback: (p) => {
         if (p.status === 'progress' && p.file) {
           files[p.file] = { loaded: p.loaded || 0, total: p.total || 0 };
@@ -70,35 +80,17 @@ class Voice {
     if (!this.loading) {
       const want = this.model;
       this.loading = (async () => {
+        // المعالج افتراضيًا (من غير تجارب تقيلة أول مرة). كارت الشاشة بس لو اتختار قبل كده
+        let device = this.devices[want] === 'dml' && process.platform === 'win32' ? 'dml' : 'cpu';
         let asr;
-        let device = this.devices[want];
-        if (!device && process.platform === 'win32') {
-          // أول مرة: نجرب كارت الشاشة والمعالج ونختار الأسرع
-          // المعالج الأول (بينزّل الملفات كاملة)، وبعدين كارت الشاشة من نفس الملفات
-          const cpu = await this.create(want, 'cpu');
-          const cpuMs = await this.timeIt(cpu);
-          let gpu = null;
-          let gpuMs = Infinity;
-          try {
-            gpu = await this.create(want, 'dml');
-            gpuMs = await this.timeIt(gpu);
-          } catch (err) { this.gpuError = String(err?.message || err).slice(0, 200); gpu?.dispose?.().catch?.(() => {}); gpu = null; }
-          if (gpu && gpuMs < cpuMs * 0.8) { asr = gpu; device = 'dml'; cpu.dispose?.().catch?.(() => {}); }
-          else { asr = cpu; device = 'cpu'; gpu?.dispose?.().catch?.(() => {}); }
-          this.bench = { gpuMs: Number.isFinite(gpuMs) ? gpuMs : null, cpuMs, ...(this.gpuError ? { gpuError: this.gpuError } : {}) };
-          this.devices[want] = device;
-          this.onDevice?.(want, device, this.bench);
-        } else {
-          device = device || 'cpu';
-          try {
-            asr = await this.create(want, device);
-          } catch (err) {
-            if (device === 'cpu') throw err;
-            device = 'cpu';
-            asr = await this.create(want, 'cpu');
-            this.devices[want] = 'cpu';
-            this.onDevice?.(want, 'cpu');
-          }
+        try {
+          asr = await this.create(want, device);
+        } catch (err) {
+          if (device === 'cpu') throw err;
+          device = 'cpu';
+          asr = await this.create(want, 'cpu');
+          this.devices[want] = 'cpu';
+          this.onDevice?.(want, 'cpu');
         }
         if (this.model === want) { this.asr = asr; this.device = device; }
         this.onProgress?.({ status: 'ready', device });
@@ -156,4 +148,4 @@ function cleanText(t) {
   return s;
 }
 
-module.exports = { Voice, MODELS, DEFAULT_MODEL, defaultCacheDir: (userData) => path.join(userData, 'models') };
+module.exports = { Voice, MODELS, DEFAULT_MODEL, autoModel, defaultCacheDir: (userData) => path.join(userData, 'models') };
