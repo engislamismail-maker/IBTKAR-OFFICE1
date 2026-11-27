@@ -509,6 +509,46 @@ function registerIpc() {
     return store.data.reviews.slice(-40).reverse();
   });
 
+  // ===== سارة: أفكار تصميم ومود بورد =====
+  const MOOD_SCHEMA = {
+    type: 'object',
+    properties: {
+      concept: { type: 'string', description: 'اسم الكونسبت في كلمتين تلاتة' },
+      story: { type: 'string', description: 'وصف الفكرة للعميل في ٣-٤ جمل' },
+      mood: { type: 'array', items: { type: 'string' }, description: '٤-٦ كلمات بتوصف الإحساس' },
+      palette: { type: 'array', items: { type: 'object', properties: { name: { type: 'string' }, hex: { type: 'string', description: '#RRGGBB' }, use: { type: 'string' } }, required: ['name', 'hex', 'use'] } },
+      materials: { type: 'array', items: { type: 'object', properties: { element: { type: 'string' }, material: { type: 'string' }, finish: { type: 'string' }, note: { type: 'string' } }, required: ['element', 'material', 'finish'] } },
+      lighting: { type: 'array', items: { type: 'string' } },
+      ideas: { type: 'array', items: { type: 'string' }, description: 'أفكار تنفيذية مميزة' },
+      avoid: { type: 'array', items: { type: 'string' }, description: 'حاجات تتجنبها في المساحة دي' },
+    },
+    required: ['concept', 'story', 'mood', 'palette', 'materials', 'lighting', 'ideas'],
+  };
+  if (!Array.isArray(store.data.moods)) store.data.moods = [];
+  const moodsList = () => store.data.moods.slice(-30).reverse();
+  ipcMain.handle('moods:list', () => moodsList());
+  ipcMain.handle('moods:delete', (_e, id) => { store.data.moods = store.data.moods.filter((m) => m.id !== id); store.save(); return moodsList(); });
+  ipcMain.handle('moods:start', (_e, req) => {
+    const m = { id: `md${Date.now()}`, req: { space: String(req.space || ''), size: String(req.size || ''), style: String(req.style || ''), budget: String(req.budget || ''), notes: String(req.notes || '') }, files: req.files || [], at: Date.now(), status: 'running' };
+    store.data.moods.push(m);
+    store.save();
+    send('char:busy', { charId: 'sarah', busy: true, label: 'بتحضّر مود بورد' });
+    const r = m.req;
+    const prompt = [
+      'إسلام عايز منك أفكار تصميم ومود بورد لمساحة عند عميل. اشتغلي كإنتيريور ديزاينر بخبرتك في السوق المصري.',
+      `- المساحة: ${r.space || 'مش محددة'}`, r.size ? `- المقاس: ${r.size}` : '', r.style ? `- الستايل: ${r.style}` : '- الستايل: اقترحي الأنسب',
+      r.budget ? `- الميزانية: ${r.budget}` : '', r.notes ? `- ملاحظات العميل: ${r.notes}` : '',
+      m.files.length ? '- مرفق صور للمساحة الحالية، بصي عليها الأول وخلي الأفكار مناسبة ليها.' : '',
+      '',
+      'الخامات تكون متاحة في مصر (HPL، أكريليك، قشرة طبيعي، بورسلين، رخام، كوارتز، جبس بورد، ورق حائط...). الألوان hex حقيقية ومتناسقة (٥ ألوان). كل الكلام بالعربي المصري المهني.',
+    ].filter(Boolean).join('\n');
+    brain.structured('sarah', prompt, MOOD_SCHEMA, { effort: 'medium', files: m.files, timeoutMs: 10 * 60 * 1000 })
+      .then((result) => { m.result = result; m.status = 'done'; store.addActivity('sarah', `عملت مود بورد: ${result.concept}`); notify('🎨 سارة جهزت المود بورد', `${r.space}: ${result.concept}`); })
+      .catch((err) => { m.status = 'error'; m.error = friendlyError(err); })
+      .finally(() => { store.save(); send('char:busy', { charId: 'sarah', busy: false }); send('moods:changed', m.id); });
+    return moodsList();
+  });
+
   // ===== متابعة المشاريع =====
   ipcMain.handle('projects:state', () => projects.state());
   ipcMain.handle('projects:save', (_e, p) => { const x = projects.save(p); return { id: x.id, state: projects.state() }; });

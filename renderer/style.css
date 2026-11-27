@@ -432,3 +432,21 @@ h3.sec { font-size: 14px; color: var(--red); margin: 14px 0 6px; }
 .rv-issue.high { border-color: #d64545; background: #fff0f0; }
 .rv-issue.medium { border-color: #f09a3c; background: #fff6ec; }
 .rv-fix { color: #17703f; margin-top: 2px; }
+
+/* ===== مود بورد سارة ===== */
+.board h3 { margin: 2px 0; font-size: 20px; }
+.board h4 { margin: 12px 0 4px; }
+.board { min-width: 0; max-width: 100%; }
+.board.big { width: min(720px, 76vw); }
+.swatches { display: grid; grid-template-columns: repeat(auto-fit, minmax(54px, 1fr)); gap: 8px; margin: 10px 0; }
+.sw { display: flex; flex-direction: column; gap: 1px; font-size: 12px; }
+.sw span { height: 64px; border-radius: 12px; box-shadow: inset 0 0 0 1px rgba(0,0,0,.08); }
+.board.big .sw span { height: 110px; }
+.sw small { color: #7a6a64; font-size: 11px; }
+.moodw { display: flex; flex-wrap: wrap; gap: 6px; }
+.moodw span { background: #f4f1fb; border-radius: 99px; padding: 3px 10px; font-size: 12px; }
+.mat td { font-size: 12px; }
+.tabpane { overflow-x: hidden; }
+.tabpane .board .cv-cols { grid-template-columns: 1fr; }
+.tabpane .board, .tabpane .lib-item { min-width: 0; overflow-wrap: anywhere; }
+.tabpane .mat { table-layout: fixed; }

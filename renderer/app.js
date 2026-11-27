@@ -344,6 +344,7 @@ function renderDrawer() {
     : [['chat', 'الشات'], ['about', 'الشخصية']];
   if (c.id === 'ziko') tabs.splice(1, 0, ['hr', '📁 ملفات الموظفين']);
   if (c.id === 'kareem') tabs.splice(1, 0, ['review', '📐 مراجعة اللوح']);
+  if (c.id === 'sarah') tabs.splice(1, 0, ['mood', '🎨 أفكار ومود بورد']);
   if (!tabs.some(([k]) => k === tab)) tab = tabs[0][0];
   $('#drawerBody').innerHTML = `
     <div class="profile">
@@ -357,7 +358,7 @@ function renderDrawer() {
     <div class="tabs">${tabs.map(([k, l]) => `<button data-tab="${k}" class="${k === tab ? 'active' : ''}">${l}</button>`).join('')}</div>
     <div id="pane" class="tabpane ${tab === 'chat' ? 'chat' : ''}"></div>`;
   $('#drawerBody').querySelectorAll('.tabs button').forEach((b) => b.addEventListener('click', () => { tab = b.dataset.tab; renderDrawer(); }));
-  ({ chat: paneChat, tasks: paneTasks, rules: paneRules, control: paneControl, about: paneAbout, hr: paneHr, review: paneReview })[tab](c, $('#pane'));
+  ({ chat: paneChat, tasks: paneTasks, rules: paneRules, control: paneControl, about: paneAbout, hr: paneHr, review: paneReview, mood: paneMood })[tab](c, $('#pane'));
 }
 
 // ===== جروب ابتكار =====
@@ -935,6 +936,61 @@ function openCv(id, editing = false) {
   $('#cvBack').addEventListener('click', closeModal);
   $('#cvEdit').addEventListener('click', () => openCv(id, true));
   $('#cvPrint').addEventListener('click', () => { document.body.classList.add('printing-cv'); window.print(); setTimeout(() => document.body.classList.remove('printing-cv'), 500); });
+}
+
+// ===== سارة: أفكار تصميم ومود بورد =====
+let moodFiles = [];
+const STYLES = ['مودرن', 'نيو كلاسيك', 'كلاسيك', 'مينيمال', 'إندستريال', 'بوهو', 'جابندي (ياباني إسكندنافي)', 'إسلامي معاصر', 'لاكشري'];
+const safeHex = (h) => (/^#[0-9a-f]{6}$/i.test(String(h)) ? h : '#cccccc');
+function boardHtml(m, big = false) {
+  const x = m.result || {};
+  return `<div class="board ${big ? 'big' : ''}">
+    <div class="board-head"><div><div class="cv-co">ابتكار · مود بورد</div><h3>${esc(x.concept || '')}</h3><div class="muted">${esc(m.req.space)}${m.req.size ? ` · ${esc(m.req.size)}` : ''}${m.req.style ? ` · ${esc(m.req.style)}` : ''}</div></div></div>
+    <div class="swatches">${(x.palette || []).map((c) => `<div class="sw"><span style="background:${safeHex(c.hex)}"></span><b>${esc(c.name)}</b><small dir="ltr">${esc(c.hex)}</small><small>${esc(c.use)}</small></div>`).join('')}</div>
+    <p>${esc(x.story || '')}</p>
+    <div class="moodw">${(x.mood || []).map((w) => `<span>${esc(w)}</span>`).join('')}</div>
+    <h4>الخامات</h4>
+    <table class="q-table mat"><thead><tr><th>العنصر</th><th>الخامة</th><th>التشطيب</th><th>ملاحظة</th></tr></thead><tbody>${(x.materials || []).map((r) => `<tr><td>${esc(r.element)}</td><td>${esc(r.material)}</td><td>${esc(r.finish)}</td><td>${esc(r.note || '')}</td></tr>`).join('')}</tbody></table>
+    <div class="cv-cols"><div><h4>الإضاءة</h4><ul class="plain">${(x.lighting || []).map((l) => `<li>💡 ${esc(l)}</li>`).join('')}</ul></div>
+    <div><h4>أفكار مميزة</h4><ul class="plain">${(x.ideas || []).map((l) => `<li>✨ ${esc(l)}</li>`).join('')}</ul></div></div>
+    ${(x.avoid || []).length ? `<h4>نتجنب</h4><ul class="plain">${x.avoid.map((l) => `<li>🚫 ${esc(l)}</li>`).join('')}</ul>` : ''}
+  </div>`;
+}
+async function paneMood(_c, pane) {
+  const list = await office.moodsList();
+  pane.innerHTML = `
+    <div class="card">
+      <p class="hint">قول لسارة المساحة والستايل، وهي تطلعلك كونسبت، ألوان، خامات، إضاءة وأفكار تعرضها على العميل.</p>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+        <label class="field"><span>المساحة</span><input id="mdSpace" placeholder="مثلاً: ريسبشن وسفرة" /></label>
+        <label class="field"><span>المقاس (اختياري)</span><input id="mdSize" placeholder="مثلاً: ٦×٤ متر" /></label>
+        <label class="field"><span>الستايل</span><input id="mdStyle" list="mdStyles" placeholder="سيبه فاضي وهي تقترح" /><datalist id="mdStyles">${STYLES.map((x) => `<option value="${x}">`).join('')}</datalist></label>
+        <label class="field"><span>الميزانية (اختياري)</span><select id="mdBudget"><option value="">مش محددة</option><option>اقتصادية</option><option>متوسطة</option><option>عالية</option><option>لاكشري</option></select></label>
+      </div>
+      <label class="field"><span>العميل عايز إيه؟ (اختياري)</span><input id="mdNotes" placeholder="مثلاً: بيحب الألوان الهادية وعنده أطفال" /></label>
+      <div class="chips">${moodFiles.map((f) => `<span class="chip">🖼️ ${esc(f.name)}</span>`).join('')}</div>
+      <div class="btns"><button class="btn ghost small" id="mdPick">📷 صور المساحة (اختياري)</button><span class="spacer"></span><button class="btn primary" id="mdStart">🎨 طلّعي أفكار يا سارة</button></div>
+    </div>
+    <div class="lib-list">${list.map((m) => {
+      const head = `<div class="lib-head"><b>${esc(m.req.space || 'مود بورد')}</b><span class="lib-meta">${new Date(m.at).toLocaleDateString('ar-EG', { day: 'numeric', month: 'short' })}</span><span class="lib-actions">${m.status === 'done' ? `<button class="btn small" data-mdopen="${m.id}">افتح كبير</button>` : ''}<button class="btn small ghost" data-mddel="${m.id}">مسح</button></span></div>`;
+      if (m.status === 'running') return `<div class="lib-item">${head}<div class="lib-sum">⏳ سارة بتحضّر الأفكار...</div></div>`;
+      if (m.status === 'error') return `<div class="lib-item">${head}<div class="msg err">${esc(m.error || '')}</div></div>`;
+      return `<div class="lib-item">${head}${boardHtml(m)}</div>`;
+    }).join('') || '<p class="muted">لسه مفيش أفكار.</p>'}</div>`;
+  $('#mdPick').addEventListener('click', async () => { moodFiles.push(...await office.pickFiles()); paneMood(_c, pane); });
+  $('#mdStart').addEventListener('click', async () => {
+    if (!$('#mdSpace').value.trim()) { toast('اكتب المساحة الأول'); return; }
+    await office.moodsStart({ space: $('#mdSpace').value, size: $('#mdSize').value, style: $('#mdStyle').value, budget: $('#mdBudget').value, notes: $('#mdNotes').value, files: moodFiles });
+    moodFiles = [];
+    toast('سارة بدأت، هتبعتلك لما تخلص 🎨', 5000);
+    paneMood(_c, pane);
+  });
+  pane.querySelectorAll('[data-mddel]').forEach((b) => b.addEventListener('click', async () => { await office.moodsDelete(b.dataset.mddel); paneMood(_c, pane); }));
+  pane.querySelectorAll('[data-mdopen]').forEach((b) => b.addEventListener('click', () => {
+    const m = list.find((x) => x.id === b.dataset.mdopen);
+    openModal(`${boardHtml(m, true)}<div class="btns noprint"><span class="spacer"></span><button class="btn primary" id="mdPrint">🖨️ طباعة / PDF</button></div>`);
+    $('#mdPrint').addEventListener('click', () => { document.body.classList.add('printing-cv'); window.print(); setTimeout(() => document.body.classList.remove('printing-cv'), 500); });
+  }));
 }
 
 // ===== كريم بيراجع لوح الشوب دروينج =====
@@ -1754,6 +1810,7 @@ async function init() {
       $('#groupCount').textContent = String(Number($('#groupCount').textContent || 0) + 1);
     }
   });
+  office.on('moods:changed', () => { if (selected === 'sarah' && tab === 'mood') renderDrawer(); });
   office.on('reviews:changed', () => { if (selected === 'kareem' && tab === 'review') renderDrawer(); });
   office.on('chat:delta', ({ reqId, text }) => deltaSinks.get(reqId)?.(text));
   office.on('library:changed', () => { if (libraryOpen()) openLibrary(); });
