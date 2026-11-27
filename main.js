@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, dialog, safeStorage, Notification, powerSaveBlocker, session } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, safeStorage, Notification, powerSaveBlocker, session, shell } = require('electron');
 const fs = require('fs');
 const path = require('path');
 const { Store } = require('./src/store');
@@ -7,12 +7,14 @@ const { CHARACTERS } = require('./src/characters');
 const { scriptedReply, suggestionsFor } = require('./src/scripted');
 const { Voice, MODELS: VOICE_MODELS, defaultCacheDir } = require('./src/voice');
 const { CV } = require('./src/cv');
+const { Quotes } = require('./src/quotes');
 const { pickResponders } = require('./src/group');
 const { Library, CATEGORIES, TEXT_EXT, EXCEL_EXT } = require('./src/library');
 const { Tts } = require('./src/tts');
 const tts = new Tts();
 
 let library;
+let quotes;
 
 let voice;
 
@@ -444,6 +446,54 @@ function registerIpc() {
     }
   });
 
+  // ===== عروض الأسعار =====
+  ipcMain.handle('quotes:state', () => quotes.state());
+  ipcMain.handle('quotes:prices', (_e, { prices, company }) => { quotes.setPrices(prices, company); return quotes.state(); });
+  ipcMain.handle('quotes:delete', (_e, id) => { quotes.remove(id); return quotes.state(); });
+  ipcMain.handle('quotes:save', (_e, q) => ({ quote: quotes.save(q), state: quotes.state() }));
+  ipcMain.handle('quotes:draft', async (_e, description) => {
+    send('char:busy', { charId: 'mahmoud', busy: true, label: 'بيحسب عرض السعر' });
+    try {
+      const d = await quotes.draft(brain, description);
+      store.addActivity('mahmoud', `حسب عرض سعر: ${String(d.title || description).slice(0, 60)}`);
+      return { ok: true, draft: d };
+    } catch (err) {
+      return { ok: false, error: friendlyError(err) };
+    } finally {
+      send('char:busy', { charId: 'mahmoud', busy: false });
+    }
+  });
+  ipcMain.handle('quotes:pdf', async (_e, q) => {
+    const saved = quotes.save(q);
+    const logo = `data:image/png;base64,${fs.readFileSync(path.join(__dirname, 'assets', 'logo.png')).toString('base64')}`;
+    const html = quotes.html(saved, logo);
+    const tmp = path.join(quotes.dir, `${saved.id}.html`);
+    fs.writeFileSync(tmp, html, 'utf8');
+    const w = new BrowserWindow({ show: false, webPreferences: { sandbox: true, javascript: false } });
+    try {
+      await w.loadFile(tmp);
+      const pdf = await w.webContents.printToPDF({ pageSize: 'A4', printBackground: true, margins: { marginType: 'none' } });
+      const safe = `${saved.no} ${saved.client || ''}`.replace(/[\\/:*?"<>|]/g, ' ').trim();
+      const out = path.join(quotes.dir, `${safe}.pdf`);
+      fs.writeFileSync(out, pdf);
+      saved.pdf = out;
+      quotes.save(saved);
+      if (!process.env.IBTKAR_NO_OPEN) shell.openPath(out);
+      return { ok: true, path: out, state: quotes.state() };
+    } catch (err) {
+      return { ok: false, error: String(err.message || err) };
+    } finally {
+      w.destroy();
+      fs.rm(tmp, { force: true }, () => {});
+    }
+  });
+  ipcMain.handle('quotes:open', (_e, id) => {
+    const q = store.data.quotes.find((x) => x.id === id);
+    if (q?.pdf && fs.existsSync(q.pdf)) { shell.openPath(q.pdf); return true; }
+    return false;
+  });
+  ipcMain.handle('quotes:folder', () => shell.openPath(quotes.dir));
+
   // ملفات الموظفين عند زيكو: إسلام يقدر يعدّل المؤهلات والوصف الوظيفي
   ipcMain.handle('cv:save', (_e, { id, data }) => {
     if (!CHARACTERS.some((c) => c.id === id)) return publicState();
@@ -795,6 +845,7 @@ app.whenReady().then(() => {
   session.defaultSession.setPermissionRequestHandler((_wc, permission, cb) => cb(permission === 'media'));
   session.defaultSession.setPermissionCheckHandler((_wc, permission) => permission === 'media');
   library = new Library(store);
+  quotes = new Quotes(store);
   brain = new Brain({ store, getApiKey, getClaudeCli, characters: CHARACTERS, onToolEvent, library });
   // أي تاسك كان شغال والبرنامج اتقفل، نرجّعه "اتعطل" علشان إسلام يعيده
   for (const t of store.data.tasks) if (t.status === 'running') { t.status = 'error'; t.error = 'البرنامج اتقفل والتاسك شغال، دوس "إعادة".'; }

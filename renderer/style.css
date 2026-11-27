@@ -386,3 +386,18 @@ h3.sec { font-size: 14px; color: var(--red); margin: 14px 0 6px; }
   body.printing-cv .modal-card { box-shadow: none; max-height: none; overflow: visible; width: auto; }
   body.printing-cv .noprint, body.printing-cv #modalClose { display: none !important; }
 }
+
+/* ===== عروض الأسعار ===== */
+.q-list { display: flex; flex-direction: column; gap: 8px; max-height: 60vh; overflow: auto; }
+.q-row { display: grid; grid-template-columns: 1fr auto auto; gap: 12px; align-items: center; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: #fff; }
+.q-table { width: 100%; border-collapse: collapse; margin: 8px 0; font-size: 13px; }
+.q-table th { text-align: right; font-weight: 600; color: #7a6a64; padding: 4px; border-bottom: 1px solid var(--line); }
+.q-table td { padding: 3px 4px; vertical-align: top; }
+.q-table input { width: 100%; border: 1px solid var(--line); border-radius: 8px; padding: 5px 7px; font: inherit; }
+.q-table td:nth-child(2), .q-table td:nth-child(4) { width: 90px; }
+.q-table td:nth-child(3) { width: 100px; }
+.q-table .qt { width: 110px; white-space: nowrap; padding-top: 9px; font-weight: 600; }
+.q-note { color: #b26a00; font-size: 11px; margin-top: 2px; }
+.q-sum { margin: 10px 0; padding: 10px 12px; background: #fbf4f6; border-radius: 10px; }
+.q-comment { display: flex; gap: 10px; align-items: center; background: #fff8e6; border: 1px solid #f1dfae; border-radius: 12px; padding: 8px 10px; margin: 8px 0; font-size: 13px; }
+.q-comment img { width: 34px; height: 34px; border-radius: 50%; object-fit: cover; }

@@ -422,6 +422,65 @@ class Brain {
   }
 
   // شات: بنبعت آخر ٢٠ رسالة (نص بس) + المرفقات بتاعة الرسالة الجديدة
+  // طلب بنتيجة منظمة (JSON) من شخصية معينة: عروض الأسعار وغيرها
+  async structured(charId, prompt, schema, { effort = 'medium', files = [], timeoutMs = 6 * 60 * 1000 } = {}) {
+    const char = this.chars[charId];
+    const state = this.store.charState(charId, char);
+    const system = buildSystem(char, state, Object.values(this.chars), []);
+    if (this.engine() !== 'subscription') {
+      this.guardSpend();
+      const model = this.store.data.settings.model;
+      const res = await this.client().beta.messages.create({
+        model, max_tokens: 16000, system,
+        tools: [{ name: 'answer', description: 'النتيجة', input_schema: schema }],
+        tool_choice: { type: 'tool', name: 'answer' },
+        messages: [{ role: 'user', content: [...fileBlocks(files), { type: 'text', text: prompt }] }],
+      });
+      this.store.addSpend(costOf(model, res.usage || {}));
+      const tu = res.content.find((b) => b.type === 'tool_use');
+      if (!tu) throw new Error('ما رجعش نتيجة');
+      return tu.input;
+    }
+    const cli = this.getClaudeCli?.();
+    if (!cli) {
+      const e = new Error('Claude Code مش متسطب على الجهاز ده، أو البرنامج مش لاقيه. شوف الإعدادات ⚙️.');
+      e.code = 'NO_CLI';
+      throw e;
+    }
+    const work = path.join(this.store.dir, 'claude-work');
+    fs.mkdirSync(work, { recursive: true });
+    const sysFile = path.join(work, `sys-${charId}-${Date.now()}.md`);
+    fs.writeFileSync(sysFile, system, 'utf8');
+    const ok = (files || []).filter((f) => f?.path && fs.existsSync(f.path));
+    let text = prompt;
+    if (ok.length) text += `\n\nالملفات (افتحها بأداة Read):\n${ok.map((f) => `- ${f.name}: ${f.readPath || f.path}`).join('\n')}`;
+    const args = [
+      ...cli.args, '-p', '--output-format', 'json', '--no-session-persistence', '--setting-sources', 'project',
+      '--system-prompt-file', sysFile, '--json-schema', JSON.stringify(schema), '--effort', effort,
+      '--disable-slash-commands', '--strict-mcp-config',
+    ];
+    if (ok.length) args.push('--tools', 'Read', '--allowedTools', 'Read', '--add-dir', ...new Set(ok.map((f) => path.dirname(f.readPath || f.path))));
+    else args.push('--tools', '');
+    let out;
+    try {
+      out = await runCli(cli.cmd, args, text, { cwd: work, env: cli.env, timeoutMs });
+    } finally {
+      fs.rm(sysFile, { force: true }, () => {});
+    }
+    let data;
+    try {
+      const lines = out.stdout.trim().split('\n').filter(Boolean);
+      data = JSON.parse(lines[lines.length - 1]);
+    } catch {
+      throw cliError(out.stderr || out.stdout || 'Claude Code ما ردش.');
+    }
+    if (data.is_error || (data.subtype && data.subtype !== 'success')) throw cliError(String(data.result || data.subtype || 'خطأ'));
+    let so = data.structured_output;
+    if (!so && typeof data.result === 'string') { try { so = JSON.parse(data.result); } catch { so = null; } }
+    if (!so) throw new Error('ما رجعش نتيجة مفهومة، جرب تاني.');
+    return so;
+  }
+
   // المكالمة: رد قصير بالكلام، وبيوصل حتة حتة (onDelta) علشان الصوت يبدأ من أول جملة
   async voiceChat(charId, text, onDelta) {
     const char = this.chars[charId];

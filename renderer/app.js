@@ -936,6 +936,143 @@ function openCv(id, editing = false) {
   $('#cvPrint').addEventListener('click', () => { document.body.classList.add('printing-cv'); window.print(); setTimeout(() => document.body.classList.remove('printing-cv'), 500); });
 }
 
+// ===== عروض الأسعار (محمود) =====
+const egp = (n) => `${Math.round(Number(n) || 0).toLocaleString('ar-EG')} ج.م`;
+let QS = null;
+let qEdit = null;
+async function openQuotes(view = 'list') {
+  QS = await office.quotesState();
+  if (view === 'prices') return quotesPrices();
+  if (view === 'edit') return quoteEditor();
+  const rows = QS.quotes.map((q) => {
+    const sub = q.items.reduce((a, it) => a + it.qty * it.unitPrice, 0);
+    const total = sub - sub * (q.discount || 0) / 100;
+    return `<div class="q-row" data-q="${q.id}">
+      <div><b>${esc(q.no)}</b> · ${esc(q.client || 'من غير اسم')}<div class="muted">${esc(q.title || '')} · ${new Date(q.date).toLocaleDateString('ar-EG', { day: 'numeric', month: 'short' })}</div></div>
+      <b>${egp(total)}</b>
+      <span class="lib-actions">${q.pdf ? `<button class="btn small" data-qopen="${q.id}">📄 PDF</button>` : ''}<button class="btn small ghost" data-qedit="${q.id}">فتح</button><button class="btn small ghost" data-qdel="${q.id}">مسح</button></span>
+    </div>`;
+  }).join('') || '<p class="muted">لسه مفيش عروض أسعار. دوس "عرض جديد" واحكي لمحمود الشغل بكلامك.</p>';
+  const noPrices = !QS.prices.some((p) => p.price);
+  openModal(`
+    <h2>🧾 عروض الأسعار <small class="muted">مع محمود</small></h2>
+    ${noPrices ? '<div class="msg err" style="margin-bottom:10px">قايمة الأسعار لسه فاضية. حط أسعارك مرة واحدة من "قايمة الأسعار" علشان محمود يحسب صح.</div>' : ''}
+    <div class="btns" style="margin-bottom:10px">
+      <button class="btn primary" id="qNew">➕ عرض جديد</button>
+      <button class="btn ghost" id="qPrices">💰 قايمة الأسعار وبيانات الشركة</button>
+      <span class="spacer"></span><button class="btn ghost small" id="qFolder">📂 فولدر العروض</button>
+    </div>
+    <div class="q-list">${rows}</div>`);
+  $('#qNew').addEventListener('click', () => { qEdit = { items: [], discount: 0 }; quoteEditor(); });
+  $('#qPrices').addEventListener('click', quotesPrices);
+  $('#qFolder').addEventListener('click', () => office.quotesFolder());
+  document.querySelectorAll('[data-qedit]').forEach((b) => b.addEventListener('click', () => { qEdit = structuredClone(QS.quotes.find((q) => q.id === b.dataset.qedit)); quoteEditor(); }));
+  document.querySelectorAll('[data-qopen]').forEach((b) => b.addEventListener('click', () => office.quotesOpen(b.dataset.qopen)));
+  document.querySelectorAll('[data-qdel]').forEach((b) => b.addEventListener('click', async () => { QS = await office.quotesDelete(b.dataset.qdel); openQuotes(); }));
+}
+
+function quotesPrices() {
+  const row = (p = {}) => `<tr><td><input class="pi" value="${esc(p.item || '')}" /></td><td><input class="pu" value="${esc(p.unit || '')}" /></td><td><input class="pp" type="number" min="0" value="${p.price || ''}" placeholder="السعر" /></td><td><button class="btn small ghost pdel">✕</button></td></tr>`;
+  openModal(`
+    <h2>💰 قايمة الأسعار</h2>
+    <p class="hint">الأسعار بالجنيه. محمود بيحسب منها كل عرض، وأي بند مالوش سعر هيعلّم عليه.</p>
+    <table class="q-table"><thead><tr><th>البند</th><th>الوحدة</th><th>السعر</th><th></th></tr></thead><tbody id="pBody">${QS.prices.map(row).join('')}</tbody></table>
+    <button class="btn small ghost" id="pAdd">➕ بند</button>
+    <h3 class="sec">بيانات الشركة في العرض</h3>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+      <label class="field"><span>التليفون</span><input id="cPhone" dir="ltr" value="${esc(QS.company.phone)}" /></label>
+      <label class="field"><span>العنوان</span><input id="cAddr" value="${esc(QS.company.address)}" /></label>
+    </div>
+    <label class="field"><span>الشروط (بتظهر تحت كل عرض)</span><textarea id="cTerms" rows="4">${esc(QS.company.terms)}</textarea></label>
+    <div class="btns"><button class="btn primary" id="pSave">حفظ</button><button class="btn ghost" id="pBack">رجوع</button></div>`);
+  const wire = () => document.querySelectorAll('.pdel').forEach((b) => { b.onclick = () => b.closest('tr').remove(); });
+  wire();
+  $('#pAdd').addEventListener('click', () => { $('#pBody').insertAdjacentHTML('beforeend', row()); wire(); });
+  $('#pSave').addEventListener('click', async () => {
+    const prices = [...document.querySelectorAll('#pBody tr')].map((tr) => ({ item: tr.querySelector('.pi').value, unit: tr.querySelector('.pu').value, price: tr.querySelector('.pp').value }));
+    QS = await office.quotesPrices({ prices, company: { phone: $('#cPhone').value, address: $('#cAddr').value, terms: $('#cTerms').value } });
+    toast('اتحفظ ✅');
+    openQuotes();
+  });
+  $('#pBack').addEventListener('click', () => openQuotes());
+}
+
+function readQuoteForm() {
+  ['client', 'phone', 'location', 'title', 'description', 'discount', 'notes'].forEach((k) => { const el = $(`#q_${k}`); if (el) qEdit[k] = el.value; });
+  qEdit.items = [...document.querySelectorAll('#qItems tr')].map((tr) => ({
+    description: tr.querySelector('.qd').value, qty: Number(tr.querySelector('.qq').value) || 0,
+    unit: tr.querySelector('.qu').value, unitPrice: Number(tr.querySelector('.qp').value) || 0, note: tr.dataset.note || '',
+  })).map((it) => (it.unitPrice && /محتاج سعر/.test(it.note) ? { ...it, note: '' } : it));
+}
+function quoteTotals() {
+  const sub = qEdit.items.reduce((a, it) => a + it.qty * it.unitPrice, 0);
+  const d = sub * (Number(qEdit.discount) || 0) / 100;
+  return { sub, d, total: sub - d };
+}
+function refreshQuoteTotals() {
+  readQuoteForm();
+  document.querySelectorAll('#qItems tr').forEach((tr, i) => { const it = qEdit.items[i]; tr.querySelector('.qt').textContent = egp(it.qty * it.unitPrice); });
+  const t = quoteTotals();
+  $('#qSum').innerHTML = `الإجمالي: <b>${egp(t.sub)}</b>${t.d ? ` · الخصم: <b>${egp(t.d)}</b> · الصافي: <b>${egp(t.total)}</b>` : ''}`;
+}
+function quoteEditor(comment = '') {
+  const q = qEdit;
+  const f = (k, label, extra = '') => `<label class="field"><span>${label}</span><input id="q_${k}" value="${esc(q[k] ?? '')}" ${extra} /></label>`;
+  const itemRow = (it) => `<tr data-note="${esc(it.note || '')}">
+    <td><input class="qd" value="${esc(it.description)}" />${it.note ? `<div class="q-note">⚠️ ${esc(it.note)}</div>` : ''}</td>
+    <td><input class="qq" type="number" min="0" step="0.1" value="${it.qty}" /></td>
+    <td><input class="qu" value="${esc(it.unit)}" /></td>
+    <td><input class="qp" type="number" min="0" value="${it.unitPrice || ''}" placeholder="السعر" /></td>
+    <td class="qt"></td><td><button class="btn small ghost qx">✕</button></td></tr>`;
+  openModal(`
+    <h2>🧾 ${q.no ? esc(q.no) : 'عرض سعر جديد'}</h2>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">${f('client', 'اسم العميل')}${f('phone', 'التليفون', 'dir="ltr"')}${f('title', 'المشروع', 'placeholder="مثلاً: شقة التجمع"')}${f('location', 'المكان')}</div>
+    <label class="field"><span>احكي لمحمود الشغل بكلامك (المساحات والخامات)</span>
+      <textarea id="q_description" rows="3" placeholder="مثلاً: مطبخ HPL ٤.٢ متر طولي، دريسنج ٢.٥ متر، ٣ أبواب خشب، وسقف جبس ٢٠ متر في الريسبشن">${esc(q.description || '')}</textarea></label>
+    <div class="btns"><button class="btn small mic" id="qMic">🎤 اتكلم</button><button class="btn primary" id="qDraft">🧮 خلّي محمود يحسبه</button></div>
+    ${comment ? `<div class="q-comment"><img src="${face('mahmoud')}" alt="" /> <span>${esc(comment)}</span></div>` : ''}
+    <table class="q-table"><thead><tr><th>البند</th><th>الكمية</th><th>الوحدة</th><th>سعر الوحدة</th><th>الإجمالي</th><th></th></tr></thead>
+      <tbody id="qItems">${(q.items || []).map(itemRow).join('')}</tbody></table>
+    <button class="btn small ghost" id="qAdd">➕ بند</button>
+    <div style="display:grid;grid-template-columns:140px 1fr;gap:8px;margin-top:8px">${f('discount', 'خصم ٪', 'type="number" min="0" max="100"')}<label class="field"><span>ملاحظات للعميل (اختياري)</span><input id="q_notes" value="${esc(q.notes || '')}" /></label></div>
+    <div id="qSum" class="q-sum"></div>
+    <div class="btns"><button class="btn primary" id="qPdf">📄 طلّع PDF</button><button class="btn ghost" id="qSave">حفظ</button><span class="spacer"></span><button class="btn ghost" id="qBack">رجوع للعروض</button></div>`);
+  const wire = () => {
+    document.querySelectorAll('#qItems input').forEach((i) => { i.oninput = refreshQuoteTotals; });
+    document.querySelectorAll('#qItems .qx').forEach((b) => { b.onclick = () => { b.closest('tr').remove(); refreshQuoteTotals(); }; });
+  };
+  wire();
+  refreshQuoteTotals();
+  $('#q_discount').addEventListener('input', refreshQuoteTotals);
+  $('#qAdd').addEventListener('click', () => { $('#qItems').insertAdjacentHTML('beforeend', itemRow({ description: '', qty: 1, unit: '', unitPrice: 0 })); wire(); refreshQuoteTotals(); });
+  $('#qMic').addEventListener('click', () => toggleMic($('#qMic'), $('#q_description')));
+  $('#qDraft').addEventListener('click', async () => {
+    readQuoteForm();
+    if (!qEdit.description.trim()) { toast('اكتب أو قول الشغل الأول'); return; }
+    const b = $('#qDraft');
+    b.disabled = true; b.textContent = '⏳ محمود بيحسب...';
+    const r = await office.quotesDraft(qEdit.description);
+    if (!r.ok) { b.disabled = false; b.textContent = '🧮 خلّي محمود يحسبه'; toast(r.error, 7000); return; }
+    qEdit.items = [...qEdit.items.filter((it) => it.description), ...r.draft.items];
+    if (!qEdit.title && r.draft.title) qEdit.title = r.draft.title;
+    quoteEditor(r.draft.comment || '');
+  });
+  $('#qSave').addEventListener('click', async () => { readQuoteForm(); const r = await office.quotesSave(qEdit); qEdit = r.quote; toast('اتحفظ ✅'); quoteEditor(comment); });
+  $('#qPdf').addEventListener('click', async () => {
+    readQuoteForm();
+    if (!qEdit.items.some((it) => it.description)) { toast('مفيش بنود لسه'); return; }
+    if (qEdit.items.some((it) => !it.unitPrice)) toast('فيه بنود من غير سعر، هتطلع في العرض "—".', 5000);
+    const b = $('#qPdf'); b.disabled = true; b.textContent = '⏳ بيطلع الـ PDF...';
+    const r = await office.quotesPdf(qEdit);
+    b.disabled = false; b.textContent = '📄 طلّع PDF';
+    if (!r.ok) { toast(r.error, 7000); return; }
+    QS = r.state;
+    qEdit = structuredClone(QS.quotes.find((x) => x.pdf === r.path) || qEdit);
+    toast('الـ PDF جاهز واتفتح ✅', 5000);
+  });
+  $('#qBack').addEventListener('click', () => openQuotes());
+}
+
 // ===== التاسكات (كلها) =====
 let taskFilter = 'review';
 function openTasksModal() {
@@ -1411,6 +1548,7 @@ async function init() {
   $('#btnGroup').addEventListener('click', () => { $('#groupCount').hidden = true; $('#groupCount').textContent = '0'; openGroup(); });
   $('#btnReport').addEventListener('click', openReportModal);
   $('#btnFiles').addEventListener('click', openLibrary);
+  $('#btnQuotes').addEventListener('click', () => openQuotes());
   $('#btnSettings').addEventListener('click', openSettings);
   $('#bannerSettings').addEventListener('click', openSettings);
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { if (!$('#modal').hidden) closeModal(); else closeDrawer(); } });
