@@ -303,3 +303,24 @@ h3.sec { font-size: 14px; color: var(--red); margin: 14px 0 6px; }
 .btn.small { padding: 3px 8px; font-size: 12px; }
 .btn[disabled] { opacity: .5; cursor: default; }
 .muted { color: var(--ink-soft); font-size: 13px; }
+
+/* تحريك الشخصيات والبار */
+.token { touch-action: none; }
+.token.dragging { transition: none; cursor: grabbing; z-index: 999 !important; }
+.token.dragging .body { animation: none; transform: scale(1.08); filter: drop-shadow(0 10px 10px rgba(0,0,0,.45)); }
+.hotspot {
+  position: absolute; transform: translate(-50%, -100%);
+  background: rgba(28,21,18,.82); color: #fff; border: 1px solid rgba(255,255,255,.35);
+  border-radius: 12px; padding: 2px 10px; font: inherit; font-size: 12px; cursor: pointer; z-index: 40;
+  box-shadow: 0 2px 8px rgba(0,0,0,.35); opacity: .8; transition: opacity .2s, transform .2s;
+}
+.hotspot:hover { opacity: 1; transform: translate(-50%, -110%); }
+.drinks { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 8px; }
+
+/* الصوت */
+.msg.char { position: relative; }
+.spk { float: left; margin: -2px -4px 0 0; background: none; border: 0; cursor: pointer; font-size: 14px; opacity: .45; padding: 2px 4px; border-radius: 6px; }
+.spk:hover, .spk.on { opacity: 1; background: var(--paper-2); }
+.spk.on { animation: pulse 1s infinite; }
+.token.speaking .body { animation: talk .35s ease-in-out infinite alternate; }
+@keyframes talk { from { transform: scale(1) translateY(0); } to { transform: scale(1.03) translateY(-1.5%); } }

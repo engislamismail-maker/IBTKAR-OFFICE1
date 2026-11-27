@@ -213,14 +213,14 @@ class Brain {
   }
 
   // ===== عن طريق مفتاح API (بيتحاسب على قد الاستخدام) =====
-  async converseAPI(charId, job, { effort = 'medium' } = {}) {
+  async converseAPI(charId, job, { effort = 'medium', noActions = false } = {}) {
     this.guardSpend();
     const char = this.chars[charId];
     const state = this.store.charState(charId, char);
     const model = this.store.data.settings.model;
     const client = this.client();
     const system = [{ type: 'text', text: buildSystem(char, state, Object.values(this.chars), this.library?.contextLines() || []), cache_control: { type: 'ephemeral' } }];
-    const tools = toolsFor(char);
+    const tools = noActions ? [] : toolsFor(char);
     const events = [];
     const convo = (job.history || []).map((m) => ({ role: m.role, content: m.text }));
     while (convo.length && convo[0].role !== 'user') convo.shift();
@@ -232,8 +232,7 @@ class Brain {
         model,
         max_tokens: 16000,
         system,
-        tools,
-        tool_choice: { type: 'auto' },
+        ...(tools.length ? { tools, tool_choice: { type: 'auto' } } : {}),
         messages: convo,
         output_config: { effort },
       };
@@ -268,7 +267,7 @@ class Brain {
   }
 
   // ===== عن طريق اشتراك Claude (Claude Code متسطب ومتسجل دخول على الجهاز) =====
-  async converseCLI(charId, job, { effort = 'medium', timeoutMs } = {}) {
+  async converseCLI(charId, job, { effort = 'medium', timeoutMs, noActions = false } = {}) {
     const char = this.chars[charId];
     const state = this.store.charState(charId, char);
     const model = this.store.data.settings.model;
@@ -370,6 +369,7 @@ class Brain {
       try { so = JSON.parse(data.result); } catch { so = { reply: data.result }; }
     }
     const events = [];
+    if (noActions) return { text: String(so?.reply || '').trim(), events };
     for (const rule of so?.save_rules || []) {
       this.runTool(charId, { id: 'cli', name: 'save_rule', input: { rule } }, events);
     }
@@ -482,6 +482,32 @@ class Brain {
     if (!info.review.length && !info.running.length && !info.errors.length) lines.push('- مفيش تاسكات مفتوحة دلوقتي، فاسألي إسلام إيه أهم حاجة عايزنا نشتغل عليها النهارده.');
     lines.push('', 'ما توزعيش تاسكات من نفسك.');
     return this.converse('boussy', { prompt: lines.join('\n') }, { effort: 'low' });
+  }
+
+  // مشهد قصير بين اتنين من الفريق (لما إسلام يقعد حد جنب حد، أو فريدة تعدي بالمشروبات)
+  async banter(aId, bId, situation = '') {
+    const a = this.chars[aId];
+    const b = this.chars[bId];
+    const brief = (c) => `${c.name} (${c.title}): ${(c.personality || []).slice(0, 2).join(' ')} أسلوبه: ${c.style || ''}`;
+    const prompt = [
+      situation || `إسلام قعّدك جنب ${b.name} في المكتب.`,
+      `اكتب مشهد حوار قصير جدًا وطبيعي بينك وبين ${b.name}، من ٢ لـ ٤ سطور، إنت اللي بتبدأ.`,
+      `عن ${b.name}: ${brief(b)}`,
+      'كل سطر لازم يكون بالشكل ده بالظبط:  الاسم: الكلام',
+      `الأسماء المسموحة: ${a.name} و ${b.name} بس. كل سطر جملة أو اتنين بالمصري، بإيموجي خفيف لو يناسب.`,
+      'الكلام يبقى من جو المكتب وشغل كل واحد (أو ملفات وتاسكات الشركة لو فيه)، من غير أرقام مخترعة ومن غير مقدمة أو شرح.',
+    ].join('\n');
+    const { text } = await this.converse(aId, { prompt }, { effort: 'low', noActions: true, timeoutMs: 120000 });
+    const ids = { [a.name]: aId, [b.name]: bId, [a.nameEn]: aId, [b.nameEn]: bId };
+    const out = [];
+    for (const line of String(text).split('\n')) {
+      const m = line.replace(/\*\*/g, '').match(/^\s*[-•]?\s*([^:：]{1,20})\s*[:：]\s*(.+)$/);
+      if (!m) continue;
+      const who = ids[m[1].trim().replace(/[،,.!؟?]/g, '').trim()];
+      if (who && m[2].trim()) out.push({ who, text: m[2].trim().slice(0, 220) });
+      if (out.length >= 4) break;
+    }
+    return out;
   }
 
   async dailyReport(tasksToday) {

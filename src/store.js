@@ -15,10 +15,12 @@ const DEFAULTS = {
     engine: 'subscription', // subscription = اشتراك Claude عن طريق Claude Code، api = مفتاح API
     claudePath: '',      // مكان Claude Code لو البرنامج مش لاقيه لوحده
     notifications: true, // إشعارات الويندوز
+    voiceReplies: true,  // الشخصية تقرا ردها بصوتها في الشات
     morningBrief: true,  // صباح الخير من بوسي أول ما المكتب يفتح
   },
   chars: {},     // id -> { rules: [], skills: {}, emotion }
   chats: {},     // id -> [ { role, text, at, files } ]
+  positions: {}, // id -> {x, y} لو إسلام نقل حد من مكانه
   briefs: {},    // 'YYYY-MM-DD' -> true (صباح الخير اتقال)
   group: [],     // جروب ابتكار: [ { who: 'islam' | charId, text, at, files } ]
   tasks: [],

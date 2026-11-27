@@ -68,22 +68,168 @@ function renderTokens() {
     const el = document.createElement('div');
     el.className = `token ${c.real ? 'real' : 'ambient'}`;
     el.dataset.id = c.id;
-    el.style.left = `${c.pos.x}%`;
-    el.style.top = `${c.pos.y}%`;
-    el.style.setProperty('--h', `${c.pos.h || 15}%`);
-    el.style.zIndex = String(Math.round(c.pos.y));
-    el.classList.toggle('near-right', c.pos.x > 78);
-    el.classList.toggle('near-left', c.pos.x < 18);
+    placeToken(el, c, c.pos);
     el.style.setProperty('--bob', `${(Math.random() * 3).toFixed(2)}s`);
     el.innerHTML = `
       <span class="shadow"></span>
       <img class="body" src="${person(c.id)}" alt="${esc(c.name)}" draggable="false" />
       <div class="tag"><span class="dot"></span>${esc(c.name)}</div>`;
     el.title = `${c.name} · ${c.title}`;
-    el.addEventListener('click', () => openChar(c.id));
+    el.addEventListener('click', () => { if (el._dragged) { el._dragged = false; return; } openChar(c.id); });
+    enableDrag(el, c);
     box.appendChild(el);
   }
+  const bar = document.createElement('button');
+  bar.className = 'hotspot';
+  bar.id = 'barSpot';
+  bar.style.left = `${BAR.x}%`;
+  bar.style.top = `${BAR.y}%`;
+  bar.textContent = '☕ البار';
+  bar.title = 'اطلب مشروب وفريدة تجيبه';
+  bar.addEventListener('click', openBar);
+  box.appendChild(bar);
   refreshTokenStates();
+}
+
+// مكان الشخصية: x,y مكان رجليها، والطول بيصغر كل ما تبعد لورا (فوق في الصورة)
+const depth = (y) => 0.55 + 0.9 * (y / 100);
+function placeToken(el, c, p) {
+  el.style.left = `${p.x}%`;
+  el.style.top = `${p.y}%`;
+  const home = c.home || c.pos;
+  const h = (home.h || 15) * depth(p.y) / depth(home.y);
+  el.style.setProperty('--h', `${Math.max(6, Math.min(16, h)).toFixed(2)}%`);
+  el.style.zIndex = String(Math.round(p.y));
+  el.classList.toggle('near-right', p.x > 78);
+  el.classList.toggle('near-left', p.x < 18);
+}
+function moveTo(id, p) { const c = byId(id); const el = tokenEl(id); if (c && el) placeToken(el, c, p); }
+function goHome(id) { const c = byId(id); if (c) moveTo(id, c.pos); }
+
+// ===== تحريك الشخصيات بالماوس =====
+const BAR = { x: 57.5, y: 45, zone: { x1: 50, x2: 64, y1: 44, y2: 62 } };
+const inBar = (p) => p.x >= BAR.zone.x1 && p.x <= BAR.zone.x2 && p.y >= BAR.zone.y1 && p.y <= BAR.zone.y2;
+function enableDrag(el, c) {
+  el.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return;
+    const rect = $('#tokens').getBoundingClientRect();
+    const start = { cx: e.clientX, cy: e.clientY, x: c.pos.x, y: c.pos.y };
+    let moving = false;
+    const onMove = (ev) => {
+      const dx = ev.clientX - start.cx;
+      const dy = ev.clientY - start.cy;
+      if (!moving && Math.hypot(dx, dy) < 6) return;
+      if (!moving) { moving = true; el.classList.add('dragging'); el.querySelector('.bubble')?.remove(); }
+      const p = { x: Math.max(1, Math.min(99, start.x + (dx / rect.width) * 100)), y: Math.max(8, Math.min(99, start.y + (dy / rect.height) * 100)) };
+      placeToken(el, c, p);
+      el._p = p;
+    };
+    const onUp = async () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      if (!moving) return;
+      el._dragged = true;
+      setTimeout(() => { el._dragged = false; }, 300);
+      el.classList.remove('dragging');
+      const p = el._p;
+      c.pos = { ...c.pos, x: p.x, y: p.y };
+      await office.savePos({ id: c.id, x: p.x, y: p.y });
+      afterDrop(c, p);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  });
+}
+
+// لما حد يتحط جنب حد: يتكلموا مع بعض. ولو اتحط عند البار: فريدة تعمله مشروب.
+function afterDrop(c, p) {
+  if (!isOpen()) return;
+  if (c.id !== 'farida' && inBar(p)) {
+    const f = byId('farida');
+    if (!faridaBusy) moveTo('farida', { x: p.x + 3.5, y: p.y - 1.5 });
+    talk(c.id, 'farida', `إسلام بعتك عند البار، وفريدة واقفة هناك. اطلب منها مشروب بأسلوبك وهي ترد (هي ست البيت بتاعة المكتب: ${f.title}).`, () => { if (!faridaBusy) goHome('farida'); });
+    return;
+  }
+  let best = null;
+  for (const o of S.characters) {
+    if (o.id === c.id || tokenEl(o.id)?.classList.contains('away')) continue;
+    const d = Math.hypot((o.pos.x - p.x) * 1.78, o.pos.y - p.y);
+    if (d < 14 && (!best || d < best.d)) best = { o, d };
+  }
+  if (!best) { say(c.id, pick(['تمام، هقعد هنا 👍', 'مكان حلو ده 😄', 'ماشي يا باشمهندس 👌']), 3500); return; }
+  const situation = c.id === 'farida'
+    ? `إسلام بعتك عند ${best.o.name}. اسأليه/اسأليها يشرب إيه أو اطمني عليه بأسلوبك، والتاني يرد.`
+    : `إسلام قعّدك جنب ${best.o.name} في المكتب. افتح معاه كلام قصير (سؤال في الشغل أو دردشة خفيفة).`;
+  talk(c.id, best.o.id, situation);
+}
+
+// مشهد كلام بين اتنين
+const talking = new Set();
+async function talk(a, b, situation, done) {
+  if (talking.has(a) || talking.has(b)) return;
+  talking.add(a); talking.add(b);
+  say(a, '💬 ...', 0, 'busy');
+  let lines = [];
+  try { lines = await office.banter({ a, b, situation }); } catch { lines = []; }
+  tokenEl(a)?.querySelector('.bubble.busy')?.remove();
+  let t = 0;
+  for (const l of lines) {
+    const ms = Math.min(9000, 2600 + l.text.length * 55);
+    setTimeout(() => { say(l.who, l.text, ms + 400); tick(l.who, l.text); }, t);
+    t += ms;
+  }
+  setTimeout(() => { talking.delete(a); talking.delete(b); done?.(); }, t + 300);
+}
+
+// ===== البار =====
+const DRINKS = ['قهوة تركي ☕', 'قهوة فرنساوي ☕', 'نسكافيه ☕', 'كابتشينو ☕', 'شاي 🍵', 'شاي بالنعناع 🌿', 'ينسون 🍵', 'عصير برتقان 🍊', 'ليمون بالنعناع 🍋', 'مية 💧'];
+let faridaBusy = false;
+function openBar() {
+  const people = S.characters.filter((c) => c.id !== 'farida');
+  openModal(`
+    <h2>☕ البار</h2>
+    <p class="hint">اختار المشروب ولمين، وفريدة هتعمله وتوصّله.</p>
+    <label class="field"><span>لمين؟</span><select id="barFor"><option value="">ليا أنا (إسلام)</option>${people.map((c) => `<option value="${c.id}">${esc(c.name)}</option>`).join('')}</select></label>
+    <div class="drinks">${DRINKS.map((d) => `<button class="btn ghost drink" data-d="${esc(d)}">${esc(d)}</button>`).join('')}</div>`);
+  $('#modalBody').querySelectorAll('.drink').forEach((b) => b.addEventListener('click', () => {
+    const to = $('#barFor').value || null;
+    closeModal();
+    serveDrink(b.dataset.d, to);
+  }));
+}
+
+function serveDrink(drink, toId, fromIslam = true) {
+  const f = byId('farida');
+  const el = tokenEl('farida');
+  if (!el) return;
+  if (faridaBusy) { toast('فريدة بتوصّل طلب دلوقتي، ثواني وتخلص 😊'); return; }
+  const name = drink.replace(/\s*\S+$/u, '').trim() || drink;
+  faridaBusy = true;
+  el.classList.remove('away');
+  moveTo('farida', { x: 56.5, y: 52 });
+  say('farida', fromIslam ? `حاضر، ${name} ${toId ? `لـ${byId(toId).name}` : 'للباشمهندس إسلام'} 😊` : `أعمل ${name} لـ${byId(toId).name} 😊`, 3000);
+  setTimeout(() => {
+    say('farida', `بحضّر الـ${name}... ⏳`, 3000);
+    setTimeout(() => {
+      const target = toId ? byId(toId) : null;
+      moveTo('farida', target ? { x: target.pos.x - 3, y: target.pos.y + 1.5 } : { x: 60, y: 90 });
+      setTimeout(() => {
+        if (target) {
+          say('farida', `اتفضل يا ${target.name}، الـ${name} بتاعك${fromIslam ? ' من الباشمهندس إسلام' : ''} 😊`, 5000);
+          tick('farida', `وصّلت ${name} لـ${target.name}`);
+          setTimeout(() => {
+            const thanks = pick([`تسلم إيدك يا فريدة 😍`, fromIslam ? `الله! شكرًا يا باشمهندس إسلام 🙏` : 'إنتي جيتي في وقتك يا فريدة 😄', `ربنا يخليكي يا فريدة، كنت محتاجها والله ${drink.split(' ').pop()}`]);
+            say(target.id, thanks, 5000);
+            tick(target.id, thanks);
+          }, 3000);
+        } else {
+          say('farida', `اتفضل يا باشمهندس إسلام، الـ${name} بتاعتك 😊 بالهنا والشفا`, 6000);
+          tick('farida', `جابت لإسلام ${name}`);
+        }
+        setTimeout(() => { goHome('farida'); faridaBusy = false; }, 7000);
+      }, 2700);
+    }, 3000);
+  }, 2700);
 }
 
 function tokenEl(id) { return document.querySelector(`.token[data-id="${id}"]`); }
@@ -121,6 +267,7 @@ function openChar(id) {
 }
 
 function closeDrawer() {
+  stopSpeaking();
   selected = null;
   $('#drawer').hidden = true;
   refreshTokenStates();
@@ -165,7 +312,7 @@ function groupMsgHtml(m) {
     return `<div class="msg islam">${esc(m.text).replace(/\n/g, '<br/>')}${m.files?.length ? `<div class="files">📎 ${m.files.map((f) => esc(f.name)).join('، ')}</div>` : ''}</div>`;
   }
   const c = byId(m.who);
-  return `<div class="gmsg"><img src="${face(m.who)}" alt="" /><div class="msg char"><div class="who">${esc(c?.name || m.who)}</div>${md(m.text)}</div></div>`;
+  return `<div class="gmsg"><img src="${face(m.who)}" alt="" /><div class="msg char"><button class="spk" data-who="${esc(m.who)}" title="اسمع بصوته">🔊</button><div class="who">${esc(c?.name || m.who)}</div>${md(m.text)}</div></div>`;
 }
 
 async function renderGroup() {
@@ -330,7 +477,7 @@ function addMsg(role, text, files) {
   msgs.querySelector('.empty')?.remove();
   const d = document.createElement('div');
   d.className = `msg ${role}`;
-  d.innerHTML = (role === 'char' ? md(text) : esc(text).replace(/\n/g, '<br/>'))
+  d.innerHTML = (role === 'char' ? `<button class="spk" data-who="${esc(selected)}" title="اسمع الرد بصوته">🔊</button>${md(text)}` : esc(text).replace(/\n/g, '<br/>'))
     + (files?.length ? `<div class="files">📎 ${files.map((f) => esc(f.name)).join('، ')}</div>` : '');
   msgs.appendChild(d);
   msgs.scrollTop = msgs.scrollHeight;
@@ -352,7 +499,7 @@ async function sendChat(c) {
   if (r.spentToday !== undefined) { S.spentToday = r.spentToday; renderTop(); }
   if (selected === c.id && tab === 'chat') {
     $('#msgs')?.querySelector('.typing')?.remove();
-    if (r.ok) { addMsg('char', r.reply); say(c.id, r.reply.split('\n')[0].slice(0, 90), 7000); }
+    if (r.ok) { addMsg('char', r.reply); say(c.id, r.reply.split('\n')[0].slice(0, 90), 7000); if (S.settings.voiceReplies) speak(c.id, r.reply); }
     else addMsg('err', r.error);
   } else if (r.ok) {
     say(c.id, 'رديت عليك في الشات 💬', 6000);
@@ -589,10 +736,12 @@ function openSettings() {
     </div>
     <label class="field" style="display:flex;gap:8px;align-items:center"><input id="sAuto" type="checkbox" ${s.autoStart ? 'checked' : ''} style="width:auto" /><span style="margin:0">افتح المكتب لوحده مع تشغيل الكمبيوتر</span></label>
     <label class="field" style="display:flex;gap:8px;align-items:center"><input id="sNotif" type="checkbox" ${s.notifications ? 'checked' : ''} style="width:auto" /><span style="margin:0">إشعارات الويندوز (تاسك خلص، رد في الجروب وإنت مش فاتح البرنامج، التقرير، صباح الخير)</span></label>
+    <label class="field" style="display:flex;gap:8px;align-items:center"><input id="sVoice" type="checkbox" ${s.voiceReplies ? 'checked' : ''} style="width:auto" /><span style="margin:0">كل واحد يقرا رده في الشات بصوته (محتاج إنترنت). وتقدر تدوس 🔊 على أي رسالة تسمعها.</span></label>
     <label class="field" style="display:flex;gap:8px;align-items:center"><input id="sBrief" type="checkbox" ${s.morningBrief ? 'checked' : ''} style="width:auto" /><span style="margin:0">بوسي تقول صباح الخير في الجروب أول ما المكتب يفتح</span></label>
     <p class="hint">صرفت النهارده: ${S.spentToday.toFixed(3)}$ من ${s.dailyCapUsd}$.</p>
     <div class="btns">
       <button class="btn primary" id="sSave">حفظ</button>
+      <button class="btn ghost" id="sResetPos">رجّع كل واحد لمكانه الأصلي</button>
       ${s.hasKey ? '<button class="btn ghost" id="sClear">مسح المفتاح</button>' : ''}
     </div>`);
   $('#sSave').addEventListener('click', async () => {
@@ -601,10 +750,11 @@ function openSettings() {
       claudePath: $('#sCliPath').value,
       apiKey: $('#sKey').value, model: $('#sModel').value, dailyCapUsd: $('#sCap').value,
       workStart: $('#sStart').value, workEnd: $('#sEnd').value, autoStart: $('#sAuto').checked,
-      notifications: $('#sNotif').checked, morningBrief: $('#sBrief').checked,
+      notifications: $('#sNotif').checked, morningBrief: $('#sBrief').checked, voiceReplies: $('#sVoice').checked,
     });
     closeModal(); renderTop(); toast('اتحفظ ✅');
   });
+  $('#sResetPos').addEventListener('click', async () => { S = await office.resetPos(); renderTokens(); closeModal(); toast('رجعوا كلهم لأماكنهم ✅'); });
   $('#sClear')?.addEventListener('click', async () => { S = await office.saveSettings({ clearKey: true }); openSettings(); renderTop(); });
   document.querySelectorAll('input[name="sEngine"]').forEach((r) => r.addEventListener('change', () => {
     const api = r.value === 'api' && r.checked;
@@ -662,6 +812,61 @@ async function openLibrary() {
 }
 const libraryOpen = () => !$('#modal').hidden && $('#modalBody h2')?.textContent.includes('ملفات الشركة');
 
+// ===== الردود بالصوت =====
+// صوت مصري مختلف لكل شخصية من البرنامج الأساسي (محتاج نت)، ولو مفيش نت بنستخدم صوت الويندوز العربي
+const FEMALE = ['boussy', 'mohra', 'sarah', 'farida'];
+let player = null;
+let speakingId = null;
+let ttsWarned = false;
+function stopSpeaking() {
+  try { player?.pause(); } catch { /* ignore */ }
+  try { speechSynthesis.cancel(); } catch { /* ignore */ }
+  if (speakingId) tokenEl(speakingId)?.classList.remove('speaking');
+  speakingId = null;
+}
+async function speak(charId, text) {
+  stopSpeaking();
+  speakingId = charId;
+  const el = tokenEl(charId);
+  el?.classList.add('speaking');
+  const done = () => { if (speakingId === charId) { el?.classList.remove('speaking'); speakingId = null; } };
+  const r = await office.speak({ charId, text });
+  if (speakingId !== charId) return;
+  if (r.ok) {
+    player = new Audio(`data:audio/mpeg;base64,${r.mp3}`);
+    player.onended = done;
+    player.onerror = done;
+    player.play().catch(done);
+    return;
+  }
+  // بديل: صوت الويندوز
+  const voices = speechSynthesis.getVoices().filter((v) => v.lang?.toLowerCase().startsWith('ar'));
+  if (!voices.length) {
+    done();
+    if (!ttsWarned) { ttsWarned = true; toast('الردود بالصوت محتاجة إنترنت (أو صوت عربي متسطب على الويندوز).', 6000); }
+    return;
+  }
+  const u = new SpeechSynthesisUtterance(text.replace(/\p{Extended_Pictographic}/gu, '').slice(0, 900));
+  u.voice = voices.find((v) => /EG/i.test(v.lang)) || voices[0];
+  u.lang = u.voice.lang;
+  const ids = S.characters.map((c) => c.id);
+  u.pitch = (FEMALE.includes(charId) ? 1.25 : 0.85) + (ids.indexOf(charId) % 4) * 0.08;
+  u.rate = 1;
+  u.onend = done;
+  u.onerror = done;
+  speechSynthesis.speak(u);
+}
+document.addEventListener('click', (e) => {
+  const b = e.target.closest('.spk');
+  if (!b) return;
+  const msg = b.closest('.msg');
+  const text = msg.querySelector('.md')?.innerText || msg.innerText;
+  if (speakingId === b.dataset.who && b.classList.contains('on')) { stopSpeaking(); b.classList.remove('on'); return; }
+  document.querySelectorAll('.spk.on').forEach((x) => x.classList.remove('on'));
+  b.classList.add('on');
+  speak(b.dataset.who, text).finally(() => setTimeout(() => b.classList.remove('on'), 500));
+});
+
 function openModal(html) { $('#modalBody').innerHTML = html; $('#modal').hidden = false; }
 function closeModal() { $('#modal').hidden = true; }
 
@@ -702,6 +907,7 @@ function ambientLoop() {
     if (isOpen()) {
       const roll = Math.random();
       if (roll < 0.25) faridaRound();
+      else if (roll < 0.4) ambientTalk();
       else {
         const amb = S.characters.filter((c) => !c.real && c.lines?.length && !tokenEl(c.id)?.classList.contains('away'));
         if (amb.length) {
@@ -716,20 +922,21 @@ function ambientLoop() {
   }, delay);
 }
 
-// فريدة بتلف بالقهوة على حد من الفريق وترجع مكانها
+// فريدة بتلف بمشروب على حد من الفريق وترجع مكانها
 function faridaRound() {
-  const f = byId('farida');
-  const el = tokenEl('farida');
-  if (!el || el.classList.contains('away')) return;
-  const target = pick(S.characters.filter((c) => c.id !== 'farida'));
-  el.style.left = `${target.pos.x - 3}%`;
-  el.style.top = `${target.pos.y + 2}%`;
-  setTimeout(() => {
-    const line = target.id === 'kareem' ? 'قهوتك يا باشمهندس كريم، التالتة النهارده 😅☕' : `اتفضل يا ${target.name} ☕😊`;
-    say('farida', line, 6000);
-    tick('farida', `جابت قهوة لـ${target.name} ☕`);
-    setTimeout(() => { el.style.left = `${f.pos.x}%`; el.style.top = `${f.pos.y}%`; }, 6500);
-  }, 2600);
+  if (faridaBusy || tokenEl('farida')?.classList.contains('away')) return;
+  const target = pick(S.characters.filter((c) => c.id !== 'farida' && !tokenEl(c.id)?.classList.contains('away')));
+  if (target) serveDrink(pick(DRINKS.slice(0, 7)), target.id, false);
+}
+
+// واحد يقوم يروح لزميله يدردش شوية ويرجع مكانه
+function ambientTalk() {
+  const free = S.characters.filter((c) => !tokenEl(c.id)?.classList.contains('away') && !talking.has(c.id) && !busy.has(c.id) && !(c.id === 'farida' && faridaBusy));
+  if (free.length < 2) return;
+  const a = pick(free.filter((c) => !c.real) .length ? free.filter((c) => !c.real) : free);
+  const b = pick(free.filter((c) => c.id !== a.id));
+  moveTo(a.id, { x: b.pos.x + (b.pos.x > 50 ? -4 : 4), y: b.pos.y + 1 });
+  setTimeout(() => talk(a.id, b.id, `إنت قمت رحت لـ${b.name} عند مكانه في المكتب. افتح معاه دردشة قصيرة.`, () => setTimeout(() => goHome(a.id), 1500)), 2700);
 }
 
 let lastHour = null;
@@ -768,6 +975,12 @@ async function init() {
       tick('batman', line);
     }, 1200);
   }
+  try {
+    if (!localStorage.getItem('dragHint')) {
+      setTimeout(() => toast('جديد: تقدر تسحب أي حد بالماوس وتنقله لأي مكتب، ولو قعدته جنب حد هيتكلموا. ودوس ☕ البار تطلب مشروب.', 9000), 2500);
+      localStorage.setItem('dragHint', '1');
+    }
+  } catch { /* ignore */ }
   setInterval(() => { renderTop(); hourly(); }, 15000);
   ambientLoop();
 

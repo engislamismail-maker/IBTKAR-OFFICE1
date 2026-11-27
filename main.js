@@ -8,6 +8,8 @@ const { scriptedReply, suggestionsFor } = require('./src/scripted');
 const { Voice, defaultCacheDir } = require('./src/voice');
 const { pickResponders } = require('./src/group');
 const { Library, CATEGORIES, TEXT_EXT, EXCEL_EXT } = require('./src/library');
+const { Tts } = require('./src/tts');
+const tts = new Tts();
 
 let library;
 
@@ -248,8 +250,8 @@ function startScheduler() {
 function publicState() {
   const s = store.data.settings;
   return {
-    characters: CHARACTERS.map((c) => ({ ...c, suggest: suggestionsFor(c.id), state: store.charState(c.id, c) })),
-    settings: { model: s.model, dailyCapUsd: s.dailyCapUsd, workStart: s.workStart, workEnd: s.workEnd, autoStart: s.autoStart !== false, hasKey: !!getApiKey(), engine: s.engine === 'api' ? 'api' : 'subscription', claudePath: s.claudePath || '', cliFound: getClaudeCli()?.path || '', notifications: s.notifications !== false, morningBrief: s.morningBrief !== false },
+    characters: CHARACTERS.map((c) => ({ ...c, home: c.pos, pos: { ...c.pos, ...(store.data.positions?.[c.id] || {}) }, suggest: suggestionsFor(c.id), state: store.charState(c.id, c) })),
+    settings: { model: s.model, dailyCapUsd: s.dailyCapUsd, workStart: s.workStart, workEnd: s.workEnd, autoStart: s.autoStart !== false, hasKey: !!getApiKey(), engine: s.engine === 'api' ? 'api' : 'subscription', claudePath: s.claudePath || '', cliFound: getClaudeCli()?.path || '', notifications: s.notifications !== false, morningBrief: s.morningBrief !== false, voiceReplies: s.voiceReplies !== false },
     version: app.getVersion(),
     models: MODELS,
     spentToday: store.spentToday(),
@@ -319,6 +321,34 @@ function registerIpc() {
     const f = library.list().find((x) => x.id === id);
     if (f) require('electron').shell.openPath(f.path);
     return !!f;
+  });
+
+  // ===== تحريك الشخصيات =====
+  ipcMain.handle('pos:save', (_e, { id, x, y }) => {
+    if (!CHARACTERS.some((c) => c.id === id)) return false;
+    store.data.positions = store.data.positions || {};
+    store.data.positions[id] = { x: Math.max(1, Math.min(99, Number(x))), y: Math.max(3, Math.min(99, Number(y))) };
+    store.save();
+    return true;
+  });
+  ipcMain.handle('pos:reset', () => { store.data.positions = {}; store.save(); return publicState(); });
+
+  // ===== كلام الشخصيات مع بعض =====
+  ipcMain.handle('chat:banter', async (_e, { a, b, situation }) => {
+    const ca = CHARACTERS.find((c) => c.id === a);
+    const cb = CHARACTERS.find((c) => c.id === b);
+    if (!ca || !cb || a === b) return [];
+    let lines = [];
+    try { lines = await brain.banter(a, b, situation); } catch { lines = []; }
+    if (lines.length < 2) {
+      const pickL = (arr, d) => (arr?.length ? arr[Math.floor(Math.random() * arr.length)] : d);
+      lines = [
+        { who: a, text: pickL(ca.lines, `إزيك يا ${cb.name}؟ عامل إيه في الشغل النهارده؟ 😊`) },
+        { who: b, text: pickL(cb.lines, `الحمد لله يا ${ca.name}، ماشية تمام 👌`) },
+      ];
+    }
+    store.addActivity(a, `اتكلم مع ${cb.name}: ${lines[0].text.slice(0, 80)}`);
+    return lines;
   });
 
   ipcMain.handle('chat:get', (_e, charId) => store.chat(charId).slice(-100));
@@ -476,6 +506,7 @@ function registerIpc() {
     if (s.engine === 'api' || s.engine === 'subscription') cur.engine = s.engine;
     if (s.notifications !== undefined) cur.notifications = !!s.notifications;
     if (s.morningBrief !== undefined) cur.morningBrief = !!s.morningBrief;
+    if (s.voiceReplies !== undefined) cur.voiceReplies = !!s.voiceReplies;
     if (s.claudePath !== undefined) { cur.claudePath = String(s.claudePath).trim(); cliCache = null; }
     store.saveNow();
     return publicState();
@@ -500,6 +531,14 @@ function registerIpc() {
   });
 
   // المايك: كلام إسلام بيتحول لكتابة على الجهاز
+  ipcMain.handle('tts:speak', async (_e, { charId, text }) => {
+    try {
+      const buf = await tts.speak(charId, text);
+      return { ok: true, mp3: buf.toString('base64') };
+    } catch (err) {
+      return { ok: false, error: String(err?.message || err) };
+    }
+  });
   ipcMain.handle('voice:transcribe', async (_e, audio) => {
     try {
       const data = audio instanceof Float32Array ? audio : new Float32Array(audio);
@@ -552,6 +591,19 @@ app.whenReady().then(() => {
     voice.transcribe(audio)
       .then((t) => { fs.writeFileSync(process.env.IBTKAR_SELFTEST_OUT || 'selftest.txt', `OK ${JSON.stringify(t)}`); app.exit(0); })
       .catch((e) => { fs.writeFileSync(process.env.IBTKAR_SELFTEST_OUT || 'selftest.txt', `FAIL ${e.stack || e}`); app.exit(1); });
+    return;
+  }
+  if (process.env.IBTKAR_SELFTEST === 'tts') {
+    const out = process.env.IBTKAR_SELFTEST_OUT || 'selftest-tts.txt';
+    (async () => {
+      const res = [];
+      for (const id of ['boussy', 'kiro']) {
+        const buf = await tts.speak(id, 'صباح الخير يا باشمهندس إسلام، المكتب فتح 😊');
+        res.push(`${id}:${buf.length}`);
+      }
+      fs.writeFileSync(out, `OK ${res.join(' ')}`);
+      app.exit(0);
+    })().catch((e) => { fs.writeFileSync(out, `FAIL ${e.stack || e}`); app.exit(1); });
     return;
   }
   // نسمح للبرنامج يستخدم المايك
