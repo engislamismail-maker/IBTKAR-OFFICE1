@@ -345,6 +345,7 @@ function renderDrawer() {
   if (c.id === 'ziko') tabs.splice(1, 0, ['hr', '📁 ملفات الموظفين']);
   if (c.id === 'kareem') tabs.splice(1, 0, ['review', '📐 مراجعة اللوح']);
   if (c.id === 'sarah') tabs.splice(1, 0, ['mood', '🎨 أفكار ومود بورد']);
+  if (c.id === 'mahmoud') tabs.splice(1, 0, ['money', '💰 حسابات التطبيق']);
   if (!tabs.some(([k]) => k === tab)) tab = tabs[0][0];
   $('#drawerBody').innerHTML = `
     <div class="profile">
@@ -358,7 +359,7 @@ function renderDrawer() {
     <div class="tabs">${tabs.map(([k, l]) => `<button data-tab="${k}" class="${k === tab ? 'active' : ''}">${l}</button>`).join('')}</div>
     <div id="pane" class="tabpane ${tab === 'chat' ? 'chat' : ''}"></div>`;
   $('#drawerBody').querySelectorAll('.tabs button').forEach((b) => b.addEventListener('click', () => { tab = b.dataset.tab; renderDrawer(); }));
-  ({ chat: paneChat, tasks: paneTasks, rules: paneRules, control: paneControl, about: paneAbout, hr: paneHr, review: paneReview, mood: paneMood })[tab](c, $('#pane'));
+  ({ chat: paneChat, tasks: paneTasks, rules: paneRules, control: paneControl, about: paneAbout, hr: paneHr, review: paneReview, mood: paneMood, money: paneMoney })[tab](c, $('#pane'));
 }
 
 // ===== جروب ابتكار =====
@@ -936,6 +937,42 @@ function openCv(id, editing = false) {
   $('#cvBack').addEventListener('click', closeModal);
   $('#cvEdit').addEventListener('click', () => openCv(id, true));
   $('#cvPrint').addEventListener('click', () => { document.body.classList.add('printing-cv'); window.print(); setTimeout(() => document.body.classList.remove('printing-cv'), 500); });
+}
+
+// ===== محمود: حسابات تطبيق ابتكار =====
+async function paneMoney(_c, pane) {
+  const s = await office.accountsGet();
+  const tiles = s ? `
+    <div class="mtiles">
+      <div><small>دخل ${esc(s.month)}</small><b class="pos">${egp(s.income)}</b></div>
+      <div><small>مصروفات ${esc(s.month)}</small><b class="neg">${egp(s.expenses)}</b></div>
+      <div><small>الصافي</small><b class="${s.income - s.expenses >= 0 ? 'pos' : 'neg'}">${egp(s.income - s.expenses)}</b></div>
+      <div><small>على العملاء</small><b>${egp(s.owesTotal)}</b></div>
+    </div>` : '';
+  pane.innerHTML = `
+    <div class="card">
+      <p class="hint">محمود بيقرا أرقام تطبيق ابتكار بس، وعمره ما بيعدّل فيه. ${s ? `آخر سحب: ${new Date(s.at).toLocaleString('ar-EG', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}.` : ''}</p>
+      <div class="btns"><button class="btn primary" id="mnPull">🔄 اسحب آخر أرقام من التطبيق</button><button class="btn ghost small" id="mnFile">📂 من ملف JSON</button></div>
+      <div id="mnMsg"></div>
+    </div>
+    ${s ? `${tiles}
+      <h3 class="sec">مين عليه فلوس (${s.owes.length})</h3>
+      ${s.owes.length ? `<table class="q-table"><thead><tr><th>المشروع</th><th>العقد</th><th>دفع</th><th>باقي</th></tr></thead><tbody>${s.owes.map((p) => `<tr><td>${esc(p.name)}${p.client ? `<div class="muted">${esc(p.client)}</div>` : ''}</td><td>${egp(p.contract)}</td><td>${egp(p.paid)}</td><td><b class="neg">${egp(p.remaining)}</b></td></tr>`).join('')}</tbody></table>` : '<p class="muted">مفيش حد عليه فلوس 👌</p>'}
+      ${s.reminders.length ? `<h3 class="sec">تذكيرات دفع</h3><ul class="plain">${s.reminders.map((r) => `<li>📅 ${esc(r.due || '')} · ${esc(r.person)}: <b>${egp(r.amount)}</b>${r.note ? ` · ${esc(r.note)}` : ''}</li>`).join('')}</ul>` : ''}
+      ${s.expensesByProject.length ? `<h3 class="sec">مصروفات الشهر حسب المشروع</h3><ul class="plain">${s.expensesByProject.map((x) => `<li>${esc(x.project)}: <b>${egp(x.amount)}</b></li>`).join('')}</ul>` : ''}
+      <h3 class="sec">آخر المصروفات</h3>
+      <ul class="plain">${s.recent.map((e) => `<li><span class="muted">${new Date(e.date).toLocaleDateString('ar-EG', { day: 'numeric', month: 'short' })}</span> ${egp(e.amount)} · ${esc(e.project)}${e.description ? ` · ${esc(e.description)}` : ''}</li>`).join('') || '<li class="muted">مفيش</li>'}</ul>
+      <p class="hint">تقدر تسأل محمود في الشات عن أي رقم من دول.</p>` : '<p class="muted">لسه ما سحبناش أرقام.</p>'}`;
+  const msg = (t, err) => { $('#mnMsg').innerHTML = `<div class="msg ${err ? 'err' : ''}" style="margin-top:8px">${esc(t)}</div>`; };
+  $('#mnPull').addEventListener('click', async () => {
+    const b = $('#mnPull'); b.disabled = true; b.textContent = '⏳ بيسحب...';
+    const r = await office.accountsPull();
+    if (r.ok) { toast('محمود سحب الأرقام ✅'); paneMoney(_c, pane); } else { b.disabled = false; b.textContent = '🔄 اسحب آخر أرقام من التطبيق'; msg(r.error, true); }
+  });
+  $('#mnFile').addEventListener('click', async () => {
+    const r = await office.accountsImport();
+    if (r.ok) { toast('اتقرا ✅'); paneMoney(_c, pane); } else if (!r.canceled) msg(r.error, true);
+  });
 }
 
 // ===== سارة: أفكار تصميم ومود بورد =====

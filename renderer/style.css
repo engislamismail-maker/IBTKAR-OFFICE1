@@ -450,3 +450,11 @@ h3.sec { font-size: 14px; color: var(--red); margin: 14px 0 6px; }
 .tabpane .board .cv-cols { grid-template-columns: 1fr; }
 .tabpane .board, .tabpane .lib-item { min-width: 0; overflow-wrap: anywhere; }
 .tabpane .mat { table-layout: fixed; }
+
+/* ===== حسابات محمود ===== */
+.mtiles { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 10px 0; }
+.mtiles div { background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 8px 10px; }
+.mtiles small { display: block; color: #7a6a64; font-size: 11px; }
+.mtiles b { font-size: 16px; }
+.pos { color: #17703f; }
+.neg { color: #b3261e; }

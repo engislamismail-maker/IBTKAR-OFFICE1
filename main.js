@@ -9,6 +9,7 @@ const { Voice, MODELS: VOICE_MODELS, defaultCacheDir } = require('./src/voice');
 const { CV } = require('./src/cv');
 const { Quotes } = require('./src/quotes');
 const { Projects } = require('./src/projects');
+const { Accounts } = require('./src/accounts');
 const { pickResponders } = require('./src/group');
 const { Library, CATEGORIES, TEXT_EXT, EXCEL_EXT } = require('./src/library');
 const { Tts } = require('./src/tts');
@@ -17,6 +18,7 @@ const tts = new Tts();
 let library;
 let quotes;
 let projects;
+let accounts;
 
 let voice;
 
@@ -509,6 +511,23 @@ function registerIpc() {
     return store.data.reviews.slice(-40).reverse();
   });
 
+  // ===== محمود بيقرا حسابات تطبيق ابتكار =====
+  ipcMain.handle('accounts:get', () => accounts.summary);
+  ipcMain.handle('accounts:pull', async () => {
+    try {
+      const s = await accounts.pullFirebase();
+      store.addActivity('mahmoud', `سحب أرقام تطبيق ابتكار: على العملاء ${s.owesTotal.toLocaleString('en-US')} ج.م`);
+      return { ok: true, summary: s };
+    } catch (err) {
+      return { ok: false, error: friendlyError(err), locked: err.code === 'LOCKED' };
+    }
+  });
+  ipcMain.handle('accounts:import', async () => {
+    const r = await dialog.showOpenDialog(win, { title: 'نسخة من تطبيق ابتكار', properties: ['openFile'], filters: [{ name: 'JSON', extensions: ['json'] }] });
+    if (r.canceled || !r.filePaths[0]) return { ok: false, canceled: true };
+    try { return { ok: true, summary: accounts.importFile(r.filePaths[0]) }; } catch (err) { return { ok: false, error: friendlyError(err) }; }
+  });
+
   // ===== سارة: أفكار تصميم ومود بورد =====
   const MOOD_SCHEMA = {
     type: 'object',
@@ -968,7 +987,8 @@ app.whenReady().then(() => {
   library = new Library(store);
   quotes = new Quotes(store);
   projects = new Projects(store);
-  brain = new Brain({ store, getApiKey, getClaudeCli, characters: CHARACTERS, onToolEvent, library, projects });
+  accounts = new Accounts(store);
+  brain = new Brain({ store, getApiKey, getClaudeCli, characters: CHARACTERS, onToolEvent, library, projects, accounts });
   // أي تاسك كان شغال والبرنامج اتقفل، نرجّعه "اتعطل" علشان إسلام يعيده
   for (const t of store.data.tasks) if (t.status === 'running') { t.status = 'error'; t.error = 'البرنامج اتقفل والتاسك شغال، دوس "إعادة".'; }
   store.save();

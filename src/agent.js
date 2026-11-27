@@ -184,8 +184,9 @@ function runCli(cmd, args, input, { cwd, env, timeoutMs, onLine }) {
 }
 
 class Brain {
-  constructor({ store, getApiKey, getClaudeCli, characters, onToolEvent, library, projects }) {
+  constructor({ store, getApiKey, getClaudeCli, characters, onToolEvent, library, projects, accounts }) {
     this.store = store;
+    this.accounts = accounts;
     this.library = library;
     this.projects = projects;
     this.getApiKey = getApiKey;
@@ -194,8 +195,9 @@ class Brain {
     this.onToolEvent = onToolEvent; // (event) => void
   }
 
-  ctxLines() {
-    return [...(this.library?.contextLines() || []), ...(this.projects?.contextLines() || [])];
+  ctxLines(charId) {
+    const money = ['mahmoud', 'boussy'].includes(charId) ? this.accounts?.contextLines() || [] : [];
+    return [...(this.library?.contextLines() || []), ...(this.projects?.contextLines() || []), ...money];
   }
 
   client() {
@@ -232,7 +234,7 @@ class Brain {
     const state = this.store.charState(charId, char);
     const model = this.store.data.settings.model;
     const client = this.client();
-    const system = [{ type: 'text', text: buildSystem(char, state, Object.values(this.chars), this.ctxLines()) + (extraSystem ? `\n\n${extraSystem}` : ''), cache_control: { type: 'ephemeral' } }];
+    const system = [{ type: 'text', text: buildSystem(char, state, Object.values(this.chars), this.ctxLines(charId)) + (extraSystem ? `\n\n${extraSystem}` : ''), cache_control: { type: 'ephemeral' } }];
     const tools = noActions ? [] : toolsFor(char);
     const events = [];
     const convo = (job.history || []).map((m) => ({ role: m.role, content: m.text }));
@@ -292,7 +294,7 @@ class Brain {
     }
 
     const system = [
-      buildSystem(char, state, Object.values(this.chars), this.ctxLines()),
+      buildSystem(char, state, Object.values(this.chars), this.ctxLines(charId)),
       '',
       '## طريقة الرد (مهم)',
       '- ردك بيروح لإسلام كرسالة شات جوه برنامج المكتب. حط الرد كله في reply.',
@@ -512,7 +514,7 @@ class Brain {
       throw e;
     }
     const state = this.store.charState(charId, char);
-    const system = [buildSystem(char, state, Object.values(this.chars), []), '', voiceRules].join('\n');
+    const system = [buildSystem(char, state, Object.values(this.chars), this.ctxLines(charId)), '', voiceRules].join('\n');
     const parts = [];
     if (history.length) {
       parts.push('## الكلام اللي فات بينك وبين إسلام (للسياق بس)');
