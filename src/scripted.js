@@ -38,13 +38,12 @@ const TEAM = [
 
 // أسئلة مشتركة: كل شخصية بترد عليها بطريقتها من خلال الدوال دي
 const COMMON = [
-  { k: ['السلام', 'صباح', 'مسا', 'ازيك', 'اهلا', 'هاي', 'هلو', 'عامل', 'عامله', 'اخبارك'], a: (c) => c.hello },
   { k: ['مين انت', 'مين انتي', 'عرفني', 'اسمك', 'نفسك', 'انت مين', 'انتي مين'], a: (c) => c.whoami },
-  { k: ['شغلك', 'وظيفتك', 'بتعمل', 'بتعملي', 'مسؤول', 'مسئول', 'دورك', 'مهامك', 'بتشتغل'], a: (c) => c.job },
+  { k: ['شغلك', 'وظيفتك', 'بتعمل ايه', 'بتعملي ايه', 'مسؤول عن', 'مسيول عن', 'دورك', 'مهامك', 'بتشتغل ايه'], a: (c) => c.job },
   { k: ['الفريق', 'مين بيعمل', 'الموظفين', 'زمايلك', 'الناس', 'مين في المكتب'], a: (c) => `${c.teamIntro || 'الفريق كله أهو:'}\n${TEAM}` },
-  { k: ['المواعيد', 'الساعه كام', 'بتروح', 'امتي', 'بتيجي', 'ميعاد'], a: (c) => c.hours || 'الشغل من ٨ الصبح لـ ٥ المسا يا باشمهندس.' },
+  { k: ['مواعيد', 'الساعه كام', 'بتروح', 'بتمشي', 'بتيجي امتي', 'ميعاد الشغل'], a: (c) => c.hours || 'الشغل من ٨ الصبح لـ ٥ المسا يا باشمهندس.' },
   { k: ['شكرا', 'تسلم', 'متشكر', 'ميرسي', 'حبيبي', 'برافو', 'جامد'], a: (c) => c.thanks },
-  { k: ['اسلام', 'المدير', 'رييس مجلس'], a: (c) => c.aboutIslam || 'المهندس إسلام رئيس مجلس الإدارة، وكلنا شغالين بتوجيهه.' },
+  { k: ['مين اسلام', 'رييس مجلس', 'المدير مين'], a: (c) => c.aboutIslam || 'المهندس إسلام رئيس مجلس الإدارة، وكلنا شغالين بتوجيهه.' },
   { k: ['بوسي'], a: (c) => c.aboutBoussy || 'بوسي هي الـ Director ومديرة الفريق، وأي حاجة في الشغل بترجعلها.' },
 ];
 
@@ -217,24 +216,46 @@ const SCRIPTS = {
   },
 };
 
+// بنقسم الكلام لكلمات ونشيل البادئات (و، ال، ب، ف، ل، ...) علشان "والخزنة" تطابق "خزنه"
+const PREFIXES = ['وبال', 'وال', 'بال', 'فال', 'كال', 'لل', 'ال', 'و', 'ب', 'ف', 'ل'];
+function words(s) {
+  return norm(s).split(' ').filter(Boolean).map((w) => {
+    for (const p of PREFIXES) if (w.length - p.length >= 3 && w.startsWith(p)) return [w, w.slice(p.length)];
+    return [w];
+  });
+}
+// كل كلمة في الكلمة المفتاحية لازم تبان في الرسالة (كبداية كلمة)
+function hit(msgWords, kw) {
+  const parts = norm(kw).split(' ').filter(Boolean);
+  if (!parts.length) return 0;
+  for (const p of parts) {
+    const ok = msgWords.some((forms) => forms.some((w) => (p.length >= 3 ? w.startsWith(p) : w === p)));
+    if (!ok) return 0;
+  }
+  return parts.join('').length >= 4 ? 2 : 1;
+}
+
+const GREET_KEYS = ['السلام', 'صباح', 'مسا', 'ازيك', 'ازيكو', 'اهلا', 'هاي', 'هلو', 'عامل ايه', 'عامله ايه', 'اخبارك'];
+
 function scriptedReply(char, text) {
   const sc = SCRIPTS[char.id];
   if (!sc) return 'تمام 😊';
-  const t = ` ${norm(text)} `;
+  const mw = words(text);
   let best = null;
   let bestScore = 0;
-  const consider = (k, a) => {
+  const consider = (keys, a, weight = 1) => {
     let score = 0;
-    for (const kw of k) {
-      const n = norm(kw);
-      if (n && t.includes(n)) score += n.length > 3 ? 2 : 1;
-    }
+    for (const kw of keys) score += hit(mw, kw);
+    score *= weight;
     if (score > bestScore) { bestScore = score; best = a; }
   };
-  for (const f of sc.faq || []) consider(f.k, f.a);
+  for (const f of sc.faq || []) consider(f.k, f.a, 1.2); // أسئلة الشخصية نفسها ليها الأولوية
   for (const f of COMMON) consider(f.k, f.a(sc));
   if (best) return pick(best);
-  return pick(sc.fallback || ['تمام 😊']);
+  // تحية قصيرة بس
+  if (mw.length <= 6 && GREET_KEYS.some((k) => hit(mw, k))) return pick(sc.hello);
+  const sug = (sc.suggest || []).slice(0, 3).map((q) => `"${q}"`).join(' أو ');
+  return `${pick(sc.fallback || ['تمام 😊'])}${sug ? `\n\nمش متأكد إني فهمت قصدك قوي 😅 جرّب تسألني مثلًا: ${sug}` : ''}`;
 }
 
 function suggestionsFor(id) { return SCRIPTS[id]?.suggest || []; }

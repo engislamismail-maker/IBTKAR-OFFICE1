@@ -75,6 +75,7 @@ textarea, input, select { font: inherit; }
   aspect-ratio: 1364 / 768;
   width: min(100%, calc((100vh - 110px) * 1364 / 768));
   user-select: none;
+  isolation: isolate;
 }
 .stage img { width: 100%; height: 100%; display: block; border-radius: 6px; }
 .stage.closed img { filter: brightness(.55) saturate(.7); transition: filter 1s; }
@@ -268,3 +269,9 @@ h3.sec { font-size: 14px; color: var(--red); margin: 14px 0 6px; }
 .suggest:empty { display: none; }
 .sq { border: 1px solid var(--line); background: #fff; color: var(--ink); border-radius: 999px; padding: 4px 10px; font-size: 12px; }
 .sq:hover { background: var(--paper-2); border-color: var(--red); }
+
+.radio { display: flex; gap: 8px; align-items: flex-start; margin: 6px 0; font-size: 13px; cursor: pointer; }
+.radio input { width: auto; margin-top: 4px; }
+
+.mic.rec { background: #e04848; color: #fff; animation: pulse-bg 1.2s infinite; }
+@keyframes pulse-bg { 50% { background: #b52f2f; } }

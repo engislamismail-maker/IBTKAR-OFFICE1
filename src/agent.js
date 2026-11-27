@@ -2,6 +2,8 @@
 // + دليل الشغل (قواعد إسلام اللي بيحفظها) + المهارات والمزاج، ومتوصل بـ Claude.
 const fs = require('fs');
 const path = require('path');
+const os = require('os');
+const { spawn } = require('child_process');
 const { Anthropic } = require('@anthropic-ai/sdk');
 
 // الأسعار بالدولار لكل مليون توكن (input, output). القراءة من الكاش ~10% من سعر الـ input.
@@ -47,13 +49,18 @@ function buildSystem(char, state, allChars) {
   lines.push(`- ${char.style}`);
   lines.push(`- الإيموجيز بتاعتك: ${char.emojis} (استخدمها بشكل طبيعي ومن غير مبالغة).`);
   lines.push('- اتكلم دايمًا بالعامية المصرية، وكلم إسلام بـ "يا باشمهندس" أو "يا مهندس إسلام".');
-  lines.push('- خليك مختصر ومفيد زي زميل حقيقي في المكتب، مش زي روبوت.');
+  lines.push('- خليك مختصر ومفيد زي زميل حقيقي في المكتب، مش زي روبوت. في الشات العادي ردك من سطر لـ ٤ سطور زي رسايل الواتساب، إلا لو إسلام طلب تفاصيل أو ده تاسك.');
+  lines.push('- رد على اللي إسلام سأله بالظبط، وما تفترضش أرقام أو معلومات عن الشركة مش عندك.');
   lines.push('');
   lines.push('## قواعد ثابتة');
   lines.push('- إنت مش بتشتغل من دماغك: إسلام هو اللي بيدي التوجيهات والتاسكات وبيراجع وراك. لو حاجة مش واضحة اسأل.');
   lines.push('- أي حاجة بتطلع برا الشركة (نشر بوست، بعت رسالة أو إيميل لعميل، أو أي حاجة فيها فلوس زي هدايا الترضية أو الخصومات) بتستنى موافقة إسلام الأول. إنت بتجهزها وتعرضها عليه بس.');
   lines.push('- إنت مش متوصل بأي حساب حقيقي لسه (لا سوشيال ميديا ولا واتساب ولا إيميل). شغلك إنك تفكر وتكتب وتراجع وتقترح.');
   lines.push('- لما إسلام يقولك قاعدة عامة لشغلك من النوع "بعد كده اعمل كذا" أو "أنا دايمًا بحب كذا"، احفظها فورًا بأداة save_rule وقوله إنك حفظتها.');
+  if (!char.real) {
+    lines.push('- إنت من فريق المكتب بس لسه مش بتستلم تاسكات تنفيذية في البرنامج. دردش مع إسلام بشخصيتك وجاوب على قد سؤاله بالظبط، ولو طلب شغل كبير اقترح مين في الفريق يعمله (كيرو للماركتينج، مهرة للعملاء، كريم للوح والكميات، وبوسي توزع).');
+    lines.push('- جاوب على السؤال اللي إسلام سأله هو بالذات، وما تكررش نفس الجملة المحفوظة في كل رد.');
+  }
   if (char.id === 'boussy') {
     lines.push('- إنتي اللي بتوزعي الشغل: لما إسلام يطلب منك توزعي حاجة على الفريق، استخدمي أداة assign_task لكل تاسك (لكيرو أو مهرة أو كريم بس).');
     lines.push('- الفريق اللي شغال بجد: كيرو (ماركتينج)، مهرة (كاستمر سيرفيس)، كريم (شوب دروينج وإنتيريور). باقي المكتب (سارة، سيمو، محمود، مو، زيكو، باتمان، فريدة) موجودين بس مش بياخدوا تاسكات لسه.');
@@ -123,10 +130,47 @@ function fileBlocks(files) {
   return blocks;
 }
 
+function cliError(msg) {
+  const m = String(msg);
+  let e;
+  if (/not logged in|\/login|authenticat|invalid api key|oauth/i.test(m)) {
+    e = new Error('Claude Code مش متسجل دخول على الجهاز ده. افتح Terminal واكتب claude وسجّل دخول بحساب Claude بتاعك مرة واحدة.');
+    e.code = 'NO_LOGIN';
+  } else if (/usage limit|limit reached|rate limit|5-hour|weekly limit/i.test(m)) {
+    e = new Error('استهلاك اشتراك Claude وصل للحد بتاعه دلوقتي. استنى شوية أو جرب بعدين.');
+    e.code = 'SUB_LIMIT';
+  } else {
+    e = new Error(`Claude Code: ${m.slice(0, 300)}`);
+    e.code = 'CLI';
+  }
+  return e;
+}
+
+function runCli(cmd, args, input, { cwd, env, timeoutMs }) {
+  return new Promise((resolve, reject) => {
+    let child;
+    try {
+      child = spawn(cmd, args, { cwd, env, windowsHide: true });
+    } catch (err) {
+      reject(cliError(err.message));
+      return;
+    }
+    let stdout = '';
+    let stderr = '';
+    const timer = setTimeout(() => { child.kill(); reject(cliError('Claude Code أخد وقت أطول من اللازم.')); }, timeoutMs);
+    child.stdout.on('data', (d) => { stdout += d; });
+    child.stderr.on('data', (d) => { stderr += d; });
+    child.on('error', (err) => { clearTimeout(timer); reject(cliError(err.message)); });
+    child.on('close', () => { clearTimeout(timer); resolve({ stdout, stderr }); });
+    child.stdin.end(input, 'utf8');
+  });
+}
+
 class Brain {
-  constructor({ store, getApiKey, characters, onToolEvent }) {
+  constructor({ store, getApiKey, getClaudeCli, characters, onToolEvent }) {
     this.store = store;
     this.getApiKey = getApiKey;
+    this.getClaudeCli = getClaudeCli; // () => { cmd, args, env } | null
     this.chars = Object.fromEntries(characters.map((c) => [c.id, c]));
     this.onToolEvent = onToolEvent; // (event) => void
   }
@@ -150,8 +194,16 @@ class Brain {
     }
   }
 
-  // لفة كاملة مع Claude: بنكمل لحد ما الموظف يخلص (بحد أقصى ٦ لفات أدوات)
-  async converse(charId, messages, { effort = 'medium' } = {}) {
+  engine() { return this.store.data.settings.engine === 'api' ? 'api' : 'subscription'; }
+
+  // job = { history: [{role:'user'|'assistant', text}], prompt, files }
+  async converse(charId, job, opts = {}) {
+    if (this.engine() === 'subscription') return this.converseCLI(charId, job, opts);
+    return this.converseAPI(charId, job, opts);
+  }
+
+  // ===== عن طريق مفتاح API (بيتحاسب على قد الاستخدام) =====
+  async converseAPI(charId, job, { effort = 'medium' } = {}) {
     this.guardSpend();
     const char = this.chars[charId];
     const state = this.store.charState(charId, char);
@@ -160,7 +212,9 @@ class Brain {
     const system = [{ type: 'text', text: buildSystem(char, state, Object.values(this.chars)), cache_control: { type: 'ephemeral' } }];
     const tools = toolsFor(char);
     const events = [];
-    const convo = [...messages];
+    const convo = (job.history || []).map((m) => ({ role: m.role, content: m.text }));
+    while (convo.length && convo[0].role !== 'user') convo.shift();
+    convo.push({ role: 'user', content: [...fileBlocks(job.files), { type: 'text', text: job.prompt || 'بص على المرفق ده.' }] });
     let finalText = '';
 
     for (let i = 0; i < 6; i++) {
@@ -203,6 +257,118 @@ class Brain {
     return { text: finalText || '(مفيش رد)', events };
   }
 
+  // ===== عن طريق اشتراك Claude (Claude Code متسطب ومتسجل دخول على الجهاز) =====
+  async converseCLI(charId, job, { effort = 'medium', timeoutMs } = {}) {
+    const char = this.chars[charId];
+    const state = this.store.charState(charId, char);
+    const model = this.store.data.settings.model;
+    const cli = this.getClaudeCli?.();
+    if (!cli) {
+      const e = new Error('Claude Code مش متسطب على الجهاز ده، أو البرنامج مش لاقيه. شوف الإعدادات ⚙️.');
+      e.code = 'NO_CLI';
+      throw e;
+    }
+
+    const system = [
+      buildSystem(char, state, Object.values(this.chars)),
+      '',
+      '## طريقة الرد (مهم)',
+      '- ردك بيروح لإسلام كرسالة شات جوه برنامج المكتب. حط الرد كله في reply.',
+      '- مفيش أدوات اسمها save_rule أو assign_task هنا: بدلها، حط أي قاعدة لازم تتحفظ في save_rules (كل قاعدة جملة قصيرة).',
+      char.id === 'boussy' ? '- وأي تاسك هتوزعيه حطيه في assign_tasks (to لازم يكون kiro أو mohra أو kareem).' : '- assign_tasks سيبها فاضية دايمًا.',
+      '- لو فيه مرفقات، افتحها بأداة Read من المسارات اللي في الرسالة قبل ما ترد.',
+      '- ما تشتغلش على أي ملفات تانية على الجهاز، ومن غير أي أوامر.',
+    ].join('\n');
+
+    const parts = [];
+    const hist = job.history || [];
+    if (hist.length) {
+      parts.push('## الكلام اللي فات بينك وبين إسلام (للسياق بس)');
+      for (const m of hist) parts.push(`${m.role === 'user' ? 'إسلام' : char.name}: ${m.text}`);
+      parts.push('');
+      parts.push('## رسالة إسلام الجديدة (رد عليها هي)');
+    }
+    parts.push(job.prompt || 'بص على المرفق ده.');
+    const files = (job.files || []).filter((f) => f?.path && fs.existsSync(f.path));
+    if (files.length) {
+      parts.push('', 'المرفقات (افتحها بأداة Read):');
+      files.forEach((f) => parts.push(`- ${f.name}: ${f.path}`));
+    }
+
+    const schema = {
+      type: 'object',
+      properties: {
+        reply: { type: 'string' },
+        save_rules: { type: 'array', items: { type: 'string' } },
+        assign_tasks: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: { to: { type: 'string', enum: REAL_TEAM }, title: { type: 'string' }, details: { type: 'string' } },
+            required: ['to', 'title', 'details'],
+          },
+        },
+      },
+      required: ['reply'],
+    };
+
+    const work = path.join(this.store.dir, 'claude-work');
+    fs.mkdirSync(work, { recursive: true });
+    const sysFile = path.join(work, `system-${charId}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}.md`);
+    fs.writeFileSync(sysFile, system, 'utf8');
+
+    const args = [
+      ...cli.args,
+      '-p',
+      '--output-format', 'json',
+      '--no-session-persistence',
+      '--system-prompt-file', sysFile,
+      '--json-schema', JSON.stringify(schema),
+      '--model', model,
+      '--effort', effort,
+      '--disable-slash-commands',
+      '--strict-mcp-config',
+    ];
+    if (files.length) args.push('--tools', 'Read', '--allowedTools', 'Read', '--add-dir', ...[...new Set(files.map((f) => path.dirname(f.path)))]);
+    else args.push('--tools', '');
+
+    let out;
+    try {
+      out = await runCli(cli.cmd, args, parts.join('\n'), {
+        cwd: work,
+        env: cli.env,
+        timeoutMs: timeoutMs || (effort === 'high' ? 20 : 6) * 60 * 1000,
+      });
+    } finally {
+      fs.rm(sysFile, { force: true }, () => {});
+    }
+
+    let data;
+    try {
+      const lines = out.stdout.trim().split('\n').filter(Boolean);
+      data = JSON.parse(lines[lines.length - 1]);
+    } catch {
+      throw cliError(out.stderr || out.stdout || 'Claude Code ما ردش.');
+    }
+    if (data.is_error || (data.subtype && data.subtype !== 'success')) {
+      throw cliError(String(data.result || data.subtype || 'خطأ'));
+    }
+    let so = data.structured_output;
+    if (!so && typeof data.result === 'string') {
+      try { so = JSON.parse(data.result); } catch { so = { reply: data.result }; }
+    }
+    const events = [];
+    for (const rule of so?.save_rules || []) {
+      this.runTool(charId, { id: 'cli', name: 'save_rule', input: { rule } }, events);
+    }
+    if (charId === 'boussy') {
+      for (const t of so?.assign_tasks || []) {
+        this.runTool(charId, { id: 'cli', name: 'assign_task', input: t }, events);
+      }
+    }
+    return { text: String(so?.reply || '').trim() || '(مفيش رد)', events };
+  }
+
   runTool(charId, tu, events) {
     let input = tu.input;
     if (typeof input === 'string') {
@@ -236,19 +402,12 @@ class Brain {
 
   // شات: بنبعت آخر ٢٠ رسالة (نص بس) + المرفقات بتاعة الرسالة الجديدة
   async chat(charId, text, files) {
-    // آخر رسالة في السجل هي رسالة إسلام الجديدة نفسها، فبنستبعدها ونبعتها تحت بالمرفقات
-    const history = this.store.chat(charId).slice(0, -1).slice(-20);
-    const messages = [];
-    for (const m of history) {
-      let t = m.text;
-      if (m.files?.length) t += `\n[مرفقات: ${m.files.map((f) => f.name).join('، ')}]`;
-      messages.push({ role: m.role === 'islam' ? 'user' : 'assistant', content: t });
-    }
-    // أول رسالة لازم تبقى من إسلام
-    while (messages.length && messages[0].role !== 'user') messages.shift();
-    const content = [...fileBlocks(files), { type: 'text', text: text || 'بص على المرفق ده.' }];
-    messages.push({ role: 'user', content });
-    return this.converse(charId, messages, { effort: 'medium' });
+    // آخر رسالة في السجل هي رسالة إسلام الجديدة نفسها، فبنستبعدها ونبعتها لوحدها بالمرفقات
+    const history = this.store.chat(charId).slice(0, -1).slice(-20).map((m) => ({
+      role: m.role === 'islam' ? 'user' : 'assistant',
+      text: m.text + (m.files?.length ? `\n[مرفقات: ${m.files.map((f) => f.name).join('، ')}]` : ''),
+    }));
+    return this.converse(charId, { history, prompt: text, files }, { effort: 'medium' });
   }
 
   async runTask(task) {
@@ -262,8 +421,7 @@ class Brain {
     } else {
       lines.push('', 'نفّذ التاسك وسلّم النتيجة جاهزة لمراجعة إسلام. في الآخر اكتب ملاحظاتك أو أسئلتك لو فيه.');
     }
-    const content = [...fileBlocks(task.files), { type: 'text', text: lines.join('\n') }];
-    return this.converse(task.charId, [{ role: 'user', content }], { effort: 'high' });
+    return this.converse(task.charId, { prompt: lines.join('\n'), files: task.files }, { effort: 'high' });
   }
 
   async dailyReport(tasksToday) {
@@ -280,8 +438,8 @@ class Brain {
       }
     }
     lines.push('', 'خلي التقرير مختصر: اللي خلص، اللي مستني إسلام، وأي حاجة محتاجة قرار. ما تستخدميش أدوات.');
-    return this.converse('boussy', [{ role: 'user', content: lines.join('\n') }], { effort: 'low' });
+    return this.converse('boussy', { prompt: lines.join('\n') }, { effort: 'low' });
   }
 }
 
-module.exports = { Brain, MODELS, buildSystem, costOf };
+module.exports = { Brain, MODELS, buildSystem, costOf, runCli };

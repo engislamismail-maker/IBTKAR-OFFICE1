@@ -2,7 +2,7 @@
 <html lang="ar" dir="rtl">
 <head>
   <meta charset="utf-8" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; media-src 'self' blob: mediastream:; style-src 'self' 'unsafe-inline'; script-src 'self'" />
   <title>مكتب ابتكار</title>
   <link rel="stylesheet" href="style.css" />
 </head>
@@ -34,8 +34,8 @@
         <div id="tokens"></div>
       </div>
       <div id="keyBanner" class="banner" hidden>
-        مفيش مفتاح API لسه، فالموظفين الشغالين بجد مش هيقدروا يردوا.
-        <button id="bannerSettings" class="btn small">حط المفتاح</button>
+        <span class="msg-text">مفيش مفتاح API لسه، فالموظفين هيردوا بكلام جاهز بس.</span>
+        <button id="bannerSettings" class="btn small">الإعدادات</button>
       </div>
     </section>
 

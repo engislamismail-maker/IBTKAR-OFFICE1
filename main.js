@@ -1,10 +1,13 @@
-const { app, BrowserWindow, ipcMain, dialog, safeStorage, Notification, powerSaveBlocker } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, safeStorage, Notification, powerSaveBlocker, session } = require('electron');
 const fs = require('fs');
 const path = require('path');
 const { Store } = require('./src/store');
-const { Brain, MODELS } = require('./src/agent');
+const { Brain, MODELS, runCli } = require('./src/agent');
 const { CHARACTERS } = require('./src/characters');
 const { scriptedReply, suggestionsFor } = require('./src/scripted');
+const { Voice, defaultCacheDir } = require('./src/voice');
+
+let voice;
 
 let win;
 let store;
@@ -30,6 +33,53 @@ function setApiKey(key) {
   }
 }
 
+// ===== Claude Code (اشتراك Claude) =====
+// بندوّر على Claude Code على الجهاز. لو لقيناه ملف .js بنشغّله بالـ Node اللي جوه Electron نفسه.
+let cliCache = null;
+function findClaudeCli() {
+  const s = store.data.settings;
+  const env = { ...process.env };
+  delete env.ANTHROPIC_API_KEY; // علشان يستخدم تسجيل الدخول بتاع الاشتراك مش مفتاح
+  delete env.ELECTRON_RUN_AS_NODE;
+  const asCli = (p) => {
+    if (!p || !fs.existsSync(p)) return null;
+    if (p.endsWith('.js') || p.endsWith('.mjs')) return { cmd: process.execPath, args: [p], env: { ...env, ELECTRON_RUN_AS_NODE: '1' }, path: p };
+    return { cmd: p, args: [], env, path: p };
+  };
+  const tryPkg = (dir) => {
+    // فولدر الباكدج بتاع npm: @anthropic-ai/claude-code
+    try {
+      const pkg = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'));
+      const bin = typeof pkg.bin === 'string' ? pkg.bin : pkg.bin?.claude;
+      if (bin) return asCli(path.join(dir, bin));
+    } catch { /* ignore */ }
+    return asCli(path.join(dir, 'cli.js'));
+  };
+  const candidates = [];
+  if (s.claudePath) candidates.push(() => asCli(s.claudePath));
+  if (process.env.IBTKAR_CLAUDE_PATH) candidates.push(() => asCli(process.env.IBTKAR_CLAUDE_PATH));
+  const home = process.env.USERPROFILE || process.env.HOME || '';
+  const isWin = process.platform === 'win32';
+  const exe = isWin ? 'claude.exe' : 'claude';
+  candidates.push(() => asCli(path.join(home, '.local', 'bin', exe)));
+  candidates.push(() => asCli(path.join(home, '.claude', 'local', isWin ? 'claude.exe' : 'claude')));
+  if (process.env.APPDATA) candidates.push(() => tryPkg(path.join(process.env.APPDATA, 'npm', 'node_modules', '@anthropic-ai', 'claude-code')));
+  for (const dir of (process.env.PATH || '').split(path.delimiter)) {
+    if (!dir) continue;
+    candidates.push(() => asCli(path.join(dir, exe)));
+    if (isWin) candidates.push(() => (fs.existsSync(path.join(dir, 'claude.cmd')) ? tryPkg(path.join(dir, 'node_modules', '@anthropic-ai', 'claude-code')) : null));
+  }
+  for (const c of candidates) {
+    const r = c();
+    if (r) return r;
+  }
+  return null;
+}
+function getClaudeCli() {
+  if (!cliCache) cliCache = findClaudeCli();
+  return cliCache;
+}
+
 function send(channel, payload) {
   if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
 }
@@ -43,7 +93,7 @@ function charName(id) {
 }
 
 function friendlyError(err) {
-  if (err.code === 'NO_KEY' || err.code === 'CAP') return err.message;
+  if (['NO_KEY', 'CAP', 'NO_CLI', 'NO_LOGIN', 'SUB_LIMIT', 'CLI'].includes(err.code)) return err.message;
   const status = err.status;
   if (status === 401) return 'مفتاح الـ API مش شغال. راجعه في الإعدادات ⚙️.';
   if (status === 429) return 'Claude مزحوم شوية دلوقتي، جرب كمان دقيقة.';
@@ -142,7 +192,7 @@ function publicState() {
   const s = store.data.settings;
   return {
     characters: CHARACTERS.map((c) => ({ ...c, suggest: suggestionsFor(c.id), state: store.charState(c.id, c) })),
-    settings: { model: s.model, dailyCapUsd: s.dailyCapUsd, workStart: s.workStart, workEnd: s.workEnd, autoStart: s.autoStart !== false, hasKey: !!getApiKey() },
+    settings: { model: s.model, dailyCapUsd: s.dailyCapUsd, workStart: s.workStart, workEnd: s.workEnd, autoStart: s.autoStart !== false, hasKey: !!getApiKey(), engine: s.engine === 'api' ? 'api' : 'subscription', claudePath: s.claudePath || '', cliFound: getClaudeCli()?.path || '' },
     version: app.getVersion(),
     models: MODELS,
     spentToday: store.spentToday(),
@@ -182,14 +232,6 @@ function registerIpc() {
     log.push({ role: 'islam', text: text || '', files: files || [], at: Date.now() });
     store.save();
 
-    // الجو العام: ردود متبرمجة من غير Claude ومن غير تكلفة
-    if (!char.real) {
-      const reply = scriptedReply(char, text);
-      log.push({ role: 'char', text: reply, at: Date.now(), scripted: true });
-      store.save();
-      return { ok: true, reply, scripted: true, spentToday: store.spentToday() };
-    }
-
     send('char:busy', { charId, busy: true, label: 'بيكتب...' });
     try {
       const { text: reply } = await brain.chat(charId, text, files);
@@ -198,8 +240,15 @@ function registerIpc() {
       return { ok: true, reply, spentToday: store.spentToday() };
     } catch (err) {
       // من غير مفتاح أو بعد الحد اليومي: يرد برد متبرمج بدل ما يسكت
-      if (err.code === 'NO_KEY' || err.code === 'CAP') {
-        const reply = `${scriptedReply(char, text)}\n\n(${err.code === 'NO_KEY' ? 'رد متبرمج، علشان مفتاح Claude لسه مش متحط' : 'رد متبرمج، علشان الحد اليومي للصرف خلص'})`;
+      const why = {
+        NO_KEY: 'مفتاح Claude لسه مش متحط',
+        CAP: 'الحد اليومي للصرف خلص',
+        NO_CLI: 'Claude Code مش متسطب على الجهاز',
+        NO_LOGIN: 'Claude Code مش متسجل دخول',
+        SUB_LIMIT: 'استهلاك الاشتراك وصل للحد بتاعه',
+      }[err.code];
+      if (why) {
+        const reply = `${scriptedReply(char, text)}\n\n(رد جاهز، علشان ${why}. ${err.code === 'NO_CLI' || err.code === 'NO_LOGIN' || err.code === 'NO_KEY' ? 'شوف الإعدادات ⚙️' : ''})`;
         log.push({ role: 'char', text: reply, at: Date.now(), scripted: true });
         store.save();
         return { ok: true, reply, scripted: true, spentToday: store.spentToday() };
@@ -289,8 +338,41 @@ function registerIpc() {
     if (s.workStart !== undefined) cur.workStart = Math.max(0, Math.min(23, Number(s.workStart)));
     if (s.workEnd !== undefined) cur.workEnd = Math.max(1, Math.min(24, Number(s.workEnd)));
     if (s.autoStart !== undefined) { cur.autoStart = !!s.autoStart; applyAutoStart(); }
+    if (s.engine === 'api' || s.engine === 'subscription') cur.engine = s.engine;
+    if (s.claudePath !== undefined) { cur.claudePath = String(s.claudePath).trim(); cliCache = null; }
     store.saveNow();
     return publicState();
+  });
+
+  // تجربة الاتصال بـ Claude Code
+  ipcMain.handle('claude:test', async () => {
+    cliCache = null;
+    const cli = getClaudeCli();
+    if (!cli) return { ok: false, error: 'مش لاقي Claude Code على الجهاز. سطّبه وسجّل دخول، أو حط مكانه بإيدك.' };
+    try {
+      const out = await runCli(cli.cmd, [...cli.args, '-p', '--output-format', 'json', '--no-session-persistence', '--tools', '', '--model', store.data.settings.model], 'رد بكلمة واحدة: تمام', {
+        cwd: store.dir, env: cli.env, timeoutMs: 120000,
+      });
+      const lines = out.stdout.trim().split('\n').filter(Boolean);
+      const d = JSON.parse(lines[lines.length - 1]);
+      if (d.is_error) return { ok: false, error: String(d.result || 'خطأ'), path: cli.path };
+      return { ok: true, reply: String(d.result || '').slice(0, 200), path: cli.path };
+    } catch (err) {
+      return { ok: false, error: err.message, path: cli.path };
+    }
+  });
+
+  // المايك: كلام إسلام بيتحول لكتابة على الجهاز
+  ipcMain.handle('voice:transcribe', async (_e, audio) => {
+    try {
+      const data = audio instanceof Float32Array ? audio : new Float32Array(audio);
+      if (data.length < 1600) return { ok: false, error: 'التسجيل قصير قوي، اتكلم تاني.' };
+      const text = await voice.transcribe(data);
+      return { ok: true, text };
+    } catch (err) {
+      const net = /fetch failed|ENOTFOUND|ECONN|network|getaddrinfo/i.test(String(err.message));
+      return { ok: false, error: net ? 'أول مرة المايك محتاج إنترنت علشان ينزّل ملف التعرّف على الصوت (مرة واحدة بس). اتأكد إن النت شغال وجرب تاني.' : `المايك مش شغال: ${err.message}` };
+    }
   });
 
   ipcMain.handle('report:make', async () => {
@@ -322,7 +404,21 @@ function applyAutoStart() {
 app.whenReady().then(() => {
   if (!gotLock) return;
   store = new Store(app.getPath('userData'));
-  brain = new Brain({ store, getApiKey, characters: CHARACTERS, onToolEvent });
+  voice = new Voice({ cacheDir: defaultCacheDir(app.getPath('userData')), onProgress: (p) => send('voice:progress', p) });
+  // اختبار ذاتي على جهاز البناء: يتأكد إن المايك (Whisper) شغال جوه البرنامج المتسطب
+  if (process.env.IBTKAR_SELFTEST === 'voice') {
+    const sr = 16000;
+    const audio = new Float32Array(sr * 3);
+    for (let i = 0; i < audio.length; i++) audio[i] = 0.05 * Math.sin((2 * Math.PI * 220 * i) / sr);
+    voice.transcribe(audio)
+      .then((t) => { fs.writeFileSync(process.env.IBTKAR_SELFTEST_OUT || 'selftest.txt', `OK ${JSON.stringify(t)}`); app.exit(0); })
+      .catch((e) => { fs.writeFileSync(process.env.IBTKAR_SELFTEST_OUT || 'selftest.txt', `FAIL ${e.stack || e}`); app.exit(1); });
+    return;
+  }
+  // نسمح للبرنامج يستخدم المايك
+  session.defaultSession.setPermissionRequestHandler((_wc, permission, cb) => cb(permission === 'media'));
+  session.defaultSession.setPermissionCheckHandler((_wc, permission) => permission === 'media');
+  brain = new Brain({ store, getApiKey, getClaudeCli, characters: CHARACTERS, onToolEvent });
   // أي تاسك كان شغال والبرنامج اتقفل، نرجّعه "اتعطل" علشان إسلام يعيده
   for (const t of store.data.tasks) if (t.status === 'running') { t.status = 'error'; t.error = 'البرنامج اتقفل والتاسك شغال، دوس "إعادة".'; }
   store.save();

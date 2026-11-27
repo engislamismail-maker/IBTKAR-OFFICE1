@@ -21,6 +21,15 @@ jobs:
       - run: npx electron-builder --win nsis --x64 --publish never
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      - name: Test the microphone model (Whisper) inside the packaged app
+        shell: pwsh
+        run: |
+          $env:IBTKAR_SELFTEST = 'voice'
+          $env:IBTKAR_SELFTEST_OUT = "$env:RUNNER_TEMP\selftest.txt"
+          $p = Start-Process -FilePath "dist\win-unpacked\Ibtkar Office.exe" -PassThru
+          if (-not $p.WaitForExit(900000)) { $p.Kill(); throw 'self-test timed out' }
+          Get-Content $env:IBTKAR_SELFTEST_OUT
+          if (-not (Get-Content $env:IBTKAR_SELFTEST_OUT | Select-String '^OK')) { throw 'voice self-test failed' }
       - uses: actions/upload-artifact@v4
         with:
           name: Ibtkar-Office-Setup

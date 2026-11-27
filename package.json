@@ -1,7 +1,7 @@
 {
   "name": "ibtkar-office",
   "productName": "Ibtkar Office",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "description": "مكتب ابتكار الافتراضي - موظفين AI متوصلين بـ Claude",
   "main": "main.js",
   "private": true,
@@ -10,7 +10,8 @@
     "dist:win": "electron-builder --win nsis --x64 --publish never"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "1.14.0"
+    "@anthropic-ai/sdk": "1.14.0",
+    "@huggingface/transformers": "4.3.2"
   },
   "devDependencies": {
     "electron": "38.8.6",
@@ -28,7 +29,14 @@
       "src/**/*",
       "renderer/**/*",
       "assets/**/*",
-      "package.json"
+      "package.json",
+      "!node_modules/onnxruntime-web/**",
+      "!node_modules/onnxruntime-node/bin/napi-v*/linux/**",
+      "!node_modules/onnxruntime-node/bin/napi-v*/darwin/**",
+      "!node_modules/onnxruntime-node/bin/napi-v*/win32/arm64/**",
+      "!node_modules/@img/*linux*/**",
+      "!node_modules/@img/*darwin*/**",
+      "!**/*.map"
     ],
     "win": {
       "target": [
@@ -54,7 +62,12 @@
       "installerIcon": "assets/icon.ico",
       "uninstallerIcon": "assets/icon.ico"
     },
-    "publish": null
+    "publish": null,
+    "asarUnpack": [
+      "node_modules/onnxruntime-node/**",
+      "node_modules/sharp/**",
+      "node_modules/@img/**"
+    ]
   },
   "author": "Ibtkar"
 }

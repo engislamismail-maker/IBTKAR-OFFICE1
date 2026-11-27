@@ -155,7 +155,8 @@ async function paneChat(c, pane) {
       <div class="chips" id="chips"></div>
       <textarea id="chatInput" placeholder="اكتب لـ${esc(c.name)}... (Enter للإرسال، Shift+Enter لسطر جديد)"></textarea>
       <div class="row">
-        ${c.real ? '<button class="btn ghost small" id="attach">📎 صورة أو PDF</button>' : '<span class="hint">ردود جاهزة من غير أي تكلفة</span>'}
+        <button class="btn ghost small" id="attach">📎 صورة أو PDF</button>
+        <button class="btn ghost small mic" id="micBtn" title="دوس واتكلم، ودوس تاني لما تخلص">🎤 اتكلم</button>
         <button class="btn ghost small" id="clearChat" title="يمسح الشات بس، دليل الشغل بيفضل زي ما هو">🧹 شات جديد</button>
         <span class="spacer"></span>
         <button class="btn primary" id="sendBtn">إرسال</button>
@@ -168,7 +169,7 @@ async function paneChat(c, pane) {
   if (log.length === 0) {
     msgs.innerHTML = c.real
       ? `<div class="empty">ابدأ الكلام مع ${esc(c.name)}.<br/>أي قاعدة تقولها مرة واحدة زي "بعد كده اعمل كذا" هتتحفظ في دليل الشغل.</div>`
-      : `<div class="empty">اتكلم مع ${esc(c.name)} أو دوس على سؤال من تحت.<br/>${esc(c.name)} بيرد بكلام جاهز من شخصيته، من غير Claude ومن غير أي تكلفة.</div>`;
+      : `<div class="empty">اتكلم مع ${esc(c.name)} أو دوس على سؤال من تحت.<br/>${esc(c.name)} بيرد بشخصيته عن طريق Claude، ولو Claude مش متاح بيرد بكلام جاهز.</div>`;
   }
   log.forEach((m) => addMsg(m.role, m.text, m.files));
   if (busy.has(c.id)) addMsg('typing', `${c.name} ${busy.get(c.id)}`);
@@ -180,8 +181,53 @@ async function paneChat(c, pane) {
   });
   $('#sendBtn').addEventListener('click', () => sendChat(c));
   $('#suggest').querySelectorAll('.sq').forEach((b) => b.addEventListener('click', () => { input.value = b.textContent; sendChat(c); }));
+  $('#micBtn').addEventListener('click', () => toggleMic($('#micBtn'), input));
   $('#attach')?.addEventListener('click', async () => { pendingFiles.push(...await office.pickFiles()); renderChips(); });
   $('#clearChat').addEventListener('click', async () => { await office.clearChat(c.id); renderDrawer(); });
+}
+
+// ===== المايك: بتتكلم وهو بيكتب =====
+const mic = { rec: null, chunks: [], stream: null, busy: false };
+async function toggleMic(btn, input) {
+  if (mic.busy) return;
+  if (mic.rec && mic.rec.state === 'recording') { mic.rec.stop(); return; }
+  try {
+    mic.stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
+  } catch {
+    toast('مش قادر أوصل للمايك. اتأكد إن فيه مايك متوصل وإن الويندوز سامح للبرامج تستخدمه.', 6000);
+    return;
+  }
+  mic.chunks = [];
+  mic.rec = new MediaRecorder(mic.stream);
+  mic.rec.ondataavailable = (e) => { if (e.data.size) mic.chunks.push(e.data); };
+  mic.rec.onstop = async () => {
+    mic.stream.getTracks().forEach((t) => t.stop());
+    mic.busy = true;
+    btn.classList.remove('rec');
+    btn.textContent = '⏳ بكتب كلامك...';
+    try {
+      const buf = await new Blob(mic.chunks, { type: mic.rec.mimeType }).arrayBuffer();
+      const ctx = new AudioContext({ sampleRate: 16000 });
+      const decoded = await ctx.decodeAudioData(buf);
+      const audio = decoded.getChannelData(0).slice();
+      ctx.close();
+      const r = await office.transcribe(audio);
+      if (r.ok && r.text) {
+        input.value = (input.value ? `${input.value.trimEnd()} ` : '') + r.text;
+        input.focus();
+      } else {
+        toast(r.error || 'ما سمعتش حاجة، جرب تاني.', 6000);
+      }
+    } catch (err) {
+      toast(`حصلت مشكلة في التسجيل: ${err.message}`, 6000);
+    } finally {
+      mic.busy = false;
+      btn.textContent = '🎤 اتكلم';
+    }
+  };
+  mic.rec.start();
+  btn.classList.add('rec');
+  btn.textContent = '⏹️ بسمعك... دوس لما تخلص';
 }
 
 function renderChips() {
@@ -214,7 +260,6 @@ async function sendChat(c) {
   input.value = '';
   renderChips();
   addMsg('islam', text, files);
-  if (!c.real) addMsg('typing', `${c.name} بيكتب...`);
   const r = await office.sendChat({ charId: c.id, text, files });
   if (r.scripted) await new Promise((ok) => setTimeout(ok, 500 + Math.random() * 700));
   if (r.spentToday !== undefined) { S.spentToday = r.spentToday; renderTop(); }
@@ -434,9 +479,21 @@ function openSettings() {
   const s = S.settings;
   openModal(`
     <h2>⚙️ الإعدادات <span class="hint">نسخة ${esc(S.version || '')}</span></h2>
+    <div class="field"><span>الموظفين بيشتغلوا بـ Claude عن طريق</span>
+      <label class="radio"><input type="radio" name="sEngine" value="subscription" ${s.engine !== 'api' ? 'checked' : ''} /> <b>اشتراك Claude بتاعك</b> (من غير تكلفة زيادة، عن طريق Claude Code متسطب على الجهاز)</label>
+      <label class="radio"><input type="radio" name="sEngine" value="api" ${s.engine === 'api' ? 'checked' : ''} /> <b>مفتاح API</b> (بيتحاسب على قد الاستخدام، وفيه حد أقصى يومي)</label>
+    </div>
+    <div id="subBox" class="card" ${s.engine === 'api' ? 'hidden' : ''}>
+      <div>${s.cliFound ? `لقيت Claude Code هنا ✅<br/><code dir="ltr">${esc(s.cliFound)}</code>` : '⚠️ مش لاقي Claude Code على الجهاز ده.'}</div>
+      <p class="hint">مرة واحدة بس: سطّب Claude Code (افتح PowerShell والصق <code dir="ltr">irm https://claude.ai/install.ps1 | iex</code>)، وبعدين اكتب <code dir="ltr">claude</code> وسجّل دخول بحساب Claude بتاعك. بعد كده البرنامج بيستخدمه في الخلفية لوحده.</p>
+      <label class="field"><span>مكانه بإيدك (لو البرنامج مش لاقيه)</span><input id="sCliPath" dir="ltr" placeholder="C:\\Users\\اسمك\\.local\\bin\\claude.exe" value="${esc(s.claudePath || '')}" /></label>
+      <div class="btns"><button class="btn ghost small" id="sTest">جرّب الاتصال</button><span id="sTestOut" class="hint"></span></div>
+    </div>
+    <div id="apiBox" ${s.engine === 'api' ? '' : 'hidden'}>
     <label class="field"><span>مفتاح Claude API ${s.hasKey ? '(محفوظ ✅، اكتب جديد لو عايز تغيّره)' : '(مش محطوط لسه)'}</span>
       <input id="sKey" type="password" placeholder="sk-ant-..." dir="ltr" /></label>
     <p class="hint">المفتاح بيتعمل من console.anthropic.com، وبيتحفظ متشفر على الجهاز ده بس.</p>
+    </div>
     <label class="field"><span>الموديل</span><select id="sModel">${Object.entries(S.models).map(([k, m]) => `<option value="${k}" ${k === s.model ? 'selected' : ''}>${esc(m.label)} · ${m.in}$ / ${m.out}$ لكل مليون توكن</option>`).join('')}</select></label>
     <label class="field"><span>أقصى صرف في اليوم (دولار)</span><input id="sCap" type="number" min="0" step="0.5" value="${s.dailyCapUsd}" dir="ltr" /></label>
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
@@ -451,12 +508,24 @@ function openSettings() {
     </div>`);
   $('#sSave').addEventListener('click', async () => {
     S = await office.saveSettings({
+      engine: document.querySelector('input[name="sEngine"]:checked')?.value,
+      claudePath: $('#sCliPath').value,
       apiKey: $('#sKey').value, model: $('#sModel').value, dailyCapUsd: $('#sCap').value,
       workStart: $('#sStart').value, workEnd: $('#sEnd').value, autoStart: $('#sAuto').checked,
     });
     closeModal(); renderTop(); toast('اتحفظ ✅');
   });
   $('#sClear')?.addEventListener('click', async () => { S = await office.saveSettings({ clearKey: true }); openSettings(); renderTop(); });
+  document.querySelectorAll('input[name="sEngine"]').forEach((r) => r.addEventListener('change', () => {
+    const api = r.value === 'api' && r.checked;
+    $('#apiBox').hidden = !api; $('#subBox').hidden = api;
+  }));
+  $('#sTest').addEventListener('click', async () => {
+    await office.saveSettings({ claudePath: $('#sCliPath').value });
+    $('#sTestOut').textContent = 'بجرّب... (ممكن ياخد دقيقة)';
+    const r = await office.testClaude();
+    $('#sTestOut').textContent = r.ok ? `شغال ✅ Claude رد: ${r.reply}` : `مش شغال ❌ ${r.error}`;
+  });
 }
 
 function openModal(html) { $('#modalBody').innerHTML = html; $('#modal').hidden = false; }
@@ -472,12 +541,15 @@ function renderTop() {
   st.className = `pill ${open ? 'open' : 'closed'}`;
   $('#stage').classList.toggle('closed', !open);
   const cap = S.settings.dailyCapUsd || 1;
-  $('#spendText').textContent = `${S.spentToday.toFixed(2)}$ / ${S.settings.dailyCapUsd}$`;
+  const sub = S.settings.engine !== 'api';
+  $('#spendText').textContent = sub ? 'اشتراك Claude' : `${S.spentToday.toFixed(2)}$ / ${S.settings.dailyCapUsd}$`;
+  $('.meter').hidden = sub;
   $('#spendBar').style.width = `${Math.min(100, (S.spentToday / cap) * 100)}%`;
   const review = S.tasks.filter((t) => t.status === 'review').length;
   $('#reviewCount').hidden = review === 0;
   $('#reviewCount').textContent = review;
-  $('#keyBanner').hidden = S.settings.hasKey;
+  $('#keyBanner').hidden = sub ? !!S.settings.cliFound : S.settings.hasKey;
+  $('#keyBanner .msg-text').textContent = sub ? 'مش لاقي Claude Code على الجهاز، فالموظفين هيردوا بكلام جاهز بس.' : 'مفيش مفتاح API لسه، فالموظفين هيردوا بكلام جاهز بس.';
 }
 
 const tickerItems = [];
@@ -592,6 +664,10 @@ async function init() {
     toast(`${byId(charId).name} حفظ قاعدة جديدة في دليل الشغل 📌`);
     tick(charId, 'حفظ قاعدة جديدة في دليل الشغل 📌');
     if (selected === charId && tab === 'rules') renderDrawer();
+  });
+  office.on('voice:progress', (p) => {
+    const btn = $('#micBtn');
+    if (p.status === 'download' && btn) btn.textContent = `⏳ بنزّل ملف الصوت (مرة واحدة بس، ${p.mb || ''} ميجا) ${p.progress}%`;
   });
   office.on('report:new', async () => {
     await reload();

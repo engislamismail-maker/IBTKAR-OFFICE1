@@ -12,6 +12,8 @@ const DEFAULTS = {
     workStart: 8,
     workEnd: 17,
     autoStart: true,     // البرنامج يفتح لوحده مع تشغيل الويندوز
+    engine: 'subscription', // subscription = اشتراك Claude عن طريق Claude Code، api = مفتاح API
+    claudePath: '',      // مكان Claude Code لو البرنامج مش لاقيه لوحده
   },
   chars: {},     // id -> { rules: [], skills: {}, emotion }
   chats: {},     // id -> [ { role, text, at, files } ]

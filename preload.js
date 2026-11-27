@@ -19,9 +19,11 @@ contextBridge.exposeInMainWorld('office', {
   control: invoke('char:control'),
   saveSettings: invoke('settings:save'),
   makeReport: invoke('report:make'),
+  testClaude: invoke('claude:test'),
+  transcribe: invoke('voice:transcribe'),
   addActivity: invoke('activity:add'),
   on: (channel, fn) => {
-    const allowed = ['tasks:changed', 'char:busy', 'rules:changed', 'report:new'];
+    const allowed = ['tasks:changed', 'char:busy', 'rules:changed', 'report:new', 'voice:progress'];
     if (!allowed.includes(channel)) return;
     ipcRenderer.on(channel, (_e, payload) => fn(payload));
   },
