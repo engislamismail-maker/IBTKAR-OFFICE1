@@ -343,6 +343,7 @@ function renderDrawer() {
     ? [['chat', 'الشات'], ['tasks', 'التاسكات'], ['rules', 'دليل الشغل'], ['control', 'المهارات والمزاج'], ['about', 'الشخصية']]
     : [['chat', 'الشات'], ['about', 'الشخصية']];
   if (c.id === 'ziko') tabs.splice(1, 0, ['hr', '📁 ملفات الموظفين']);
+  if (c.id === 'kareem') tabs.splice(1, 0, ['review', '📐 مراجعة اللوح']);
   if (!tabs.some(([k]) => k === tab)) tab = tabs[0][0];
   $('#drawerBody').innerHTML = `
     <div class="profile">
@@ -356,7 +357,7 @@ function renderDrawer() {
     <div class="tabs">${tabs.map(([k, l]) => `<button data-tab="${k}" class="${k === tab ? 'active' : ''}">${l}</button>`).join('')}</div>
     <div id="pane" class="tabpane ${tab === 'chat' ? 'chat' : ''}"></div>`;
   $('#drawerBody').querySelectorAll('.tabs button').forEach((b) => b.addEventListener('click', () => { tab = b.dataset.tab; renderDrawer(); }));
-  ({ chat: paneChat, tasks: paneTasks, rules: paneRules, control: paneControl, about: paneAbout, hr: paneHr })[tab](c, $('#pane'));
+  ({ chat: paneChat, tasks: paneTasks, rules: paneRules, control: paneControl, about: paneAbout, hr: paneHr, review: paneReview })[tab](c, $('#pane'));
 }
 
 // ===== جروب ابتكار =====
@@ -934,6 +935,51 @@ function openCv(id, editing = false) {
   $('#cvBack').addEventListener('click', closeModal);
   $('#cvEdit').addEventListener('click', () => openCv(id, true));
   $('#cvPrint').addEventListener('click', () => { document.body.classList.add('printing-cv'); window.print(); setTimeout(() => document.body.classList.remove('printing-cv'), 500); });
+}
+
+// ===== كريم بيراجع لوح الشوب دروينج =====
+let reviewFiles = [];
+const SEV = { high: ['🔴', 'مهم'], medium: ['🟠', 'متوسط'], low: ['🟡', 'بسيط'] };
+const VERDICT = { ok: '✅ تنزل الورشة', minor: '🟠 تعديلات بسيطة', major: '🔴 لازم تتعدل قبل التنفيذ' };
+function reviewHtml(r) {
+  const head = `<div class="lib-head"><b>${esc(r.project || 'مراجعة لوح')}</b><span class="lib-meta">${new Date(r.at).toLocaleString('ar-EG', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })} · ${r.files.length} ملف</span><span class="lib-actions"><button class="btn small ghost" data-rvdel="${r.id}">مسح</button></span></div>`;
+  if (r.status === 'running') return `<div class="lib-item">${head}<div class="lib-sum">⏳ كريم بيراجع دلوقتي... (ممكن ياخد كام دقيقة، هيبعتلك إشعار لما يخلص)</div></div>`;
+  if (r.status === 'error') return `<div class="lib-item">${head}<div class="msg err">${esc(r.error || 'حصلت مشكلة')}</div></div>`;
+  const x = r.result || {};
+  return `<div class="lib-item">${head}
+    <div class="rv-verdict">${VERDICT[x.verdict] || ''}</div>
+    <p>${esc(x.summary || '')}</p>
+    ${(x.issues || []).length ? `<h4>الملاحظات (${x.issues.length})</h4><div class="rv-issues">${x.issues.map((i) => `<div class="rv-issue ${i.severity}"><b>${SEV[i.severity]?.[0] || ''} ${esc(i.sheet || '')}</b> ${esc(i.issue)}<div class="rv-fix">التعديل: ${esc(i.fix)}</div></div>`).join('')}</div>` : ''}
+    ${(x.missing || []).length ? `<h4>مقاسات وتفاصيل ناقصة</h4><ul class="plain">${x.missing.map((m) => `<li>📏 ${esc(m)}</li>`).join('')}</ul>` : ''}
+    ${(x.questions || []).length ? `<h4>أسئلة محتاجة رد</h4><ul class="plain">${x.questions.map((m) => `<li>❓ ${esc(m)}</li>`).join('')}</ul>` : ''}
+    <div class="btns"><button class="btn small ghost" data-rvcopy="${r.id}">نسخ الملاحظات</button></div>
+  </div>`;
+}
+async function paneReview(_c, pane) {
+  const list = await office.reviewsList();
+  if (!PS) PS = await office.projectsState();
+  pane.innerHTML = `
+    <div class="card">
+      <p class="hint">ارفع لوح الشوب دروينج (PDF أو صور)، وكريم يطلعلك الأخطاء والمقاسات الناقصة قبل ما تنزل الورشة.</p>
+      <label class="field"><span>المشروع</span><input id="rvProject" list="rvProjects" placeholder="مثلاً: مطبخ شقة التجمع" /><datalist id="rvProjects">${(PS?.projects || []).map((p) => `<option value="${esc(p.name)}">`).join('')}</datalist></label>
+      <label class="field"><span>عايزه يركز على إيه؟ (اختياري)</span><input id="rvNotes" placeholder="مثلاً: ارتفاع الكاونتر ومكان الأجهزة" /></label>
+      <div class="chips" id="rvChips">${reviewFiles.map((f) => `<span class="chip">📄 ${esc(f.name)}</span>`).join('')}</div>
+      <div class="btns"><button class="btn ghost small" id="rvPick">📎 اختار اللوح</button><span class="spacer"></span><button class="btn primary" id="rvStart" ${reviewFiles.length ? '' : 'disabled'}>📐 راجعها يا كريم</button></div>
+    </div>
+    <div class="lib-list">${list.map(reviewHtml).join('') || '<p class="muted">لسه مفيش مراجعات.</p>'}</div>`;
+  $('#rvPick').addEventListener('click', async () => { reviewFiles.push(...await office.pickFiles()); paneReview(_c, pane); });
+  $('#rvStart').addEventListener('click', async () => {
+    await office.reviewsStart({ project: $('#rvProject').value, notes: $('#rvNotes').value, files: reviewFiles });
+    reviewFiles = [];
+    toast('كريم بدأ يراجع، هيبعتلك لما يخلص 📐', 5000);
+    paneReview(_c, pane);
+  });
+  pane.querySelectorAll('[data-rvdel]').forEach((b) => b.addEventListener('click', async () => { await office.reviewsDelete(b.dataset.rvdel); paneReview(_c, pane); }));
+  pane.querySelectorAll('[data-rvcopy]').forEach((b) => b.addEventListener('click', async () => {
+    const r = list.find((x) => x.id === b.dataset.rvcopy); const x = r.result || {};
+    const txt = [`مراجعة لوح: ${r.project}`, VERDICT[x.verdict] || '', x.summary, '', ...(x.issues || []).map((i, n) => `${n + 1}. ${i.sheet ? `[${i.sheet}] ` : ''}${i.issue}\n   التعديل: ${i.fix}`), ...(x.missing?.length ? ['', 'ناقص:', ...x.missing.map((m) => `- ${m}`)] : []), ...(x.questions?.length ? ['', 'أسئلة:', ...x.questions.map((m) => `- ${m}`)] : [])].join('\n');
+    await navigator.clipboard.writeText(txt); toast('اتنسخت ✅');
+  }));
 }
 
 // ===== متابعة المشاريع (بوسي بتتابع) =====
@@ -1708,6 +1754,7 @@ async function init() {
       $('#groupCount').textContent = String(Number($('#groupCount').textContent || 0) + 1);
     }
   });
+  office.on('reviews:changed', () => { if (selected === 'kareem' && tab === 'review') renderDrawer(); });
   office.on('chat:delta', ({ reqId, text }) => deltaSinks.get(reqId)?.(text));
   office.on('library:changed', () => { if (libraryOpen()) openLibrary(); });
   office.on('voice:progress', (p) => {

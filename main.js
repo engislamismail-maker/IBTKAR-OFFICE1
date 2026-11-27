@@ -451,6 +451,64 @@ function registerIpc() {
     }
   });
 
+  // ===== كريم بيراجع لوح الشوب دروينج =====
+  const REVIEW_SCHEMA = {
+    type: 'object',
+    properties: {
+      summary: { type: 'string', description: 'رأيك العام في جملتين' },
+      verdict: { type: 'string', enum: ['ok', 'minor', 'major'], description: 'ok = تنزل الورشة، minor = تعديلات بسيطة، major = لازم تتعدل قبل التنفيذ' },
+      issues: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            sheet: { type: 'string', description: 'اسم/رقم اللوحة أو الصفحة' },
+            severity: { type: 'string', enum: ['high', 'medium', 'low'] },
+            issue: { type: 'string' },
+            fix: { type: 'string' },
+          },
+          required: ['severity', 'issue', 'fix'],
+        },
+      },
+      missing: { type: 'array', items: { type: 'string' }, description: 'مقاسات أو تفاصيل ناقصة' },
+      questions: { type: 'array', items: { type: 'string' }, description: 'أسئلة محتاجة رد من إسلام أو العميل' },
+    },
+    required: ['summary', 'verdict', 'issues', 'missing', 'questions'],
+  };
+  if (!Array.isArray(store.data.reviews)) store.data.reviews = [];
+  ipcMain.handle('reviews:list', () => store.data.reviews.slice(-40).reverse());
+  ipcMain.handle('reviews:delete', (_e, id) => { store.data.reviews = store.data.reviews.filter((r) => r.id !== id); store.save(); return store.data.reviews.slice(-40).reverse(); });
+  ipcMain.handle('reviews:start', (_e, { project, notes, files }) => {
+    const rv = { id: `rv${Date.now()}`, project: String(project || ''), notes: String(notes || ''), files: files || [], at: Date.now(), status: 'running' };
+    store.data.reviews.push(rv);
+    store.save();
+    send('char:busy', { charId: 'kareem', busy: true, label: 'بيراجع اللوح' });
+    const prompt = [
+      'إسلام باعتلك لوح شوب دروينج تراجعها قبل ما تنزل الورشة. افتح كل الملفات وبص على كل لوحة بالتفصيل.',
+      rv.project ? `المشروع: ${rv.project}` : '',
+      rv.notes ? `ملاحظات إسلام: ${rv.notes}` : '',
+      '',
+      'دوّر على:',
+      '- مقاسات ناقصة أو مش متقفلة (مجموع المقاسات الجزئية مش مساوي للكلي).',
+      '- تعارض بين المسقط والقطاعات والواجهات.',
+      '- سُمك الخامات والتخانات والفواصل، وارتفاعات الكاونتر والدواليب والرفوف.',
+      '- الأجهزة والمفصلات والمجاري والإكسسوارات ومكان الكهربا والسباكة.',
+      '- أي حاجة الورشة هتسأل عليها أو هتغلط فيها.',
+      '',
+      'كل ملاحظة اكتبها واضحة للمهندس اللي هيعدّل: اللوحة فين، المشكلة، والتعديل المطلوب. ما تألفش مقاسات مش موجودة في اللوح.',
+    ].filter((x) => x !== '').join('\n');
+    brain.structured('kareem', prompt, REVIEW_SCHEMA, { effort: 'high', files: rv.files, timeoutMs: 20 * 60 * 1000 })
+      .then((result) => {
+        rv.result = result; rv.status = 'done';
+        const n = (result.issues || []).length;
+        store.addActivity('kareem', `راجع لوح ${rv.project || ''}: ${n} ملاحظة`);
+        notify('📐 كريم خلّص المراجعة', `${rv.project || 'اللوح'}: ${n} ملاحظة، ${(result.missing || []).length} مقاس ناقص`);
+      })
+      .catch((err) => { rv.status = 'error'; rv.error = friendlyError(err); })
+      .finally(() => { store.save(); send('char:busy', { charId: 'kareem', busy: false }); send('reviews:changed', rv.id); });
+    return store.data.reviews.slice(-40).reverse();
+  });
+
   // ===== متابعة المشاريع =====
   ipcMain.handle('projects:state', () => projects.state());
   ipcMain.handle('projects:save', (_e, p) => { const x = projects.save(p); return { id: x.id, state: projects.state() }; });

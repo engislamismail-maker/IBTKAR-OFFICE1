@@ -9,6 +9,9 @@ contextBridge.exposeInMainWorld('office', {
   sendChat: invoke('chat:send'),
   voiceChat: invoke('chat:voice'),
   saveCv: invoke('cv:save'),
+  reviewsList: invoke('reviews:list'),
+  reviewsDelete: invoke('reviews:delete'),
+  reviewsStart: invoke('reviews:start'),
   projectsState: invoke('projects:state'),
   projectsSave: invoke('projects:save'),
   projectsDelete: invoke('projects:delete'),
@@ -61,7 +64,7 @@ contextBridge.exposeInMainWorld('office', {
   transcribe: invoke('voice:transcribe'),
   addActivity: invoke('activity:add'),
   on: (channel, fn) => {
-    const allowed = ['tasks:changed', 'char:busy', 'rules:changed', 'report:new', 'voice:progress', 'group:msg', 'group:typing', 'library:changed', 'chat:delta'];
+    const allowed = ['tasks:changed', 'char:busy', 'rules:changed', 'report:new', 'voice:progress', 'group:msg', 'group:typing', 'library:changed', 'chat:delta', 'reviews:changed'];
     if (!allowed.includes(channel)) return;
     ipcRenderer.on(channel, (_e, payload) => fn(payload));
   },

@@ -424,3 +424,11 @@ h3.sec { font-size: 14px; color: var(--red); margin: 14px 0 6px; }
 .pph small { display: block; font-size: 11px; color: #7a6a64; }
 .pph .x { position: absolute; top: 4px; left: 4px; border: 0; border-radius: 50%; width: 22px; height: 22px; background: rgba(0,0,0,.55); color: #fff; cursor: pointer; }
 .plog li { font-size: 13px; }
+
+/* ===== مراجعة اللوح ===== */
+.rv-verdict { font-weight: 700; margin: 4px 0; }
+.rv-issues { display: flex; flex-direction: column; gap: 6px; }
+.rv-issue { border-right: 4px solid #e6c34a; background: #fffbea; padding: 6px 10px; border-radius: 8px; font-size: 13px; }
+.rv-issue.high { border-color: #d64545; background: #fff0f0; }
+.rv-issue.medium { border-color: #f09a3c; background: #fff6ec; }
+.rv-fix { color: #17703f; margin-top: 2px; }
