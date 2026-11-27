@@ -1367,13 +1367,19 @@ function openTasksModal() {
 function openReportModal() {
   const reports = [...S.reports].sort((a, b) => b.at - a.at);
   openModal(`
-    <h2>🗂️ التقارير اليومية من بوسي</h2>
-    <p class="hint">بوسي بتكتب التقرير لوحدها بعد الساعة ${S.settings.workEnd}. وتقدر تطلبه دلوقتي.</p>
-    <div class="btns" style="margin-bottom:12px"><button class="btn primary" id="mkReport">اطلب التقرير دلوقتي</button></div>
-    ${reports.length ? reports.map((r) => `<div class="card"><h4>${esc(r.date)}</h4><div class="report">${md(r.text)}</div></div>`).join('') : '<div class="empty">لسه مفيش تقارير.</div>'}`);
+    <h2>🗂️ تقارير بوسي</h2>
+    <p class="hint">بوسي بتكتب التقرير اليومي لوحدها بعد الساعة ${S.settings.workEnd}، وكل خميس بتكتب تقرير الأسبوع كله.</p>
+    <div class="btns" style="margin-bottom:12px"><button class="btn primary" id="mkReport">اطلب تقرير النهارده</button><button class="btn" id="mkWeekly">🗓️ اطلب تقرير الأسبوع</button></div>
+    ${reports.length ? reports.map((r) => `<div class="card ${r.weekly ? 'weekly' : ''}"><h4>${r.weekly ? '🗓️ التقرير الأسبوعي · ' : ''}${esc(r.date)}</h4><div class="report">${md(r.text)}</div></div>`).join('') : '<div class="empty">لسه مفيش تقارير.</div>'}`);
   $('#mkReport').addEventListener('click', async (e) => {
     e.target.disabled = true; e.target.textContent = 'بوسي بتكتب...';
     const r = await office.makeReport();
+    if (!r.ok) toast(r.error, 6000);
+    await reload(); openReportModal();
+  });
+  $('#mkWeekly').addEventListener('click', async (e) => {
+    e.target.disabled = true; e.target.textContent = 'بوسي بتكتب تقرير الأسبوع...';
+    const r = await office.makeWeekly();
     if (!r.ok) toast(r.error, 6000);
     await reload(); openReportModal();
   });

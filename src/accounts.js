@@ -40,8 +40,14 @@ function summarize(state) {
     .sort((a, b) => String(a.due).localeCompare(String(b.due)));
   const recent = [...(state.expenses || [])].sort((a, b) => String(b.date).localeCompare(String(a.date))).slice(0, 12)
     .map((e) => ({ date: e.date, amount: num(e.amount), project: e.project || '', description: e.description || '', by: e.by || '' }));
+  const weekAgo = Date.now() - 7 * 864e5;
+  const inWeek = (x) => new Date(x.date).getTime() >= weekAgo;
   return {
     at: Date.now(),
+    week: {
+      income: Math.round((state.income || []).filter(inWeek).reduce((a, x) => a + num(x.amount), 0)),
+      expenses: Math.round((state.expenses || []).filter(inWeek).reduce((a, x) => a + num(x.amount), 0)),
+    },
     month: now.toLocaleDateString('ar-EG', { month: 'long', year: 'numeric' }),
     income: Math.round(incMonth.reduce((a, x) => a + num(x.amount), 0)),
     expenses: Math.round(expMonth.reduce((a, x) => a + num(x.amount), 0)),

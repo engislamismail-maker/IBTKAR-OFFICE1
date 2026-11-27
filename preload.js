@@ -50,6 +50,7 @@ contextBridge.exposeInMainWorld('office', {
   control: invoke('char:control'),
   saveSettings: invoke('settings:save'),
   makeReport: invoke('report:make'),
+  makeWeekly: invoke('report:weekly'),
   testClaude: invoke('claude:test'),
   getGroup: invoke('group:get'),
   sendGroup: invoke('group:send'),

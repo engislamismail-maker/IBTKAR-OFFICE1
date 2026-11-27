@@ -666,6 +666,23 @@ class Brain {
     return out;
   }
 
+  async weeklyReport(info) {
+    const sec = (title, arr) => (arr.length ? ['', `## ${title}`, ...arr.map((x) => `- ${x}`)] : ['', `## ${title}`, '- مفيش']);
+    const lines = [
+      'اكتبي لإسلام التقرير الأسبوعي للمكتب (آخر ٧ أيام) بأسلوبك، مترتب بعناوين:',
+      '١) الشغل اللي اتعمل، ٢) المشاريع ووصلت لفين، ٣) الفلوس، ٤) العملاء الجداد وعروض الأسعار، ٥) محتاجين قرار منك في إيه، ٦) أهم ٣ حاجات للأسبوع الجاي.',
+      'استخدمي الأرقام اللي تحت بس وما تألفيش أي رقم. لو مفيش أرقام فلوس، قولي إن محمود محتاج يسحب أرقام التطبيق.',
+      ...sec('التاسكات', info.tasks),
+      ...sec('المشاريع', info.projects),
+      ...sec('تنبيهات', info.flags),
+      ...sec('الفلوس (من تطبيق ابتكار)', info.money),
+      ...sec('عملاء جداد وعروض أسعار', info.newClients),
+      ...sec('مراجعات كريم وأفكار سارة', [...info.reviews, ...info.moods]),
+      '', 'ما تستخدميش أدوات وما توزعيش تاسكات.',
+    ];
+    return this.converse('boussy', { prompt: lines.join('\n') }, { effort: 'medium', noActions: true });
+  }
+
   async dailyReport(tasksToday, projectFlags = []) {
     const lines = ['اعملي لإسلام التقرير اليومي باللي اتعمل النهارده في المكتب، بأسلوبك.'];
     if (projectFlags.length) lines.push('', 'تنبيهات المشاريع (لازم تبقى في التقرير):', ...projectFlags.map((f) => `- ${f}`));

@@ -291,6 +291,52 @@ async function makeDailyReport({ manual = false } = {}) {
   }
 }
 
+// التقرير الأسبوعي: كل خميس بعد التقرير اليومي
+function weekKey(d = new Date()) {
+  const x = new Date(d); x.setHours(0, 0, 0, 0);
+  x.setDate(x.getDate() - ((x.getDay() + 1) % 7)); // بداية الأسبوع (السبت)
+  return x.toISOString().slice(0, 10);
+}
+async function makeWeeklyReport({ manual = false } = {}) {
+  const key = weekKey();
+  if (!manual && store.data.reports.some((r) => r.weekly && r.week === key)) return null;
+  const since = Date.now() - 7 * 864e5;
+  const t = store.data.tasks.filter((x) => x.createdAt >= since || (x.updatedAt || 0) >= since);
+  const ps = projects.list();
+  const S = require('./src/projects').STAGES;
+  const info = {
+    tasks: t.map((x) => `${charName(x.charId)}: ${x.title} (${{ running: 'شغال', review: 'مستني رأيك', approved: 'اتوافق عليه', error: 'اتعطل' }[x.status] || x.status})`),
+    projects: ps.filter((p) => !p.done || p.log.some((l) => l.at >= since)).map((p) => `${p.name}: ${p.done ? 'اتسلم' : `مرحلة ${S[p.stage].label}`}${p.log.filter((l) => l.at >= since).length ? ` — الأسبوع ده: ${p.log.filter((l) => l.at >= since).map((l) => l.text).join('، ')}` : ''}`),
+    flags: projects.allFlags().map((f) => `${f.project}: ${f.text}`),
+    newClients: [
+      ...ps.filter((p) => p.createdAt >= since).map((p) => `مشروع جديد: ${p.name}${p.client ? ` (${p.client})` : ''}`),
+      ...(store.data.quotes || []).filter((q) => q.date >= since).map((q) => `عرض سعر ${q.no} لـ ${q.client || 'عميل'}${q.title ? ` (${q.title})` : ''}`),
+    ],
+    money: accounts.summary ? (() => { const a = accounts.summary; return [
+      `آخر سحب من تطبيق ابتكار: ${new Date(a.at).toLocaleDateString('ar-EG')}`,
+      a.week ? `دخل آخر ٧ أيام ${a.week.income} ج.م، ومصروفات ${a.week.expenses} ج.م` : '',
+      `دخل الشهر ${a.income} ج.م، مصروفات الشهر ${a.expenses} ج.م`,
+      `على العملاء ${a.owesTotal} ج.م: ${a.owes.slice(0, 6).map((o) => `${o.name} ${o.remaining}`).join('، ')}`,
+    ].filter(Boolean); })() : [],
+    reviews: (store.data.reviews || []).filter((r) => r.at >= since).map((r) => `كريم راجع ${r.project || 'لوح'}: ${(r.result?.issues || []).length} ملاحظة`),
+    moods: (store.data.moods || []).filter((m) => m.at >= since && m.result).map((m) => `سارة: ${m.req.space} (${m.result.concept})`),
+  };
+  send('char:busy', { charId: 'boussy', busy: true, label: 'بتكتب التقرير الأسبوعي' });
+  try {
+    const { text } = await brain.weeklyReport(info);
+    const report = { date: `أسبوع ${key}`, week: key, weekly: true, text, at: Date.now() };
+    store.data.reports = store.data.reports.filter((r) => !(r.weekly && r.week === key));
+    store.data.reports.push(report);
+    store.save();
+    store.addActivity('boussy', 'التقرير الأسبوعي جاهز 🗓️');
+    notify('🗓️ التقرير الأسبوعي من بوسي', 'تقرير الأسبوع جاهز، افتحه من البرنامج.');
+    send('report:new', report);
+    return report;
+  } finally {
+    send('char:busy', { charId: 'boussy', busy: false });
+  }
+}
+
 function startScheduler() {
   setInterval(() => {
     const now = new Date();
@@ -300,7 +346,9 @@ function startScheduler() {
       makeMorningBrief().catch(() => {});
     }
     if (now.getHours() >= workEnd && now.getHours() < 23) {
-      makeDailyReport().catch((err) => store.addActivity('boussy', `التقرير ما اتعملش: ${friendlyError(err)}`));
+      makeDailyReport()
+        .then(() => (now.getDay() === 4 ? makeWeeklyReport() : null))
+        .catch((err) => store.addActivity('boussy', `التقرير ما اتعملش: ${friendlyError(err)}`));
     }
   }, 60 * 1000);
 }
@@ -881,6 +929,9 @@ function registerIpc() {
 
   ipcMain.handle('brief:make', async () => ({ ok: true, text: await makeMorningBrief({ manual: true }) }));
 
+  ipcMain.handle('report:weekly', async () => {
+    try { return { ok: true, report: await makeWeeklyReport({ manual: true }) }; } catch (err) { return { ok: false, error: friendlyError(err) }; }
+  });
   ipcMain.handle('report:make', async () => {
     try { return { ok: true, report: await makeDailyReport({ manual: true }) }; }
     catch (err) { return { ok: false, error: friendlyError(err) }; }
