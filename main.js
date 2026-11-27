@@ -8,6 +8,7 @@ const { scriptedReply, suggestionsFor } = require('./src/scripted');
 const { Voice, MODELS: VOICE_MODELS, defaultCacheDir } = require('./src/voice');
 const { CV } = require('./src/cv');
 const { Quotes } = require('./src/quotes');
+const { Projects } = require('./src/projects');
 const { pickResponders } = require('./src/group');
 const { Library, CATEGORIES, TEXT_EXT, EXCEL_EXT } = require('./src/library');
 const { Tts } = require('./src/tts');
@@ -15,6 +16,7 @@ const tts = new Tts();
 
 let library;
 let quotes;
+let projects;
 
 let voice;
 
@@ -176,6 +178,7 @@ async function makeMorningBrief({ manual = false } = {}) {
     errors: t.filter((x) => x.status === 'error').map((x) => `${charName(x.charId)}: ${x.title}`),
     lastReport: store.data.reports[store.data.reports.length - 1]?.text || '',
     files: (store.data.files || []).slice(-5).map((f) => f.name),
+    projectFlags: projects.allFlags().map((f) => `${f.project}: ${f.text}`),
   };
   send('char:busy', { charId: 'boussy', busy: true, label: 'بتجهز صباح الخير' });
   let text;
@@ -185,6 +188,7 @@ async function makeMorningBrief({ manual = false } = {}) {
     const parts = ['صباح الخير يا باشمهندس، المكتب فتح والكل في مكانه ☀️🤍'];
     if (info.review.length) parts.push(`مستنيين رأيك في ${info.review.length} تاسك: ${info.review.join('، ')}`);
     if (info.errors.length) parts.push(`فيه ${info.errors.length} تاسك محتاج يتعاد.`);
+    if (info.projectFlags.length) parts.push(`⚠️ تنبيهات المشاريع:\n${info.projectFlags.map((x) => `- ${x}`).join('\n')}`);
     text = parts.join('\n');
   } finally {
     send('char:busy', { charId: 'boussy', busy: false });
@@ -266,10 +270,11 @@ async function makeDailyReport({ manual = false } = {}) {
   send('char:busy', { charId: 'boussy', busy: true, label: 'بتكتب التقرير اليومي' });
   try {
     let text;
-    if (tasksToday.length === 0 && !manual) {
+    const flags = projects.allFlags().map((f) => `${f.project}: ${f.text}`);
+    if (tasksToday.length === 0 && !flags.length && !manual) {
       text = 'يا باشمهندس، النهارده ما كانش فيه تاسكات متسجلة. المكتب كان هادي، وكله في مكانه 🤍';
     } else {
-      ({ text } = await brain.dailyReport(tasksToday));
+      ({ text } = await brain.dailyReport(tasksToday, flags));
     }
     const report = { date: today, text, at: Date.now() };
     store.data.reports = store.data.reports.filter((r) => !(r.date === today));
@@ -445,6 +450,24 @@ function registerIpc() {
       send('char:busy', { charId, busy: false });
     }
   });
+
+  // ===== متابعة المشاريع =====
+  ipcMain.handle('projects:state', () => projects.state());
+  ipcMain.handle('projects:save', (_e, p) => { const x = projects.save(p); return { id: x.id, state: projects.state() }; });
+  ipcMain.handle('projects:delete', (_e, id) => { projects.remove(id); return projects.state(); });
+  ipcMain.handle('projects:stage', (_e, { id, stage }) => { const p = projects.setStage(id, stage); if (p) store.addActivity('boussy', `${p.name}: دخل مرحلة ${require('./src/projects').STAGES[p.stage].label}`); return projects.state(); });
+  ipcMain.handle('projects:finish', (_e, { id, done }) => { const p = projects.finish(id, done); if (p && done) postToGroup('boussy', `مشروع ${p.name} اتسلم ✅ مبروك يا جماعة 🤍`); return projects.state(); });
+  ipcMain.handle('projects:contacted', (_e, { id, note }) => { projects.contacted(id, note); return projects.state(); });
+  ipcMain.handle('projects:log', (_e, { id, text }) => { projects.addLog(id, text); return projects.state(); });
+  ipcMain.handle('projects:rules', (_e, r) => { projects.setRules(r); return projects.state(); });
+  ipcMain.handle('projects:addPhotos', async (_e, { id, caption }) => {
+    const r = await dialog.showOpenDialog(win, { title: 'صور المشروع', properties: ['openFile', 'multiSelections'], filters: [{ name: 'صور', extensions: ['jpg', 'jpeg', 'png', 'webp', 'gif'] }] });
+    if (r.canceled || !r.filePaths.length) return projects.state();
+    projects.addPhotos(id, r.filePaths, caption);
+    return projects.state();
+  });
+  ipcMain.handle('projects:removePhoto', (_e, { id, path: p }) => { projects.removePhoto(id, p); return projects.state(); });
+  ipcMain.handle('projects:openPhoto', (_e, p) => { if (p && p.startsWith(projects.dir)) shell.openPath(p); return true; });
 
   // ===== عروض الأسعار =====
   ipcMain.handle('quotes:state', () => quotes.state());
@@ -846,7 +869,8 @@ app.whenReady().then(() => {
   session.defaultSession.setPermissionCheckHandler((_wc, permission) => permission === 'media');
   library = new Library(store);
   quotes = new Quotes(store);
-  brain = new Brain({ store, getApiKey, getClaudeCli, characters: CHARACTERS, onToolEvent, library });
+  projects = new Projects(store);
+  brain = new Brain({ store, getApiKey, getClaudeCli, characters: CHARACTERS, onToolEvent, library, projects });
   // أي تاسك كان شغال والبرنامج اتقفل، نرجّعه "اتعطل" علشان إسلام يعيده
   for (const t of store.data.tasks) if (t.status === 'running') { t.status = 'error'; t.error = 'البرنامج اتقفل والتاسك شغال، دوس "إعادة".'; }
   store.save();

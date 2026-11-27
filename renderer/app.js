@@ -936,6 +936,121 @@ function openCv(id, editing = false) {
   $('#cvPrint').addEventListener('click', () => { document.body.classList.add('printing-cv'); window.print(); setTimeout(() => document.body.classList.remove('printing-cv'), 500); });
 }
 
+// ===== متابعة المشاريع (بوسي بتتابع) =====
+let PS = null;
+const fileUrl = (p) => `file:///${String(p).replace(/\\/g, '/').replace(/^\/+/, '')}`.replace(/#/g, '%23').replace(/\?/g, '%3F');
+function setFlagCount() {
+  const n = (PS?.projects || []).reduce((a, p) => a + p.flags.filter((f) => f.level === 'red' || f.level === 'amber').length, 0);
+  const el = $('#flagCount');
+  if (el) { el.textContent = String(n); el.hidden = !n; }
+}
+async function refreshFlags() { try { PS = await office.projectsState(); setFlagCount(); } catch { /* ignore */ } }
+const flagHtml = (f) => `<span class="pflag ${f.level}">${f.level === 'red' ? '🔴' : '🟠'} ${esc(f.text)}</span>`;
+
+async function openProjects(id = null) {
+  PS = await office.projectsState();
+  setFlagCount();
+  if (id) return projectDetail(id);
+  const open = PS.projects.filter((p) => !p.done);
+  const done = PS.projects.filter((p) => p.done);
+  const card = (p) => {
+    const pct = Math.round(((p.done ? PS.stages.length : p.stage) / PS.stages.length) * 100);
+    const cover = p.photos[p.photos.length - 1];
+    return `<button class="pcard" data-p="${p.id}">
+      ${cover ? `<img src="${fileUrl(cover.path)}" alt="" />` : '<div class="pcover">🏗️</div>'}
+      <div class="pbody">
+        <b>${esc(p.name)}</b>
+        <div class="muted">${esc(p.client || '')}${p.location ? ` · ${esc(p.location)}` : ''}</div>
+        <div class="pbar"><span style="width:${pct}%"></span></div>
+        <div class="pstage">${p.done ? '✅ اتسلم' : `المرحلة: ${esc(PS.stages[p.stage].label)}`}${p.dueAt ? ` · التسليم ${new Date(p.dueAt).toLocaleDateString('ar-EG', { day: 'numeric', month: 'short' })}` : ''}</div>
+        ${p.flags.map(flagHtml).join('')}
+      </div>
+    </button>`;
+  };
+  const flags = open.flatMap((p) => p.flags.map((f) => ({ ...f, name: p.name })));
+  openModal(`
+    <h2>🏗️ المشاريع <small class="muted">بوسي بتتابعها</small></h2>
+    ${flags.length ? `<div class="q-comment"><img src="${face('boussy')}" alt="" /><span><b>بوسي:</b> خلّي بالك يا باشمهندس:<br>${flags.map((f) => `• ${esc(f.name)}: ${esc(f.text)}`).join('<br>')}</span></div>` : ''}
+    <div class="btns" style="margin-bottom:10px"><button class="btn primary" id="pNew">➕ مشروع جديد</button><span class="spacer"></span>
+      <label class="muted" style="font-size:12px">بوسي تنبه لو مرحلة واقفة <input id="rStage" type="number" min="1" value="${PS.rules.stageDays}" style="width:52px" /> يوم، أو العميل محدش كلمه <input id="rContact" type="number" min="1" value="${PS.rules.contactDays}" style="width:52px" /> يوم</label></div>
+    <div class="pgrid">${open.map(card).join('') || '<p class="muted">لسه مفيش مشاريع. دوس "مشروع جديد".</p>'}</div>
+    ${done.length ? `<h3 class="sec">مشاريع اتسلمت</h3><div class="pgrid">${done.map(card).join('')}</div>` : ''}`);
+  $('#pNew').addEventListener('click', () => projectForm());
+  document.querySelectorAll('[data-p]').forEach((b) => b.addEventListener('click', () => projectDetail(b.dataset.p)));
+  const saveRules = async () => { PS = await office.projectsRules({ stageDays: $('#rStage').value, contactDays: $('#rContact').value }); setFlagCount(); };
+  $('#rStage').addEventListener('change', saveRules);
+  $('#rContact').addEventListener('change', saveRules);
+}
+
+function projectForm(p = {}) {
+  const f = (k, label, extra = '') => `<label class="field"><span>${label}</span><input id="pf_${k}" value="${esc(p[k] ?? '')}" ${extra} /></label>`;
+  const due = p.dueAt ? new Date(p.dueAt).toISOString().slice(0, 10) : '';
+  openModal(`
+    <h2>${p.id ? '✏️ تعديل المشروع' : '➕ مشروع جديد'}</h2>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+      ${f('name', 'اسم المشروع', 'placeholder="مثلاً: شقة التجمع"')}${f('client', 'العميل')}
+      ${f('phone', 'تليفون العميل', 'dir="ltr"')}${f('location', 'المكان')}
+      <label class="field"><span>ميعاد التسليم</span><input id="pf_due" type="date" value="${due}" /></label>
+    </div>
+    <label class="field"><span>ملاحظات</span><textarea id="pf_notes" rows="3">${esc(p.notes || '')}</textarea></label>
+    <div class="btns"><button class="btn primary" id="pfSave">حفظ</button><button class="btn ghost" id="pfBack">رجوع</button>
+    ${p.id ? '<span class="spacer"></span><button class="btn ghost small" id="pfDel">مسح المشروع</button>' : ''}</div>`);
+  $('#pfSave').addEventListener('click', async () => {
+    const data = { id: p.id, name: $('#pf_name').value, client: $('#pf_client').value, phone: $('#pf_phone').value, location: $('#pf_location').value, notes: $('#pf_notes').value, dueAt: $('#pf_due').value || null };
+    if (!data.name.trim()) { toast('اكتب اسم المشروع'); return; }
+    const r = await office.projectsSave(data);
+    PS = r.state; setFlagCount();
+    projectDetail(r.id);
+  });
+  $('#pfBack').addEventListener('click', () => (p.id ? projectDetail(p.id) : openProjects()));
+  $('#pfDel')?.addEventListener('click', async () => {
+    if ($('#pfDel').dataset.sure !== '1') { $('#pfDel').dataset.sure = '1'; $('#pfDel').textContent = 'متأكد؟ دوس تاني'; return; }
+    PS = await office.projectsDelete(p.id); openProjects();
+  });
+}
+
+function projectDetail(id) {
+  const p = PS.projects.find((x) => x.id === id);
+  if (!p) return openProjects();
+  const since = (t) => Math.floor((Date.now() - t) / 86400000);
+  const stages = PS.stages.map((s, i) => `<button class="pst ${p.done || i < p.stage ? 'done' : i === p.stage ? 'cur' : ''}" data-st="${i}">${p.done || i < p.stage ? '✓' : i + 1} ${esc(s.label)}</button>`).join('');
+  const photos = p.photos.slice().reverse().map((ph) => `<div class="pph"><img src="${fileUrl(ph.path)}" data-open="${esc(ph.path)}" alt="" /><small>${esc(PS.stages[ph.stage]?.label || '')} · ${new Date(ph.at).toLocaleDateString('ar-EG', { day: 'numeric', month: 'short' })}${ph.caption ? ` · ${esc(ph.caption)}` : ''}</small><button class="x" data-rm="${esc(ph.path)}">✕</button></div>`).join('');
+  openModal(`
+    <h2>🏗️ ${esc(p.name)} ${p.done ? '<span class="badge">اتسلم ✅</span>' : ''}</h2>
+    <div class="cv-meta" style="margin-bottom:8px">
+      ${p.client ? `<span>👤 ${esc(p.client)}</span>` : ''}${p.phone ? `<span dir="ltr">📞 ${esc(p.phone)}</span>` : ''}${p.location ? `<span>📍 ${esc(p.location)}</span>` : ''}
+      ${p.dueAt ? `<span>📅 التسليم ${new Date(p.dueAt).toLocaleDateString('ar-EG', { day: 'numeric', month: 'long' })}</span>` : ''}
+      <span>💬 آخر كلام مع العميل: ${since(p.lastContact) ? `من ${since(p.lastContact)} يوم` : 'النهارده'}</span>
+    </div>
+    ${p.flags.map(flagHtml).join('')}
+    <h3 class="sec">المراحل <small class="muted">(دوس على المرحلة اللي المشروع وصلها)</small></h3>
+    <div class="pstages">${stages}</div>
+    <div class="btns">
+      <button class="btn small" id="pContact">💬 اتكلمنا مع العميل النهارده</button>
+      <button class="btn small" id="pPhotos">📷 ضيف صور للمرحلة دي</button>
+      ${p.done ? '<button class="btn small ghost" id="pReopen">رجّعه شغال</button>' : '<button class="btn small ok" id="pDone">✅ اتسلم</button>'}
+      <span class="spacer"></span><button class="btn small ghost" id="pEdit">✏️ تعديل</button>
+    </div>
+    ${p.notes ? `<p class="hint" style="white-space:pre-line">${esc(p.notes)}</p>` : ''}
+    <h3 class="sec">الصور (${p.photos.length})</h3>
+    <div class="pphotos">${photos || '<p class="muted">لسه مفيش صور.</p>'}</div>
+    <h3 class="sec">اللي حصل</h3>
+    <div class="row"><input id="pLogText" placeholder="ضيف تحديث (مثلاً: الخامات وصلت الورشة)" style="flex:1" /><button class="btn small" id="pLogAdd">ضيف</button></div>
+    <ul class="plain plog">${p.log.slice().reverse().slice(0, 30).map((l) => `<li><span class="muted">${new Date(l.at).toLocaleDateString('ar-EG', { day: 'numeric', month: 'short' })}</span> ${esc(l.text)}</li>`).join('')}</ul>
+    <div class="btns"><button class="btn ghost" id="pBack">⬅️ كل المشاريع</button></div>`);
+  const upd = async (prom) => { PS = await prom; setFlagCount(); projectDetail(id); };
+  document.querySelectorAll('[data-st]').forEach((b) => b.addEventListener('click', () => upd(office.projectsStage({ id, stage: Number(b.dataset.st) }))));
+  $('#pContact').addEventListener('click', () => upd(office.projectsContacted({ id })));
+  $('#pPhotos').addEventListener('click', () => upd(office.projectsAddPhotos({ id })));
+  $('#pDone')?.addEventListener('click', () => upd(office.projectsFinish({ id, done: true })));
+  $('#pReopen')?.addEventListener('click', () => upd(office.projectsFinish({ id, done: false })));
+  $('#pEdit').addEventListener('click', () => projectForm(p));
+  $('#pBack').addEventListener('click', () => openProjects());
+  $('#pLogAdd').addEventListener('click', () => { const t = $('#pLogText').value.trim(); if (t) upd(office.projectsLog({ id, text: t })); });
+  document.querySelectorAll('[data-open]').forEach((im) => im.addEventListener('click', () => office.projectsOpenPhoto(im.dataset.open)));
+  document.querySelectorAll('[data-rm]').forEach((b) => b.addEventListener('click', () => upd(office.projectsRemovePhoto({ id, path: b.dataset.rm }))));
+}
+
 // ===== عروض الأسعار (محمود) =====
 const egp = (n) => `${Math.round(Number(n) || 0).toLocaleString('ar-EG')} ج.م`;
 let QS = null;
@@ -1549,6 +1664,9 @@ async function init() {
   $('#btnReport').addEventListener('click', openReportModal);
   $('#btnFiles').addEventListener('click', openLibrary);
   $('#btnQuotes').addEventListener('click', () => openQuotes());
+  $('#btnProjects').addEventListener('click', () => openProjects());
+  refreshFlags();
+  setInterval(refreshFlags, 10 * 60 * 1000);
   $('#btnSettings').addEventListener('click', openSettings);
   $('#bannerSettings').addEventListener('click', openSettings);
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { if (!$('#modal').hidden) closeModal(); else closeDrawer(); } });

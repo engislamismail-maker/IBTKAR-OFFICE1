@@ -184,13 +184,18 @@ function runCli(cmd, args, input, { cwd, env, timeoutMs, onLine }) {
 }
 
 class Brain {
-  constructor({ store, getApiKey, getClaudeCli, characters, onToolEvent, library }) {
+  constructor({ store, getApiKey, getClaudeCli, characters, onToolEvent, library, projects }) {
     this.store = store;
     this.library = library;
+    this.projects = projects;
     this.getApiKey = getApiKey;
     this.getClaudeCli = getClaudeCli; // () => { cmd, args, env } | null
     this.chars = Object.fromEntries(characters.map((c) => [c.id, c]));
     this.onToolEvent = onToolEvent; // (event) => void
+  }
+
+  ctxLines() {
+    return [...(this.library?.contextLines() || []), ...(this.projects?.contextLines() || [])];
   }
 
   client() {
@@ -227,7 +232,7 @@ class Brain {
     const state = this.store.charState(charId, char);
     const model = this.store.data.settings.model;
     const client = this.client();
-    const system = [{ type: 'text', text: buildSystem(char, state, Object.values(this.chars), this.library?.contextLines() || []) + (extraSystem ? `\n\n${extraSystem}` : ''), cache_control: { type: 'ephemeral' } }];
+    const system = [{ type: 'text', text: buildSystem(char, state, Object.values(this.chars), this.ctxLines()) + (extraSystem ? `\n\n${extraSystem}` : ''), cache_control: { type: 'ephemeral' } }];
     const tools = noActions ? [] : toolsFor(char);
     const events = [];
     const convo = (job.history || []).map((m) => ({ role: m.role, content: m.text }));
@@ -287,7 +292,7 @@ class Brain {
     }
 
     const system = [
-      buildSystem(char, state, Object.values(this.chars), this.library?.contextLines() || []),
+      buildSystem(char, state, Object.values(this.chars), this.ctxLines()),
       '',
       '## طريقة الرد (مهم)',
       '- ردك بيروح لإسلام كرسالة شات جوه برنامج المكتب. حط الرد كله في reply.',
@@ -626,6 +631,7 @@ class Brain {
     if (info.running.length) lines.push(`- تاسكات شغالة: ${info.running.join('، ')}`);
     if (info.errors.length) lines.push(`- تاسكات اتعطلت ومحتاجة تتعاد: ${info.errors.join('، ')}`);
     if (info.files?.length) lines.push(`- آخر ملفات إسلام رفعها: ${info.files.join('، ')}`);
+    if (info.projectFlags?.length) lines.push(`- تنبيهات المشاريع (نبّهي إسلام عليها بوضوح): ${info.projectFlags.join('؛ ')}`);
     if (info.lastReport) lines.push('', 'آخر تقرير يومي عملتيه (للسياق):', info.lastReport.slice(0, 1200));
     if (!info.review.length && !info.running.length && !info.errors.length) lines.push('- مفيش تاسكات مفتوحة دلوقتي، فاسألي إسلام إيه أهم حاجة عايزنا نشتغل عليها النهارده.');
     lines.push('', 'ما توزعيش تاسكات من نفسك.');
@@ -658,8 +664,9 @@ class Brain {
     return out;
   }
 
-  async dailyReport(tasksToday) {
+  async dailyReport(tasksToday, projectFlags = []) {
     const lines = ['اعملي لإسلام التقرير اليومي باللي اتعمل النهارده في المكتب، بأسلوبك.'];
+    if (projectFlags.length) lines.push('', 'تنبيهات المشاريع (لازم تبقى في التقرير):', ...projectFlags.map((f) => `- ${f}`));
     if (tasksToday.length === 0) {
       lines.push('النهارده مفيش تاسكات اتعملت.');
     } else {
