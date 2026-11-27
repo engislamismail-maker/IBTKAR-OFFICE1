@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'" />
+  <title>مكتب ابتكار</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="logo">IBTKAR</span>
+      <span class="brand-sub">المكتب الافتراضي</span>
+    </div>
+    <div class="status">
+      <span id="clock" class="clock">--:--</span>
+      <span id="openState" class="pill">...</span>
+      <span class="spend" title="الصرف على Claude النهارده">
+        <span id="spendText">0.00$</span>
+        <span class="meter"><span id="spendBar"></span></span>
+      </span>
+    </div>
+    <nav class="actions">
+      <button id="btnTasks" class="btn">📋 التاسكات <span id="reviewCount" class="count" hidden>0</span></button>
+      <button id="btnReport" class="btn">🗂️ تقرير بوسي</button>
+      <button id="btnSettings" class="btn icon" title="الإعدادات">⚙️</button>
+    </nav>
+  </header>
+
+  <main class="layout">
+    <section class="stage-wrap">
+      <div id="stage" class="stage">
+        <img id="officeImg" src="../assets/office.jpg" alt="مكتب ابتكار" draggable="false" />
+        <div id="tokens"></div>
+      </div>
+      <div id="keyBanner" class="banner" hidden>
+        مفيش مفتاح API لسه، فالموظفين الشغالين بجد مش هيقدروا يردوا.
+        <button id="bannerSettings" class="btn small">حط المفتاح</button>
+      </div>
+    </section>
+
+    <aside id="drawer" class="drawer" hidden>
+      <button id="drawerClose" class="close" title="قفل">✕</button>
+      <div id="drawerBody"></div>
+    </aside>
+  </main>
+
+  <footer class="ticker">
+    <span class="ticker-label">في المكتب دلوقتي</span>
+    <div id="ticker" class="ticker-items"></div>
+  </footer>
+
+  <div id="modal" class="modal" hidden>
+    <div class="modal-card">
+      <button id="modalClose" class="close" title="قفل">✕</button>
+      <div id="modalBody"></div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" hidden></div>
+  <script src="app.js"></script>
+</body>
+</html>

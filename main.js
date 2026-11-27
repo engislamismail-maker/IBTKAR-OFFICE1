@@ -1,0 +1,315 @@
+const { app, BrowserWindow, ipcMain, dialog, safeStorage, Notification, powerSaveBlocker } = require('electron');
+const fs = require('fs');
+const path = require('path');
+const { Store } = require('./src/store');
+const { Brain, MODELS } = require('./src/agent');
+const { CHARACTERS } = require('./src/characters');
+
+let win;
+let store;
+let brain;
+
+function getApiKey() {
+  const s = store.data.settings;
+  if (s.apiKeyEnc && safeStorage.isEncryptionAvailable()) {
+    try { return safeStorage.decryptString(Buffer.from(s.apiKeyEnc, 'base64')); } catch { /* fallthrough */ }
+  }
+  return s.apiKeyPlain || process.env.ANTHROPIC_API_KEY || null;
+}
+
+function setApiKey(key) {
+  const s = store.data.settings;
+  if (!key) { s.apiKeyEnc = null; s.apiKeyPlain = null; return; }
+  if (safeStorage.isEncryptionAvailable()) {
+    s.apiKeyEnc = safeStorage.encryptString(key).toString('base64');
+    s.apiKeyPlain = null;
+  } else {
+    s.apiKeyPlain = key;
+    s.apiKeyEnc = null;
+  }
+}
+
+function send(channel, payload) {
+  if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
+}
+
+function notify(title, body) {
+  try { if (Notification.isSupported()) new Notification({ title, body }).show(); } catch { /* ignore */ }
+}
+
+function charName(id) {
+  return CHARACTERS.find((c) => c.id === id)?.name || id;
+}
+
+function friendlyError(err) {
+  if (err.code === 'NO_KEY' || err.code === 'CAP') return err.message;
+  const status = err.status;
+  if (status === 401) return 'مفتاح الـ API مش شغال. راجعه في الإعدادات ⚙️.';
+  if (status === 429) return 'Claude مزحوم شوية دلوقتي، جرب كمان دقيقة.';
+  if (status === 400) return `الطلب فيه مشكلة: ${err.message}`;
+  if (status >= 500) return 'فيه مشكلة مؤقتة عند Claude، جرب تاني كمان شوية.';
+  if (err.name === 'APIConnectionError' || err.name === 'APIConnectionTimeoutError') return 'مفيش اتصال بالإنترنت أو الاتصال بطيء.';
+  return `حصل خطأ: ${err.message}`;
+}
+
+// ===== التاسكات =====
+function newTask({ charId, title, details, files, by }) {
+  const task = {
+    id: `t${Date.now()}${Math.random().toString(36).slice(2, 6)}`,
+    charId, title, details: details || '', files: files || [], by: by || 'islam',
+    status: 'running', result: '', feedback: [], createdAt: Date.now(), updatedAt: Date.now(),
+  };
+  store.data.tasks.push(task);
+  store.save();
+  store.addActivity(charId, `بدأ في تاسك: ${title}`);
+  runTask(task); // runTask بيبعت tasks:changed للواجهة
+  return task;
+}
+
+async function runTask(task) {
+  task.status = 'running';
+  task.updatedAt = Date.now();
+  send('tasks:changed', task);
+  send('char:busy', { charId: task.charId, busy: true, label: task.title });
+  try {
+    const { text } = await brain.runTask(task);
+    task.result = text;
+    task.status = 'review';
+    task.error = null;
+    store.addActivity(task.charId, `خلّص "${task.title}" ومستني مراجعتك`);
+    notify(`${charName(task.charId)} خلّص تاسك`, task.title);
+  } catch (err) {
+    task.status = 'error';
+    task.error = friendlyError(err);
+    store.addActivity(task.charId, `اتعطل في "${task.title}"`);
+  }
+  task.updatedAt = Date.now();
+  store.save();
+  send('tasks:changed', task);
+  send('char:busy', { charId: task.charId, busy: false });
+}
+
+function onToolEvent(ev) {
+  if (ev.type === 'rule') {
+    store.addActivity(ev.charId, `حفظ قاعدة جديدة في دليل الشغل`);
+    send('rules:changed', { charId: ev.charId });
+  } else if (ev.type === 'assign') {
+    newTask({ charId: ev.to, title: ev.title, details: ev.details, by: 'boussy' });
+    store.addActivity('boussy', `وزّعت تاسك على ${charName(ev.to)}: ${ev.title}`);
+  }
+}
+
+// ===== التقرير اليومي من بوسي =====
+async function makeDailyReport({ manual = false } = {}) {
+  const today = store.today();
+  if (!manual && store.data.reports.some((r) => r.date === today)) return null;
+  const start = new Date(); start.setHours(0, 0, 0, 0);
+  const tasksToday = store.data.tasks.filter((t) => t.createdAt >= start.getTime() || t.updatedAt >= start.getTime());
+  send('char:busy', { charId: 'boussy', busy: true, label: 'بتكتب التقرير اليومي' });
+  try {
+    let text;
+    if (tasksToday.length === 0 && !manual) {
+      text = 'يا باشمهندس، النهارده ما كانش فيه تاسكات متسجلة. المكتب كان هادي، وكله في مكانه 🤍';
+    } else {
+      ({ text } = await brain.dailyReport(tasksToday));
+    }
+    const report = { date: today, text, at: Date.now() };
+    store.data.reports = store.data.reports.filter((r) => !(r.date === today));
+    store.data.reports.push(report);
+    store.save();
+    store.addActivity('boussy', 'التقرير اليومي جاهز 📋');
+    notify('التقرير اليومي من بوسي', 'التقرير جاهز، افتحه من البرنامج.');
+    send('report:new', report);
+    return report;
+  } finally {
+    send('char:busy', { charId: 'boussy', busy: false });
+  }
+}
+
+function startScheduler() {
+  setInterval(() => {
+    const now = new Date();
+    const { workEnd } = store.data.settings;
+    if (now.getHours() >= workEnd && now.getHours() < 23) {
+      makeDailyReport().catch((err) => store.addActivity('boussy', `التقرير ما اتعملش: ${friendlyError(err)}`));
+    }
+  }, 60 * 1000);
+}
+
+// ===== IPC =====
+function publicState() {
+  const s = store.data.settings;
+  return {
+    characters: CHARACTERS.map((c) => ({ ...c, state: store.charState(c.id, c) })),
+    settings: { model: s.model, dailyCapUsd: s.dailyCapUsd, workStart: s.workStart, workEnd: s.workEnd, hasKey: !!getApiKey() },
+    models: MODELS,
+    spentToday: store.spentToday(),
+    tasks: store.data.tasks.slice(-200),
+    reports: store.data.reports.slice(-30),
+    activity: store.data.activity.slice(-50),
+  };
+}
+
+function copyIn(filePaths) {
+  return (filePaths || []).map((p) => {
+    const name = path.basename(p);
+    const dest = path.join(store.filesDir, `${Date.now()}-${name}`);
+    fs.copyFileSync(p, dest);
+    return { name, path: dest };
+  });
+}
+
+function registerIpc() {
+  ipcMain.handle('state:get', () => publicState());
+
+  ipcMain.handle('files:pick', async () => {
+    const r = await dialog.showOpenDialog(win, {
+      properties: ['openFile', 'multiSelections'],
+      filters: [{ name: 'صور أو PDF', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'pdf'] }],
+    });
+    if (r.canceled) return [];
+    return copyIn(r.filePaths);
+  });
+
+  ipcMain.handle('chat:get', (_e, charId) => store.chat(charId).slice(-100));
+
+  ipcMain.handle('chat:send', async (_e, { charId, text, files }) => {
+    const log = store.chat(charId);
+    log.push({ role: 'islam', text: text || '', files: files || [], at: Date.now() });
+    store.save();
+    send('char:busy', { charId, busy: true, label: 'بيكتب...' });
+    try {
+      const { text: reply } = await brain.chat(charId, text, files);
+      log.push({ role: 'char', text: reply, at: Date.now() });
+      store.save();
+      return { ok: true, reply, spentToday: store.spentToday() };
+    } catch (err) {
+      return { ok: false, error: friendlyError(err) };
+    } finally {
+      send('char:busy', { charId, busy: false });
+    }
+  });
+
+  ipcMain.handle('chat:clear', (_e, charId) => { store.data.chats[charId] = []; store.save(); return true; });
+
+  ipcMain.handle('task:create', (_e, payload) => newTask({ ...payload, by: 'islam' }));
+
+  ipcMain.handle('task:approve', (_e, id) => {
+    const t = store.data.tasks.find((x) => x.id === id);
+    if (!t) return null;
+    t.status = 'approved'; t.updatedAt = Date.now(); store.save();
+    store.addActivity(t.charId, `إسلام وافق على "${t.title}" ✅`);
+    return t;
+  });
+
+  ipcMain.handle('task:feedback', (_e, { id, text }) => {
+    const t = store.data.tasks.find((x) => x.id === id);
+    if (!t) return null;
+    t.feedback.push({ text, at: Date.now() });
+    store.save();
+    runTask(t);
+    return t;
+  });
+
+  ipcMain.handle('task:retry', (_e, id) => {
+    const t = store.data.tasks.find((x) => x.id === id);
+    if (t) runTask(t);
+    return t;
+  });
+
+  ipcMain.handle('task:delete', (_e, id) => {
+    store.data.tasks = store.data.tasks.filter((x) => x.id !== id); store.save(); return true;
+  });
+
+  ipcMain.handle('rules:add', (_e, { charId, text }) => {
+    const c = CHARACTERS.find((x) => x.id === charId);
+    const st = store.charState(charId, c);
+    st.rules.push({ id: `r${Date.now()}`, text, at: Date.now() });
+    store.save();
+    return st.rules;
+  });
+
+  ipcMain.handle('rules:update', (_e, { charId, id, text }) => {
+    const c = CHARACTERS.find((x) => x.id === charId);
+    const st = store.charState(charId, c);
+    const r = st.rules.find((x) => x.id === id);
+    if (r) r.text = text;
+    store.save();
+    return st.rules;
+  });
+
+  ipcMain.handle('rules:delete', (_e, { charId, id }) => {
+    const c = CHARACTERS.find((x) => x.id === charId);
+    const st = store.charState(charId, c);
+    st.rules = st.rules.filter((x) => x.id !== id);
+    store.save();
+    return st.rules;
+  });
+
+  ipcMain.handle('char:control', (_e, { charId, skills, emotion }) => {
+    const c = CHARACTERS.find((x) => x.id === charId);
+    const st = store.charState(charId, c);
+    if (skills) {
+      for (const [k, v] of Object.entries(skills)) {
+        const n = Math.max(0, Math.min(10, Number(v)));
+        if (!Number.isNaN(n)) st.skills[k] = n;
+      }
+    }
+    if (emotion) st.emotion = String(emotion);
+    store.save();
+    return st;
+  });
+
+  ipcMain.handle('settings:save', (_e, s) => {
+    const cur = store.data.settings;
+    if (s.apiKey !== undefined && s.apiKey !== '') setApiKey(String(s.apiKey).trim());
+    if (s.clearKey) setApiKey(null);
+    if (s.model && MODELS[s.model]) cur.model = s.model;
+    if (s.dailyCapUsd !== undefined) cur.dailyCapUsd = Math.max(0, Number(s.dailyCapUsd) || 0);
+    if (s.workStart !== undefined) cur.workStart = Math.max(0, Math.min(23, Number(s.workStart)));
+    if (s.workEnd !== undefined) cur.workEnd = Math.max(1, Math.min(24, Number(s.workEnd)));
+    store.saveNow();
+    return publicState();
+  });
+
+  ipcMain.handle('report:make', async () => {
+    try { return { ok: true, report: await makeDailyReport({ manual: true }) }; }
+    catch (err) { return { ok: false, error: friendlyError(err) }; }
+  });
+
+  ipcMain.handle('activity:add', (_e, { charId, text }) => { store.addActivity(charId, text); return true; });
+}
+
+app.whenReady().then(() => {
+  store = new Store(app.getPath('userData'));
+  brain = new Brain({ store, getApiKey, characters: CHARACTERS, onToolEvent });
+  // أي تاسك كان شغال والبرنامج اتقفل، نرجّعه "اتعطل" علشان إسلام يعيده
+  for (const t of store.data.tasks) if (t.status === 'running') { t.status = 'error'; t.error = 'البرنامج اتقفل والتاسك شغال، دوس "إعادة".'; }
+  store.save();
+  registerIpc();
+
+  // الكمبيوتر يفضل صاحي علشان المكتب شغال على طول
+  try { powerSaveBlocker.start('prevent-app-suspension'); } catch { /* ignore */ }
+
+  win = new BrowserWindow({
+    width: 1500,
+    height: 900,
+    minWidth: 1100,
+    minHeight: 700,
+    backgroundColor: '#1c1512',
+    title: 'مكتب ابتكار',
+    icon: path.join(__dirname, 'assets', 'icon.png'),
+    autoHideMenuBar: true,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+  win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+  startScheduler();
+});
+
+app.on('before-quit', () => { try { store?.saveNow(); } catch { /* ignore */ } });
+app.on('window-all-closed', () => app.quit());
