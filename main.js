@@ -47,8 +47,19 @@ function findClaudeCli() {
   const env = { ...process.env };
   delete env.ANTHROPIC_API_KEY; // علشان يستخدم تسجيل الدخول بتاع الاشتراك مش مفتاح
   delete env.ELECTRON_RUN_AS_NODE;
+  const isFile = (p) => { try { return fs.statSync(p).isFile(); } catch { return false; } };
   const asCli = (p) => {
-    if (!p || !fs.existsSync(p)) return null;
+    if (!p) return null;
+    p = String(p).trim().replace(/^"(.*)"$/, '$1');
+    // لو اتكتب فولدر، ندوّر جواه على البرنامج
+    try {
+      if (fs.statSync(p).isDirectory()) {
+        const inside = ['claude.exe', path.join('bin', 'claude.exe'), path.join('.local', 'bin', 'claude.exe'), 'claude', 'cli.js'].map((x) => path.join(p, x)).find(isFile);
+        if (!inside) return null;
+        p = inside;
+      }
+    } catch { return null; }
+    if (!isFile(p)) return null;
     if (p.endsWith('.js') || p.endsWith('.mjs')) return { cmd: process.execPath, args: [p], env: { ...env, ELECTRON_RUN_AS_NODE: '1' }, path: p };
     return { cmd: p, args: [], env, path: p };
   };
