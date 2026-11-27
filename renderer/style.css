@@ -329,3 +329,21 @@ h3.sec { font-size: 14px; color: var(--red); margin: 14px 0 6px; }
 .setup .step { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
 .setup .step > b { background: var(--red); color: #fff; border-radius: 50%; width: 22px; height: 22px; display: inline-grid; place-items: center; flex: none; }
 #sTestOut, #sSetupOut { white-space: pre-wrap; user-select: text; display: block; }
+
+/* وضع الـ 3D */
+.office3d-canvas { position: absolute; inset: 0; width: 100% !important; height: 100% !important; display: none; border-radius: inherit; }
+.stage.mode-3d .office3d-canvas { display: block; }
+.stage.mode-3d #officeImg { visibility: hidden; }
+#tokens { pointer-events: none; }
+#tokens .token, #tokens .hotspot { pointer-events: auto; }
+.stage.mode-3d .token { transition: opacity .8s; }
+.room-labels { position: absolute; inset: 0; pointer-events: none; display: none; }
+.stage.mode-3d .room-labels { display: block; }
+.room-label { position: absolute; transform: translate(-50%, -50%); pointer-events: auto; cursor: pointer;
+  background: rgba(20,23,30,.72); color: #fff; border: 1px solid rgba(255,255,255,.2); border-radius: 999px;
+  padding: 2px 10px; font: inherit; font-size: 11px; white-space: nowrap; z-index: 5; }
+.room-label:hover { background: var(--red); }
+.room-nav { position: absolute; top: 8px; left: 8px; right: 8px; display: flex; flex-wrap: wrap; gap: 6px; z-index: 1001; pointer-events: auto; }
+.room-nav[hidden] { display: none; }
+.room-nav .btn { background: rgba(255,255,255,.85); }
+.stage.mode-3d { overflow: hidden; }

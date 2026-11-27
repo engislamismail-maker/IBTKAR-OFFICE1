@@ -21,6 +21,7 @@
       </span>
     </div>
     <nav class="actions">
+      <button id="btnView" class="btn">🧊 3D</button>
       <button id="btnGroup" class="btn">💬 جروب ابتكار <span id="groupCount" class="count" hidden>0</span></button>
       <button id="btnFiles" class="btn">📁 الملفات</button>
       <button id="btnTasks" class="btn">📋 التاسكات <span id="reviewCount" class="count" hidden>0</span></button>
@@ -34,6 +35,7 @@
       <div id="stage" class="stage">
         <img id="officeImg" src="../assets/office.jpg" alt="مكتب ابتكار" draggable="false" />
         <div id="tokens"></div>
+        <nav id="roomNav" class="room-nav" hidden></nav>
       </div>
       <div id="keyBanner" class="banner" hidden>
         <span class="msg-text">مفيش مفتاح API لسه، فالموظفين هيردوا بكلام جاهز بس.</span>
@@ -60,6 +62,9 @@
   </div>
 
   <div id="toast" class="toast" hidden></div>
+  <script src="vendor/three.min.js"></script>
+  <script src="vendor/OrbitControls.js"></script>
+  <script src="office3d.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

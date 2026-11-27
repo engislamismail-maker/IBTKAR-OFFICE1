@@ -294,7 +294,7 @@ function startScheduler() {
 function publicState() {
   const s = store.data.settings;
   return {
-    characters: CHARACTERS.map((c) => ({ ...c, home: c.pos, pos: { ...c.pos, ...(store.data.positions?.[c.id] || {}) }, suggest: suggestionsFor(c.id), state: store.charState(c.id, c) })),
+    characters: CHARACTERS.map((c) => ({ ...c, home: c.pos, pos: { ...c.pos, ...(store.data.positions?.[c.id] || {}) }, pos3: store.data.positions3d?.[c.id] || null, suggest: suggestionsFor(c.id), state: store.charState(c.id, c) })),
     settings: { model: s.model, dailyCapUsd: s.dailyCapUsd, workStart: s.workStart, workEnd: s.workEnd, autoStart: s.autoStart !== false, hasKey: !!getApiKey(), engine: s.engine === 'api' ? 'api' : 'subscription', claudePath: s.claudePath || '', cliFound: getClaudeCli()?.path || '', notifications: s.notifications !== false, morningBrief: s.morningBrief !== false, voiceReplies: s.voiceReplies !== false },
     version: app.getVersion(),
     models: MODELS,
@@ -368,14 +368,20 @@ function registerIpc() {
   });
 
   // ===== تحريك الشخصيات =====
-  ipcMain.handle('pos:save', (_e, { id, x, y }) => {
+  ipcMain.handle('pos:save', (_e, { id, x, y, z, mode }) => {
     if (!CHARACTERS.some((c) => c.id === id)) return false;
+    if (mode === '3d') {
+      store.data.positions3d = store.data.positions3d || {};
+      store.data.positions3d[id] = { x: Number(x), y: Number(y), z: Number(z) };
+      store.save();
+      return true;
+    }
     store.data.positions = store.data.positions || {};
     store.data.positions[id] = { x: Math.max(1, Math.min(99, Number(x))), y: Math.max(3, Math.min(99, Number(y))) };
     store.save();
     return true;
   });
-  ipcMain.handle('pos:reset', () => { store.data.positions = {}; store.save(); return publicState(); });
+  ipcMain.handle('pos:reset', () => { store.data.positions = {}; store.data.positions3d = {}; store.save(); return publicState(); });
 
   // ===== كلام الشخصيات مع بعض =====
   ipcMain.handle('chat:banter', async (_e, { a, b, situation }) => {

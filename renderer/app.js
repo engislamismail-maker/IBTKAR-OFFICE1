@@ -68,7 +68,7 @@ function renderTokens() {
     const el = document.createElement('div');
     el.className = `token ${c.real ? 'real' : 'ambient'}`;
     el.dataset.id = c.id;
-    placeToken(el, c, c.pos);
+    if (is3D()) Office3D.track(c.id, el, home3(c)); else placeToken(el, c, c.pos);
     el.style.setProperty('--bob', `${(Math.random() * 3).toFixed(2)}s`);
     el.innerHTML = `
       <span class="shadow"></span>
@@ -82,8 +82,8 @@ function renderTokens() {
   const bar = document.createElement('button');
   bar.className = 'hotspot';
   bar.id = 'barSpot';
-  bar.style.left = `${BAR.x}%`;
-  bar.style.top = `${BAR.y}%`;
+  if (is3D()) Office3D.pin('bar', bar, { ...BAR3, y: BAR3.y + 1.6 });
+  else { bar.style.left = `${BAR.x}%`; bar.style.top = `${BAR.y}%`; }
   bar.textContent = '☕ البار';
   bar.title = 'اطلب مشروب وفريدة تجيبه';
   bar.addEventListener('click', openBar);
@@ -103,8 +103,52 @@ function placeToken(el, c, p) {
   el.classList.toggle('near-right', p.x > 78);
   el.classList.toggle('near-left', p.x < 18);
 }
-function moveTo(id, p) { const c = byId(id); const el = tokenEl(id); if (c && el) placeToken(el, c, p); }
-function goHome(id) { const c = byId(id); if (c) moveTo(id, c.pos); }
+function moveTo(id, p) {
+  if (is3D()) { Office3D.moveTo(id, p); return; }
+  const c = byId(id); const el = tokenEl(id); if (c && el) placeToken(el, c, p);
+}
+function goHome(id) { const c = byId(id); if (c) moveTo(id, is3D() ? home3(c) : c.pos); }
+function posOf(c) { return is3D() ? home3(c) : c.pos; }
+// مكان جنب حد (علشان فريدة أو زميل يقف جنبه)
+function besideOf(c, side = -1) {
+  const p = posOf(c);
+  return is3D() ? { x: p.x + 0.55 * side, y: p.y, z: p.z + 0.35 } : { x: p.x + 3 * side, y: p.y + 1.5 };
+}
+
+// ===== وضع الـ 3D =====
+const VIEW_KEY = 'officeView';
+let view = 'photo';
+try { view = localStorage.getItem(VIEW_KEY) === '3d' ? '3d' : 'photo'; } catch { /* ignore */ }
+const is3D = () => view === '3d' && !!window.Office3D;
+const G = 0.27; const U = 3.25;
+// أماكن كل واحد جوه المبنى الـ 3D
+const DEFAULT3D = {
+  boussy: { x: -4.75, y: U, z: -1.55 }, simo: { x: -1.6, y: U, z: -0.3 }, kareem: { x: 4.1, y: U, z: -2.85 },
+  sarah: { x: -4.3, y: G, z: 0.25 }, kiro: { x: 2.9, y: G, z: 0.5 }, mohra: { x: 4.1, y: G, z: 0.5 },
+  ziko: { x: 5.3, y: G, z: 0.5 }, mahmoud: { x: 3.2, y: G, z: 2.8 }, mo: { x: 4.9, y: G, z: 2.8 },
+  batman: { x: -2.4, y: G, z: 2.95 }, farida: { x: -0.85, y: G, z: -1.35 },
+};
+const BAR3 = { x: -0.85, y: G, z: -1.35 };
+const ISLAM3 = { x: 0.9, y: G, z: 3.7 };
+function home3(c) { return c.pos3 || DEFAULT3D[c.id] || { x: 0, y: G, z: 1 }; }
+function setView(v) {
+  view = v === '3d' && window.Office3D ? '3d' : 'photo';
+  try { localStorage.setItem(VIEW_KEY, view); } catch { /* ignore */ }
+  const stage = $('#stage');
+  stage.classList.toggle('mode-3d', view === '3d');
+  $('#btnView').textContent = view === '3d' ? '🖼️ صورة المكتب' : '🧊 3D';
+  $('#roomNav').hidden = view !== '3d';
+  if (view === '3d') {
+    Office3D.untrackAll();
+    Office3D.start(stage, { day: isOpen() });
+    Office3D.resume();
+  } else if (window.Office3D) {
+    Office3D.stop();
+    Office3D.untrackAll();
+  }
+  renderTokens();
+  for (const c of S.characters) { const el = tokenEl(c.id); if (el && !is3D()) { el.style.display = ''; el.style.zIndex = String(Math.round(c.pos.y)); } }
+}
 
 // ===== تحريك الشخصيات بالماوس =====
 const BAR = { x: 57.5, y: 45, zone: { x1: 50, x2: 64, y1: 44, y2: 62 } };
@@ -112,14 +156,21 @@ const inBar = (p) => p.x >= BAR.zone.x1 && p.x <= BAR.zone.x2 && p.y >= BAR.zone
 function enableDrag(el, c) {
   el.addEventListener('pointerdown', (e) => {
     if (e.button !== 0) return;
+    e.stopPropagation();
     const rect = $('#tokens').getBoundingClientRect();
     const start = { cx: e.clientX, cy: e.clientY, x: c.pos.x, y: c.pos.y };
+    const three = is3D();
     let moving = false;
     const onMove = (ev) => {
       const dx = ev.clientX - start.cx;
       const dy = ev.clientY - start.cy;
       if (!moving && Math.hypot(dx, dy) < 6) return;
       if (!moving) { moving = true; el.classList.add('dragging'); el.querySelector('.bubble')?.remove(); }
+      if (three) {
+        const p3 = Office3D.floorAt(ev.clientX, ev.clientY + 4);
+        if (p3) { Office3D.moveTo(c.id, p3, true); el._p = p3; }
+        return;
+      }
       const p = { x: Math.max(1, Math.min(99, start.x + (dx / rect.width) * 100)), y: Math.max(8, Math.min(99, start.y + (dy / rect.height) * 100)) };
       placeToken(el, c, p);
       el._p = p;
@@ -132,8 +183,15 @@ function enableDrag(el, c) {
       setTimeout(() => { el._dragged = false; }, 300);
       el.classList.remove('dragging');
       const p = el._p;
-      c.pos = { ...c.pos, x: p.x, y: p.y };
-      await office.savePos({ id: c.id, x: p.x, y: p.y });
+      if (!p) return;
+      el._p = null;
+      if (three) {
+        c.pos3 = p;
+        await office.savePos({ id: c.id, ...p, mode: '3d' });
+      } else {
+        c.pos = { ...c.pos, x: p.x, y: p.y };
+        await office.savePos({ id: c.id, x: p.x, y: p.y });
+      }
       afterDrop(c, p);
     };
     window.addEventListener('pointermove', onMove);
@@ -144,16 +202,18 @@ function enableDrag(el, c) {
 // لما حد يتحط جنب حد: يتكلموا مع بعض. ولو اتحط عند البار: فريدة تعمله مشروب.
 function afterDrop(c, p) {
   if (!isOpen()) return;
-  if (c.id !== 'farida' && inBar(p)) {
+  const atBar = is3D() ? (Math.abs(p.y - BAR3.y) < 0.5 && Math.hypot(p.x - BAR3.x, p.z - BAR3.z) < 1.8) : inBar(p);
+  if (c.id !== 'farida' && atBar) {
     const f = byId('farida');
-    if (!faridaBusy) moveTo('farida', { x: p.x + 3.5, y: p.y - 1.5 });
+    if (!faridaBusy) moveTo('farida', is3D() ? { x: p.x + 0.6, y: p.y, z: p.z - 0.3 } : { x: p.x + 3.5, y: p.y - 1.5 });
     talk(c.id, 'farida', `إسلام بعتك عند البار، وفريدة واقفة هناك. اطلب منها مشروب بأسلوبك وهي ترد (هي ست البيت بتاعة المكتب: ${f.title}).`, () => { if (!faridaBusy) goHome('farida'); });
     return;
   }
   let best = null;
   for (const o of S.characters) {
     if (o.id === c.id || tokenEl(o.id)?.classList.contains('away')) continue;
-    const d = Math.hypot((o.pos.x - p.x) * 1.78, o.pos.y - p.y);
+    let d;
+    if (is3D()) { const q = home3(o); d = Math.abs(q.y - p.y) > 0.5 ? 99 : Math.hypot(q.x - p.x, q.z - p.z) * 7; } else d = Math.hypot((o.pos.x - p.x) * 1.78, o.pos.y - p.y);
     if (d < 14 && (!best || d < best.d)) best = { o, d };
   }
   if (!best) { say(c.id, pick(['تمام، هقعد هنا 👍', 'مكان حلو ده 😄', 'ماشي يا باشمهندس 👌']), 3500); return; }
@@ -206,13 +266,13 @@ function serveDrink(drink, toId, fromIslam = true) {
   const name = drink.replace(/\s*\S+$/u, '').trim() || drink;
   faridaBusy = true;
   el.classList.remove('away');
-  moveTo('farida', { x: 56.5, y: 52 });
+  moveTo('farida', is3D() ? BAR3 : { x: 56.5, y: 52 });
   say('farida', fromIslam ? `حاضر، ${name} ${toId ? `لـ${byId(toId).name}` : 'للباشمهندس إسلام'} 😊` : `أعمل ${name} لـ${byId(toId).name} 😊`, 3000);
   setTimeout(() => {
     say('farida', `بحضّر الـ${name}... ⏳`, 3000);
     setTimeout(() => {
       const target = toId ? byId(toId) : null;
-      moveTo('farida', target ? { x: target.pos.x - 3, y: target.pos.y + 1.5 } : { x: 60, y: 90 });
+      moveTo('farida', target ? besideOf(target) : (is3D() ? ISLAM3 : { x: 60, y: 90 }));
       setTimeout(() => {
         if (target) {
           say('farida', `اتفضل يا ${target.name}، الـ${name} بتاعك${fromIslam ? ' من الباشمهندس إسلام' : ''} 😊`, 5000);
@@ -965,7 +1025,7 @@ function ambientTalk() {
   if (free.length < 2) return;
   const a = pick(free.filter((c) => !c.real) .length ? free.filter((c) => !c.real) : free);
   const b = pick(free.filter((c) => c.id !== a.id));
-  moveTo(a.id, { x: b.pos.x + (b.pos.x > 50 ? -4 : 4), y: b.pos.y + 1 });
+  moveTo(a.id, is3D() ? besideOf(b, posOf(b).x > 0 ? -1 : 1) : { x: b.pos.x + (b.pos.x > 50 ? -4 : 4), y: b.pos.y + 1 });
   setTimeout(() => talk(a.id, b.id, `إنت قمت رحت لـ${b.name} عند مكانه في المكتب. افتح معاه دردشة قصيرة.`, () => setTimeout(() => goHome(a.id), 1500)), 2700);
 }
 
@@ -995,6 +1055,10 @@ async function init() {
   S = await office.getState();
   renderTokens();
   renderTop();
+  $('#btnView').addEventListener('click', () => setView(is3D() ? 'photo' : '3d'));
+  $('#roomNav').innerHTML = [['overview', '🏢 المبنى كله'], ...(window.Office3D?.ROOMS || []).map((r) => [r.key, r.text])].map(([k, t]) => `<button class="btn small ghost" data-room="${k}">${esc(t)}</button>`).join('');
+  $('#roomNav').addEventListener('click', (e) => { const b = e.target.closest('[data-room]'); if (b) Office3D.focus(b.dataset.room); });
+  if (view === '3d') setView('3d');
   for (const a of S.activity.slice(-6)) tick(a.charId, a.text);
   hourly();
   if (isOpen()) {
