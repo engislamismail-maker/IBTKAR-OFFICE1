@@ -484,6 +484,7 @@ class Brain {
     ];
     const dirs = new Set(files.map((f) => path.dirname(f.readPath || f.path)));
     if (this.library && this.store.data.files?.length) dirs.add(this.library.dir);
+    if (this.suppliers?.list().length) dirs.add(path.dirname(this.suppliers.sharedPath()));
     if (dirs.size) args.push('--tools', 'Read', '--allowedTools', 'Read', '--add-dir', ...dirs);
     else args.push('--tools', '');
 
