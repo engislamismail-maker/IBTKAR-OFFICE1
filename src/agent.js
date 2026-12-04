@@ -156,6 +156,30 @@ function cliError(msg) {
   return e;
 }
 
+// Claude Code قفل من غير سطر result: ما نعرضش JSON خام لإسلام
+function noResultError(out) {
+  const err = String(out?.stderr || '').trim();
+  const lines = String(out?.stdout || '').split('\n').map((l) => l.trim()).filter(Boolean);
+  let lastText = '';
+  for (const l of lines) {
+    try {
+      const d = JSON.parse(l);
+      if (d.type === 'assistant') for (const b of d.message?.content || []) if (b.type === 'text' && b.text.trim()) lastText = b.text.trim();
+    } catch { /* not json */ }
+  }
+  try {
+    const dir = path.join(process.env.APPDATA || require('os').tmpdir(), 'Ibtkar Office', 'logs');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, `cli-${Date.now()}.log`), `code=${out?.code} signal=${out?.signal}\n--- stderr ---\n${err}\n--- stdout ---\n${out?.stdout || ''}`, 'utf8');
+  } catch { /* ignore */ }
+  if (err) return cliError(err);
+  const e = new Error(lastText
+    ? `وقفت في النص قبل ما أخلص. آخر حاجة كنت بقولها: ${lastText.slice(0, 300)}\nقولّي "كمّل" وأنا أكمل.`
+    : 'Claude Code قفل قبل ما يرد (ممكن النت فصل أو البرنامج اتقفل). جرّب تاني، ولو اتكررت افتح الإعدادات ⚙️ ودوس "جرّب الاتصال".');
+  e.code = 'NO_RESULT';
+  return e;
+}
+
 function runCli(cmd, args, input, { cwd, env, timeoutMs, onLine, onChild }) {
   return new Promise((resolve, reject) => {
     let child;
@@ -180,7 +204,13 @@ function runCli(cmd, args, input, { cwd, env, timeoutMs, onLine, onChild }) {
     });
     child.stderr.on('data', (d) => { stderr += d; });
     child.on('error', (err) => { clearTimeout(timer); reject(cliError(err.message)); });
-    child.on('close', () => { clearTimeout(timer); resolve({ stdout, stderr }); });
+    child.on('close', (code, signal) => {
+      clearTimeout(timer);
+      // آخر سطر (سطر result) ساعات بيوصل من غير \n في الآخر، فلازم يتقري هنا
+      if (onLine && partial.trim()) { try { onLine(partial); } catch { /* ignore */ } }
+      partial = '';
+      resolve({ stdout, stderr, code, signal });
+    });
     child.stdin.end(input, 'utf8');
   });
 }
@@ -471,7 +501,7 @@ class Brain {
       const lines = out.stdout.trim().split('\n').filter(Boolean);
       data = JSON.parse(lines[lines.length - 1]);
     } catch {
-      throw cliError(out.stderr || out.stdout || 'Claude Code ما ردش.');
+      throw noResultError(out);
     }
     if (data.is_error || (data.subtype && data.subtype !== 'success')) {
       throw cliError(String(data.result || data.subtype || 'خطأ'));
@@ -575,7 +605,7 @@ class Brain {
       const lines = out.stdout.trim().split('\n').filter(Boolean);
       data = JSON.parse(lines[lines.length - 1]);
     } catch {
-      throw cliError(out.stderr || out.stdout || 'Claude Code ما ردش.');
+      throw noResultError(out);
     }
     if (data.is_error || (data.subtype && data.subtype !== 'success')) throw cliError(String(data.result || data.subtype || 'خطأ'));
     let so = data.structured_output;
@@ -642,7 +672,8 @@ class Brain {
         ...(opts.mcpConfig ? ['--mcp-config', opts.mcpConfig] : []),
         ...(resumeId ? ['--resume', resumeId] : sid ? ['--session-id', sid] : ['--no-session-persistence']),
         '--tools', tools.join(','),
-        '--max-turns', '60', '--effort', 'medium',
+        '--max-turns', '60', '--effort', opts.effort || 'medium',
+        ...(opts.model ? ['--model', opts.model] : []),
         '--add-dir', ...dirs,
         '--allowedTools', ...allowed,
       ];
@@ -665,7 +696,7 @@ class Brain {
           } else if (d.type === 'result') result = d;
         },
       });
-      if (!result) throw cliError(out.stderr || out.stdout || 'Claude Code ما ردش.');
+      if (!result) throw noResultError(out);
       if (result.subtype === 'error_max_turns') return { text: 'خدت خطوات كتير قوي ولسه ما خلصتش. قولّي أكمل؟', sid: result.session_id || sid };
       if (result.is_error || (result.subtype && result.subtype !== 'success')) throw cliError(String(result.result || result.subtype || 'خطأ'));
       return { text: String(result.result || body[body.length - 1] || '').trim(), sid: result.session_id || sid };
@@ -677,7 +708,8 @@ class Brain {
       try {
         r = await run(old || '');
       } catch (err) {
-        if (!old || ['NO_CLI', 'NO_LOGIN', 'SUB_LIMIT'].includes(err.code)) throw err;
+        if (['NO_CLI', 'NO_LOGIN', 'SUB_LIMIT'].includes(err.code)) throw err;
+        if (!old && err.code !== 'NO_RESULT') throw err;
         // الجلسة القديمة مش موجودة أو باظت: نبدأ واحدة جديدة ومعاها آخر الكلام
         delete sessions[charId];
         r = await run('');
@@ -720,7 +752,7 @@ class Brain {
 
   // كريم بيشتغل بنفسه على الأوتوكاد والسكتش اب المفتوحين على الجهاز (عن طريق سيرفر أدوات cad)
   // onEvent: ({ kind: 'text'|'tool'|'tool_result'|'init', ... }) ; onChild: علشان زرار "وقّف"
-  async cadWork({ request, history = [], mcpConfig, onEvent, onChild }) {
+  async cadWork({ request, files = [], history = [], mcpConfig, onEvent, onChild }) {
     if (this.engine() !== 'subscription') {
       const e = new Error('شغل كريم على الأوتوكاد والسكتش اب محتاج اشتراك Claude (Claude Code). غيّر طريقة التشغيل من الإعدادات ⚙️.');
       e.code = 'NEED_CLI';
@@ -755,6 +787,11 @@ class Brain {
       parts.push('', '## الطلب الجديد من إسلام');
     }
     parts.push(request);
+    if (files.length) {
+      parts.push('', '## مرفقات من إسلام (افتحها بأداة Read واقرا منها المقاسات والتقسيم قبل ما ترسم):');
+      for (const f of files) parts.push(`- ${f.name}: ${f.path}`);
+      parts.push('- لو مقاس مش واضح في الصورة، اكتب افتراضك صريح في الآخر عشان إسلام يراجعه.');
+    }
     const work = path.join(this.store.dir, 'claude-work');
     fs.mkdirSync(work, { recursive: true });
     const sysFile = path.join(work, `cad-${Date.now()}.md`);
@@ -766,7 +803,9 @@ class Brain {
       '--no-session-persistence', '--setting-sources', 'project',
       '--system-prompt-file', sysFile,
       '--disable-slash-commands', '--strict-mcp-config', '--mcp-config', mcpConfig,
-      '--tools', '', '--allowedTools', 'mcp__ibtkar_cad', ...['cad_status', 'autocad_info', 'autocad_takeoff', 'autocad_lisp', 'autocad_screenshot', 'sketchup_info', 'sketchup_ruby', 'sketchup_screenshot'].map((t) => `mcp__ibtkar_cad__${t}`),
+      '--tools', files.length ? 'Read' : '',
+      ...(files.length ? ['--add-dir', ...[...new Set(files.map((f) => path.dirname(f.path)))]] : []),
+      '--allowedTools', ...(files.length ? ['Read'] : []), 'mcp__ibtkar_cad', ...['cad_status', 'autocad_info', 'autocad_takeoff', 'autocad_lisp', 'autocad_screenshot', 'sketchup_info', 'sketchup_ruby', 'sketchup_screenshot'].map((t) => `mcp__ibtkar_cad__${t}`),
       '--max-turns', '80', '--effort', 'medium',
     ];
     try {
@@ -794,7 +833,7 @@ class Brain {
           } else if (d.type === 'result') result = d;
         },
       });
-      if (!result) throw cliError(out.stderr || out.stdout || 'Claude Code ما ردش.');
+      if (!result) throw noResultError(out);
       if (result.is_error || (result.subtype && result.subtype !== 'success')) {
         if (result.subtype === 'error_max_turns') return { text: 'خدت خطوات كتير قوي ولسه ما خلصتش. قولّي أكمل ولا نقف هنا؟', turns: result.num_turns };
         throw cliError(String(result.result || result.subtype || 'خطأ'));
@@ -866,7 +905,7 @@ class Brain {
           } else if (d.type === 'result') result = d;
         },
       });
-      if (!result) throw cliError(out.stderr || out.stdout || 'Claude Code ما ردش.');
+      if (!result) throw noResultError(out);
       if (result.is_error || (result.subtype && result.subtype !== 'success')) throw cliError(String(result.result || result.subtype || 'خطأ'));
       const final = String(result.result || streamed).trim();
       if (!streamed && final) onDelta?.(final);

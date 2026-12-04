@@ -10,6 +10,7 @@ const DEFAULTS = {
     model: 'claude-opus-5-5',
     dailyCapUsd: 2,
     workStart: 8,
+    defaultSpeed: 'mid2', nightStart: 1, nightEnd: 7,
     workEnd: 17,
     autoStart: true,     // البرنامج يفتح لوحده مع تشغيل الويندوز
     engine: 'subscription', // subscription = اشتراك Claude عن طريق Claude Code، api = مفتاح API

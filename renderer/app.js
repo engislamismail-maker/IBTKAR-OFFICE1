@@ -33,7 +33,7 @@ function md(text) {
 }
 
 const EMOTIONS = ['مبسوط', 'عادي', 'متحمس', 'مضغوط', 'متضايق', 'تعبان'];
-const STATUS = { running: 'شغال عليه', review: 'مستني مراجعتك', approved: 'تمام ✅', error: 'اتعطل' };
+const STATUS = { queued: '🌙 مستني بالليل', running: 'شغال عليه', review: 'مستني مراجعتك', approved: 'تمام ✅', error: 'اتعطل' };
 
 let S = null;               // الحالة من البرنامج الأساسي
 let selected = null;        // id الشخصية المفتوحة
@@ -797,7 +797,7 @@ async function sendChat(c, { quiet = false } = {}) {
   if (r.spentToday !== undefined) { S.spentToday = r.spentToday; renderTop(); }
   if (selected === c.id && tab === 'chat') {
     $('#msgs')?.querySelector('.typing')?.remove();
-    if (r.ok) { addMsg('char', r.reply, r.files, r.steps); say(c.id, r.reply.split('\n')[0].slice(0, 90), 7000); if (S.settings.voiceReplies && !quiet) speak(c.id, r.reply); }
+    if (r.ok) { addMsg('char', r.reply, r.files, r.steps); say(c.id, r.reply.split('\n')[0].slice(0, 90), 7000); if (S.settings.voiceReplies && !quiet) speak(c.id, r.reply); if (r.openTab) setTimeout(() => { tab = r.openTab; renderDrawer(); }, 1200); }
     else addMsg('err', r.error);
   } else if (r.ok) {
     say(c.id, 'رديت عليك في الشات 💬', 6000);
@@ -820,6 +820,7 @@ function taskCard(t, withOwner = false) {
       <div class="btns">
         ${t.status === 'review' ? '<button class="btn ok small" data-act="approve">موافق ✅</button><button class="btn ghost small" data-act="feedback">عندي ملاحظات</button>' : ''}
         ${t.status === 'error' ? '<button class="btn ghost small" data-act="retry">إعادة</button>' : ''}
+        ${t.status === 'queued' ? '<button class="btn ghost small" data-act="runnow">▶️ شغّلها دلوقتي</button>' : ''}
         ${t.result ? '<button class="btn ghost small" data-act="copy">نسخ النتيجة</button>' : ''}
         ${t.status !== 'running' ? '<button class="btn ghost small" data-act="delete">مسح</button>' : ''}
       </div>
@@ -833,6 +834,7 @@ function wireTaskButtons(root, after) {
       const act = b.dataset.act;
       if (act === 'approve') await office.approveTask(id);
       if (act === 'retry') await office.retryTask(id);
+      if (act === 'runnow') await office.runTaskNow(id);
       if (act === 'delete') await office.deleteTask(id);
       if (act === 'copy') {
         const t = S.tasks.find((x) => x.id === id);
@@ -868,7 +870,7 @@ function tasksLabel(id) {
 let paneTaskFilter = 'all';
 function paneTasks(c, pane) {
   const mine = S.tasks.filter((t) => t.charId === c.id).sort((a, b) => b.createdAt - a.createdAt);
-  const F = { all: ['الكل', () => true], running: ['⏳ شغال', (t) => t.status === 'running'], review: ['🔔 مستني موافقتك', (t) => t.status === 'review'], approved: ['✅ خلص', (t) => t.status === 'approved'], error: ['⚠️ اتعطل', (t) => t.status === 'error'] };
+  const F = { all: ['الكل', () => true], running: ['⏳ شغال', (t) => t.status === 'running'], queued: ['🌙 بالليل', (t) => t.status === 'queued'], review: ['🔔 مستني موافقتك', (t) => t.status === 'review'], approved: ['✅ خلص', (t) => t.status === 'approved'], error: ['⚠️ اتعطل', (t) => t.status === 'error'] };
   if (!F[paneTaskFilter]) paneTaskFilter = 'all';
   const shown = mine.filter(F[paneTaskFilter][1]);
   pane.innerHTML = `
@@ -877,6 +879,7 @@ function paneTasks(c, pane) {
     <div class="card" id="tNew" hidden>
       <label class="field"><span>تاسك جديد لـ${esc(c.name)}</span><input id="tTitle" placeholder="العنوان، مثلًا: راجع لوحة المطبخ ده" /></label>
       <label class="field"><span>التفاصيل والمطلوب بالظبط</span><textarea id="tDetails" rows="4"></textarea></label>
+      ${speedPicker('tSpeed')}
       <div class="chips" id="chips"></div>
       <div class="btns">
         <button class="btn ghost small" id="attach">📎 صورة أو PDF</button>
@@ -892,7 +895,7 @@ function paneTasks(c, pane) {
   $('#tCreate').addEventListener('click', async () => {
     const title = $('#tTitle').value.trim();
     if (!title) { toast('اكتب عنوان للتاسك'); return; }
-    await office.createTask({ charId: c.id, title, details: $('#tDetails').value.trim(), files: pendingFiles });
+    await office.createTask({ charId: c.id, title, details: $('#tDetails').value.trim(), files: pendingFiles, speed: speedOf('tSpeed') });
     pendingFiles = [];
     await reload(); renderDrawer();
   });
@@ -1250,7 +1253,15 @@ function showUpdate(u) {
   UPD = { ...(u || UPD), manual: UPD.manual };
   const b = $('#btnUpdate');
   if (!b) return;
-  if (UPD.state === 'ready') { b.hidden = false; b.textContent = `🎁 حدّث لنسخة ${UPD.version}`; b.disabled = false; }
+  if (UPD.state === 'ready') {
+    b.hidden = false; b.textContent = `🎁 حدّث لنسخة ${UPD.version}`; b.disabled = false;
+    if (UPD.asked !== UPD.version) {
+      UPD.asked = UPD.version;
+      openModal(`<h2>🎁 فيه نسخة جديدة ${esc(UPD.version)}</h2><p>نزلت خلاص. البرنامج هيقفل ويتحدّث لوحده ويفتح تاني في أقل من دقيقة، من غير setup ومن غير ما تفقد أي حاجة.</p><div class="btns"><button class="btn primary" id="updNow">حدّث دلوقتي</button><button class="btn ghost" id="updLater">بعدين</button></div>`);
+      $('#updNow').addEventListener('click', () => { toast('بيحدّث نفسه وهيفتح تاني لوحده...', 8000); office.updateInstall(); });
+      $('#updLater').addEventListener('click', () => closeModal());
+    }
+  }
   else if (UPD.state === 'downloading') { b.hidden = false; b.textContent = `⬇️ بينزل تحديث ${UPD.progress || 0}%`; b.disabled = true; }
   else b.hidden = true;
   if (UPD.manual && UPD.state === 'latest') { toast('عندك آخر نسخة ✅'); UPD.manual = false; }
@@ -1260,6 +1271,7 @@ function showUpdate(u) {
 // ===== كريم شغال بإيده على الأوتوكاد والسكتش اب =====
 let CAD = null;
 let cadDraft = '';
+let cadFiles = [];
 const CAD_EXAMPLES = [
   'ارسم في الأوتوكاد مسقط مطبخ L: ضلع ٣٢٠٠ وضلع ٢٤٠٠، عمق الوحدات ٦٠٠، على لير اسمه KITCHEN',
   'شوف الرسمة المفتوحة في الأوتوكاد ورتّب اللايرز وقولّي فيها إيه',
@@ -1306,8 +1318,10 @@ async function panePc(c, pane) {
       ${CAD.win ? '' : '<p class="muted">الشغل على الأوتوكاد والسكتش اب بيشتغل على ويندوز بس.</p>'}
       ${a.error ? `<p class="muted">${esc(a.error)}</p>` : ''}
       <textarea id="cadReq" rows="3" placeholder="مثلاً: ارسم مسقط مطبخ L ضلع ٣٢٠٠ وضلع ٢٤٠٠، عمق ٦٠٠...">${esc(cadDraft)}</textarea>
+      <div class="chips" id="cadFiles">${cadFiles.map((f, i) => `<span class="chip">📎 ${esc(f.name)} <b data-cadfx="${i}" style="cursor:pointer">✕</b></span>`).join('')}</div>
       <div class="chips">${CAD_EXAMPLES.map((x, i) => `<button class="chip" data-cadex="${i}">${esc(x.slice(0, 48))}…</button>`).join('')}</div>
       <div class="btns">
+        <button class="btn ghost small" id="cadAttach">📎 صورة بلان أو PDF</button>
         <button class="btn ghost small" id="cadMic">🎤 اتكلم</button>
         <button class="btn ghost small" id="cadBackups">📁 النسخ الاحتياطية</button>
         <span class="spacer"></span>
@@ -1324,12 +1338,14 @@ async function panePc(c, pane) {
     panePc(c, pane);
   });
   $('#cadMic').addEventListener('click', () => toggleMic($('#cadMic'), req));
+  $('#cadAttach').addEventListener('click', async () => { cadFiles.push(...await office.pickFiles()); panePc(c, pane); });
+  pane.querySelectorAll('[data-cadfx]').forEach((b) => b.addEventListener('click', () => { cadFiles.splice(+b.dataset.cadfx, 1); panePc(c, pane); }));
   $('#cadBackups').addEventListener('click', () => office.cadOpen('backups'));
   pane.querySelectorAll('[data-cadex]').forEach((b) => b.addEventListener('click', () => { req.value = CAD_EXAMPLES[+b.dataset.cadex]; cadDraft = req.value; req.focus(); }));
   $('#cadGo')?.addEventListener('click', async () => {
-    const r = await office.cadRun({ request: req.value });
+    const r = await office.cadRun({ request: req.value, files: cadFiles });
     if (!r.ok) { toast(r.error, 5000); return; }
-    cadDraft = '';
+    cadDraft = ''; cadFiles = [];
     panePc(c, pane);
   });
   $('#cadStop')?.addEventListener('click', async () => { await office.cadStop(); toast('بوقّف كريم...'); });
@@ -1700,6 +1716,52 @@ function quoteEditor(comment = '') {
   $('#qBack').addEventListener('click', () => openQuotes());
 }
 
+// ===== رسالة واتساب جديدة بأسلوب الموظف =====
+const WA_SENDERS = ['mohra', 'kiro', 'boussy', 'mahmoud', 'mo'];
+async function openWaCompose(pre = {}) {
+  const who = S.characters.filter((c) => WA_SENDERS.includes(c.id));
+  openModal(`
+    <h2>✉️ رسالة واتساب جديدة</h2>
+    <div class="card">
+      <label class="field"><span>مين اللي يبعت؟</span><select id="wcFrom">${who.map((c) => `<option value="${c.id}" ${c.id === (pre.charId || 'mohra') ? 'selected' : ''}>${esc(c.name)} · ${esc(c.title.split('،')[0])}</option>`).join('')}</select></label>
+      <label class="field"><span>لمين؟ (اسم الشات زي ما هو في الواتساب أو رقم الموبايل)</span><input id="wcTo" list="wcChats" placeholder="مثلًا: أ. أحمد سمير أو 01001234567" value="${esc(pre.to || '')}" /><datalist id="wcChats"></datalist></label>
+      <label class="field"><span>عايز تقول إيه؟ (بكلامك وهي تصيغه)</span><textarea id="wcIdea" rows="3" placeholder="مثلًا: نأكد معاه معاد المعاينة بكرة الساعة ٥ ونطلب لوكيشن الشقة">${esc(pre.idea || '')}</textarea></label>
+      <label class="chip"><input type="checkbox" id="wcFirst" /> أول مرة نكلمه</label>
+      <div class="btns"><button class="btn ghost small" id="wcMic">🎤 اتكلم</button><span class="spacer"></span><button class="btn primary" id="wcDraft">✍️ جهّز الرسالة</button></div>
+    </div>
+    <div class="card" id="wcOut" hidden>
+      <label class="field"><span>الرسالة (تقدر تعدّل فيها)</span><textarea id="wcText" rows="7"></textarea></label>
+      <div class="btns"><button class="btn ghost small" id="wcAgain">🔄 صيغة تانية</button><span class="spacer"></span><button class="btn ok" id="wcSend">✅ موافق، ابعتها</button></div>
+    </div>`);
+  office.waChats().then((r) => { const dl = $('#wcChats'); if (dl && r.ok) dl.innerHTML = (r.chats || []).map((x) => `<option value="${esc(x.name || x.title || x)}"></option>`).join(''); }).catch(() => {});
+  $('#wcMic').addEventListener('click', () => toggleMic($('#wcMic'), $('#wcIdea')));
+  const draft = async () => {
+    const to = $('#wcTo').value.trim(); const idea = $('#wcIdea').value.trim();
+    if (!to || !idea) { toast('اختار لمين واكتب عايز تقول إيه'); return; }
+    $('#wcDraft').disabled = true; $('#wcDraft').textContent = '⏳ بتكتب...';
+    const r = await office.waCompose({ charId: $('#wcFrom').value, to, idea, first: $('#wcFirst').checked });
+    $('#wcDraft').disabled = false; $('#wcDraft').textContent = '✍️ جهّز الرسالة';
+    if (!r.ok) { toast(r.error, 6000); return; }
+    $('#wcOut').hidden = false; $('#wcText').value = r.text;
+  };
+  $('#wcDraft').addEventListener('click', draft);
+  $('#wcAgain').addEventListener('click', draft);
+  $('#wcSend').addEventListener('click', async () => {
+    const text = $('#wcText').value.trim(); if (!text) return;
+    $('#wcSend').disabled = true; $('#wcSend').textContent = '⏳ بتتبعت...';
+    const r = await office.waComposeSend({ charId: $('#wcFrom').value, to: $('#wcTo').value.trim(), text });
+    if (r.ok) { toast('اتبعتت ✅'); closeModal(); } else { $('#wcSend').disabled = false; $('#wcSend').textContent = '✅ موافق، ابعتها'; toast(`ما اتبعتتش: ${r.error || ''}. افتح 📱 واتساب واتأكد إنه متوصل.`, 8000); }
+  });
+}
+
+// ===== السرعة (بتوفر كريدتس Claude) =====
+const SPEED_OPTS = [['slow', '🐢 بطيء', 'يستنى لبالليل'], ['mid1', '🚶 متوسط ١', 'أرخص'], ['mid2', '🏃 متوسط ٢', 'عادي'], ['fast', '🚀 سريع جدًا', 'أغلى']];
+function speedPicker(id) {
+  const def = S.settings?.defaultSpeed || 'mid2';
+  return `<div class="speed-pick" id="${id}"><span class="muted">السرعة:</span>${SPEED_OPTS.map(([k, l, h]) => `<label class="chip" title="${h}"><input type="radio" name="${id}" value="${k}" ${k === def ? 'checked' : ''}/> ${l} <small class="muted">${h}</small></label>`).join('')}</div>`;
+}
+function speedOf(id) { return document.querySelector(`input[name="${id}"]:checked`)?.value || 'mid2'; }
+
 // ===== التاسكات (كلها) =====
 let taskFilter = 'review';
 function openTasksModal() {
@@ -1713,12 +1775,12 @@ function openTasksModal() {
         <label class="field"><span>العنوان</span><input id="mTitle" /></label>
       </div>
       <label class="field"><span>التفاصيل</span><textarea id="mDetails" rows="3"></textarea></label>
-      <div class="suggest" id="suggest">${(c.suggest || []).map((q) => `<button class="sq">${esc(q)}</button>`).join('')}</div>
+      ${speedPicker('mSpeed')}
       <div class="chips" id="chips"></div>
       <div class="btns"><button class="btn ghost small" id="attach">📎 صورة أو PDF</button><span class="spacer"></span><button class="btn primary" id="mCreate">ابدأ التاسك</button></div>
     </div>
     <div class="filters">
-      ${[['review', 'مستني مراجعتك'], ['running', 'شغالين عليه'], ['approved', 'خلصان'], ['error', 'اتعطل'], ['all', 'الكل']].map(([k, l]) => `<button data-f="${k}" class="${k === taskFilter ? 'active' : ''}">${l} (${k === 'all' ? S.tasks.length : S.tasks.filter((t) => t.status === k).length})</button>`).join('')}
+      ${[['review', 'مستني مراجعتك'], ['running', 'شغالين عليه'], ['queued', 'مستني بالليل'], ['approved', 'خلصان'], ['error', 'اتعطل'], ['all', 'الكل']].map(([k, l]) => `<button data-f="${k}" class="${k === taskFilter ? 'active' : ''}">${l} (${k === 'all' ? S.tasks.length : S.tasks.filter((t) => t.status === k).length})</button>`).join('')}
     </div>
     ${list.length ? list.map((t) => taskCard(t, true)).join('') : '<div class="empty">مفيش حاجة هنا.</div>'}`);
   pendingFiles = [];
@@ -1728,7 +1790,7 @@ function openTasksModal() {
   $('#mCreate', body).addEventListener('click', async () => {
     const title = $('#mTitle').value.trim();
     if (!title) { toast('اكتب عنوان للتاسك'); return; }
-    await office.createTask({ charId: $('#mTo').value, title, details: $('#mDetails').value.trim(), files: pendingFiles });
+    await office.createTask({ charId: $('#mTo').value, title, details: $('#mDetails').value.trim(), files: pendingFiles, speed: speedOf('mSpeed') });
     pendingFiles = [];
     taskFilter = 'running';
     await reload(); openTasksModal();
@@ -1884,7 +1946,12 @@ function openSettings() {
     <label class="field" style="display:flex;gap:8px;align-items:center"><input id="sAuto" type="checkbox" ${s.autoStart ? 'checked' : ''} style="width:auto" /><span style="margin:0">افتح المكتب لوحده مع تشغيل الكمبيوتر</span></label>
     <label class="field" style="display:flex;gap:8px;align-items:center"><input id="sNotif" type="checkbox" ${s.notifications ? 'checked' : ''} style="width:auto" /><span style="margin:0">إشعارات الويندوز (تاسك خلص، رد في الجروب وإنت مش فاتح البرنامج، التقرير، صباح الخير)</span></label>
     <label class="field" style="display:flex;gap:8px;align-items:center"><input id="sVoice" type="checkbox" ${s.voiceReplies ? 'checked' : ''} style="width:auto" /><span style="margin:0">كل واحد يقرا رده في الشات بصوته (محتاج إنترنت). وتقدر تدوس 🔊 على أي رسالة تسمعها.</span></label>
-    <label class="field"><span>فهم كلامك في المايك والمكالمة</span><select id="sVoiceModel"><option value="azure" ${s.voiceModel === 'azure' ? 'selected' : ''}>☁️ Azure مصري (ar-EG) · الأدق، محتاج حساب</option>${Object.entries(s.voiceModels || {}).map(([k, label]) => `<option value="${k}" ${k === s.voiceModel ? 'selected' : ''}>💻 على الجهاز: ${esc(label)}</option>`).join('')}</select></label>
+    <label class="field"><span>فهم كلامك في المايك والمكالمة</span><select id="sVoiceModel"><option value="eleven" ${s.voiceModel === 'eleven' ? 'selected' : ''}>☁️ ElevenLabs · ممتاز في المصري، حساب بالإيميل من غير فيزا</option><option value="azure" ${s.voiceModel === 'azure' ? 'selected' : ''}>☁️ Azure مصري (ar-EG) · محتاج حساب مايكروسوفت بفيزا</option>${Object.entries(s.voiceModels || {}).map(([k, label]) => `<option value="${k}" ${k === s.voiceModel ? 'selected' : ''}>💻 على الجهاز: ${esc(label)}</option>`).join('')}</select></label>
+    <div class="card" id="elBox" ${s.voiceModel === 'eleven' ? '' : 'hidden'}>
+      <p class="hint">ادخل elevenlabs.io واعمل حساب بجوجل، وبعدين من تحت على الشمال: Developers ← API Keys ← Create Key، وانسخ المفتاح هنا. الخطوات بالصور في ملف الـ PDF.</p>
+      <label class="field"><span>مفتاح ElevenLabs ${s.hasEleven ? '(محفوظ ✅)' : ''}</span><input id="sElKey" type="password" dir="ltr" placeholder="${s.hasEleven ? '••••••••' : 'sk_...'}" /></label>
+      <div class="btns"><button class="btn small ghost" id="sElTest">جرّب</button><span id="sElOut" class="hint"></span>${s.hasEleven ? '<span class="spacer"></span><button class="btn small ghost" id="sElClear">مسح المفتاح</button>' : ''}</div>
+    </div>
     <div class="card" id="azBox" ${s.voiceModel === 'azure' ? '' : 'hidden'}>
       <p class="hint">Azure Speech بيفهم المصري أحسن بكتير. اعمل حساب على portal.azure.com، واعمل "Speech service" (فيه باقة ببلاش ٥ ساعات في الشهر)، وانسخ Key 1 والـ Region من صفحة "Keys and Endpoint".</p>
       <div style="display:grid;grid-template-columns:2fr 1fr;gap:8px">
@@ -1894,6 +1961,14 @@ function openSettings() {
       <div class="btns"><button class="btn small ghost" id="sAzTest">جرّب Azure</button><span id="sAzOut" class="hint"></span>${s.hasAzure ? '<span class="spacer"></span><button class="btn small ghost" id="sAzClear">مسح المفتاح</button>' : ''}</div>
     </div>
     ${s.voiceDevices?.[s.voiceModel] ? `<p class="hint">فهم الكلام شغال على ${s.voiceDevices[s.voiceModel] === 'dml' ? 'كارت الشاشة 🚀' : 'المعالج (الجهاز ما فيهوش كارت شاشة أسرع)'}.</p>` : ''}
+    <div class="card"><b>⚡ سرعة التاسكات (توفير كريدتس Claude)</b>
+      <div style="display:grid;grid-template-columns:2fr 1fr 1fr;gap:8px">
+        <label class="field"><span>السرعة الافتراضية</span><select id="sSpeed">${SPEED_OPTS.map(([k, l, h]) => `<option value="${k}" ${k === (s.defaultSpeed || 'mid2') ? 'selected' : ''}>${l} · ${h}</option>`).join('')}</select></label>
+        <label class="field"><span>الليل يبدأ الساعة</span><input id="sNightS" type="number" min="0" max="23" value="${s.nightStart ?? 1}" /></label>
+        <label class="field"><span>ويخلص الساعة</span><input id="sNightE" type="number" min="0" max="23" value="${s.nightEnd ?? 7}" /></label>
+      </div>
+      <p class="hint">"بطيء" = التاسك تستنى لحد الليل وتشتغل وإنت نايم، فما تزاحمش استهلاكك من الموبايل.</p>
+    </div>
     <label class="field" style="display:flex;gap:8px;align-items:center"><input id="sBrief" type="checkbox" ${s.morningBrief ? 'checked' : ''} style="width:auto" /><span style="margin:0">بوسي تقول صباح الخير في الجروب أول ما المكتب يفتح</span></label>
     <label class="field" style="display:flex;gap:8px;align-items:center"><input id="sPost" type="checkbox" ${s.dailyPost ? 'checked' : ''} style="width:auto" /><span style="margin:0">كيرو يجهّز بوست كل يوم الصبح ويستنى موافقتك</span></label>
     <label class="field" style="display:flex;gap:8px;align-items:center"><input id="sPlan" type="checkbox" ${s.monthlyPlan ? 'checked' : ''} style="width:auto" /><span style="margin:0">كيرو يعمل استراتيجية ماركتينج أول كل شهر</span></label>
@@ -1913,11 +1988,19 @@ function openSettings() {
       notifications: $('#sNotif').checked, morningBrief: $('#sBrief').checked, dailyPost: $('#sPost').checked, monthlyPlan: $('#sPlan').checked, voiceReplies: $('#sVoice').checked,
       voiceModel: $('#sVoiceModel')?.value,
       azureKey: $('#sAzKey')?.value || undefined, azureRegion: $('#sAzRegion')?.value,
+      elevenKey: $('#sElKey')?.value || undefined,
+      defaultSpeed: $('#sSpeed')?.value, nightStart: $('#sNightS')?.value, nightEnd: $('#sNightE')?.value,
     });
     closeModal(); renderTop(); toast('اتحفظ ✅');
   });
   $('#sTg').addEventListener('click', () => openTelegram());
-  $('#sVoiceModel')?.addEventListener('change', (e) => { $('#azBox').hidden = e.target.value !== 'azure'; });
+  $('#sVoiceModel')?.addEventListener('change', (e) => { $('#azBox').hidden = e.target.value !== 'azure'; $('#elBox').hidden = e.target.value !== 'eleven'; });
+  $('#sElTest')?.addEventListener('click', async () => {
+    $('#sElOut').textContent = '⏳...';
+    const r = await office.elevenTest({ key: $('#sElKey').value.trim() });
+    $('#sElOut').textContent = r.ok ? '✅ شغال، دوس حفظ' : `❌ ${r.error}`;
+  });
+  $('#sElClear')?.addEventListener('click', async () => { S = await office.saveSettings({ clearEleven: true, voiceModel: 'small' }); openSettings(); });
   $('#sAzTest')?.addEventListener('click', async () => {
     $('#sAzOut').textContent = '⏳...';
     const r = await office.azureTest({ key: $('#sAzKey').value.trim(), region: $('#sAzRegion').value.trim() });
@@ -2624,6 +2707,7 @@ async function init() {
   office.on('approvals:changed', () => reload());
   office.on('outbox:changed', () => reload());
   $('#btnWa')?.addEventListener('click', () => office.waShow());
+  $('#btnWaNew')?.addEventListener('click', () => openWaCompose());
   $('#btnMeet').addEventListener('click', openMeetingRoom);
   $('#btnCal').addEventListener('click', () => openCalendar());
   office.on('events:changed', () => reload());

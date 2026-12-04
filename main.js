@@ -20,6 +20,7 @@ const { Tts } = require('./src/tts');
 const { WhatsApp } = require('./src/whatsapp');
 const pcapps = require('./src/pcapps');
 const azureStt = require('./src/azure-stt');
+const elevenStt = require('./src/eleven-stt');
 const tts = new Tts();
 
 let library;
@@ -82,11 +83,33 @@ function setAzureKey(k) {
   if (!k) return;
   if (safeStorage.isEncryptionAvailable()) s.azureKeyEnc = safeStorage.encryptString(k).toString('base64'); else s.azureKeyPlain = k;
 }
+function getElevenKey() {
+  const s = store?.data.settings || {};
+  if (s.elevenKeyEnc) { try { return safeStorage.decryptString(Buffer.from(s.elevenKeyEnc, 'base64')); } catch { return null; } }
+  return s.elevenKeyPlain || null;
+}
+function setElevenKey(k) {
+  const s = store.data.settings;
+  s.elevenKeyEnc = null; s.elevenKeyPlain = null;
+  if (!k) return;
+  if (safeStorage.isEncryptionAvailable()) s.elevenKeyEnc = safeStorage.encryptString(k).toString('base64'); else s.elevenKeyPlain = k;
+}
+const useEleven = () => store.data.settings.sttEngine === 'eleven' && !!getElevenKey();
 const useAzure = () => store.data.settings.sttEngine === 'azure' && !!getAzureKey() && !!store.data.settings.azureRegion;
 let lastStt = { engine: 'whisper', ms: 0, fallback: '' };
 async function stt(pcm) {
   const audio = azureStt.prep(pcm);
   const t = Date.now();
+  if (useEleven()) {
+    try {
+      const text = await elevenStt.transcribe(audio, { key: getElevenKey() });
+      lastStt = { engine: 'eleven', ms: Date.now() - t, fallback: '' };
+      return text;
+    } catch (err) {
+      lastStt = { engine: 'whisper', ms: 0, fallback: err.message };
+      store.addActivity('boussy', `ElevenLabs ما اشتغلش (${err.message})، رجعت لفهم الكلام اللي على الجهاز`);
+    }
+  }
   if (useAzure()) {
     try {
       const text = await azureStt.transcribe(audio, { key: getAzureKey(), region: store.data.settings.azureRegion });
@@ -423,13 +446,42 @@ function projectExtras(id) {
 
 // ===== التاسكات =====
 // from: منين جه التاسك (manual يدوي، chat هاشتاج في الشات، meeting اجتماع، boussy بوسي وزعته، schedule شغل مجدول)
-function newTask({ charId, title, details, files, by, from }) {
+// السرعة: بطيء = يستنى لبالليل (أرخص وما يزاحمش إسلام)، متوسط ١ و٢، سريع جدًا
+const SPEEDS = {
+  slow: { label: '🐢 بطيء (بالليل)', model: 'sonnet', effort: 'low' },
+  mid1: { label: '🚶 متوسط ١', model: 'sonnet', effort: 'low' },
+  mid2: { label: '🏃 متوسط ٢', model: 'sonnet', effort: 'medium' },
+  fast: { label: '🚀 سريع جدًا', model: '', effort: 'high' },
+};
+function isNight(d = new Date()) {
+  const { nightStart = 1, nightEnd = 7 } = store.data.settings;
+  const h = d.getHours();
+  return nightStart <= nightEnd ? h >= nightStart && h < nightEnd : h >= nightStart || h < nightEnd;
+}
+// التاسكات البطيئة بتشتغل واحدة واحدة بالليل
+let nightBusy = false;
+function runNightQueue() {
+  if (nightBusy || !isNight()) return;
+  const t = store.data.tasks.find((x) => x.status === 'queued');
+  if (!t) return;
+  nightBusy = true;
+  runTask(t).finally(() => { nightBusy = false; });
+}
+function newTask({ charId, title, details, files, by, from, speed }) {
   const task = {
     id: `t${Date.now()}${Math.random().toString(36).slice(2, 6)}`,
     charId, title, details: details || '', files: files || [], by: by || 'islam', from: from || (by === 'boussy' ? 'boussy' : 'manual'),
+    speed: SPEEDS[speed] ? speed : (store.data.settings.defaultSpeed || 'mid2'),
     status: 'running', result: '', feedback: [], createdAt: Date.now(), updatedAt: Date.now(),
   };
   store.data.tasks.push(task);
+  if (task.speed === 'slow' && !isNight()) {
+    task.status = 'queued';
+    store.save();
+    store.addActivity(charId, `تاسك مستنية لبالليل: ${title}`);
+    send('tasks:changed', task);
+    return task;
+  }
   store.save();
   store.addActivity(charId, `بدأ في تاسك: ${title}`);
   runTask(task); // runTask بيبعت tasks:changed للواجهة
@@ -444,7 +496,8 @@ async function runTask(task) {
   try {
     let text;
     if (useAgent(task.charId)) {
-      const r = await agentChat(task.charId, brain.taskPrompt(task), task.files || [], { session: false });
+      const sp = SPEEDS[task.speed] || SPEEDS.mid2;
+      const r = await agentChat(task.charId, brain.taskPrompt(task), task.files || [], { session: false, model: sp.model, effort: sp.effort });
       text = r.text;
       task.outputs = r.outputs;
     } else ({ text } = await brain.runTask(task));
@@ -749,6 +802,7 @@ function startScheduler() {
       runJob('brief', () => makeMorningBrief()).catch(() => {});
     }
     checkEventReminders();
+    try { runNightQueue(); } catch { /* ignore */ }
     try { checkFollowups(); } catch { /* ignore */ }
     const dk = now.toISOString().slice(0, 10);
     if (now.getHours() >= workStart + 2 && now.getHours() < workEnd && store.data.collectDay !== dk && now.getDay() !== 5 && store.data.settings.collectCheck !== false) {
@@ -800,11 +854,12 @@ function cadBridge() {
   return cadMod;
 }
 
-function startCadRun(request) {
+function startCadRun(request, files = []) {
+  if (!request && files.length) request = 'ارسم المرفق ده';
   if (!request) return { ok: false, error: 'اكتب لكريم هيعمل إيه' };
   if (cadJob) return { ok: false, error: 'كريم لسه شغال على الطلب اللي فات. استنى يخلص أو دوس وقّف.' };
   const dir = cadRuntime();
-  const run = { id: `cad${Date.now()}`, at: Date.now(), request, status: 'running', steps: [] };
+  const run = { id: `cad${Date.now()}`, at: Date.now(), request, files: files.map((f) => f.name), status: 'running', steps: [] };
   store.data.cadRuns.push(run);
   store.data.cadRuns = store.data.cadRuns.slice(-30);
   store.save();
@@ -815,7 +870,7 @@ function startCadRun(request) {
   const history = store.data.cadRuns.filter((r) => r.status === 'done' && r.id !== run.id).slice(-3).map((r) => ({ request: r.request, summary: r.summary }));
   const push = (step) => { run.steps.push(step); if (run.steps.length > 200) run.steps.shift(); send('cad:event', { runId: run.id, step }); };
   brain.cadWork({
-    request, history, mcpConfig: cfg,
+    request, files, history, mcpConfig: cfg,
     onChild: (c) => { cadJob.child = c; },
     onEvent: (ev) => {
       if (ev.kind === 'init' && !ev.ok) push({ kind: 'error', text: `أدوات الرسم ما اشتغلتش (${ev.status})` });
@@ -1045,7 +1100,7 @@ function useAgent(charId) {
   const c = CHARACTERS.find((x) => x.id === charId);
   return !!c?.real && brain.engine() === 'subscription';
 }
-async function agentChat(charId, text, files, { session = true, history = [] } = {}) {
+async function agentChat(charId, text, files, { session = true, history = [], model = '', effort = '' } = {}) {
   const steps = [];
   const pushStep = (st) => { steps.push(st); send('chat:step', { charId, step: st }); };
   const labels = new Map();
@@ -1055,6 +1110,7 @@ async function agentChat(charId, text, files, { session = true, history = [] } =
       addDirs: [store.filesDir, library?.dir].filter(Boolean),
       session,
       history,
+      model, effort,
       onChild: (c) => agentJobs.set(charId, c),
       onEvent: (ev) => {
         if (ev.kind === 'tool') { labels.set(ev.id, ev.name); pushStep({ kind: 'tool', name: ev.name, why: ev.input.why || ev.input.description || '', file: ev.input.file_path || ev.input.path || '', query: ev.input.query || ev.input.url || '' }); }
@@ -1086,10 +1142,10 @@ function setupUpdates() {
   });
   au.on('error', (e) => set('error', { error: String(e?.message || e).slice(0, 200) }));
   const check = () => au.checkForUpdates().catch(() => {});
-  setTimeout(check, 20000);
-  setInterval(check, 3 * 60 * 60 * 1000);
+  setTimeout(check, 8000);
+  setInterval(check, 60 * 60 * 1000);
   ipcMain.handle('update:check', () => { check(); return updateInfo; });
-  ipcMain.handle('update:install', () => { try { store?.saveNow(); } catch { /* ignore */ } au.quitAndInstall(false, true); return true; });
+  ipcMain.handle('update:install', () => { try { store?.saveNow(); } catch { /* ignore */ } au.quitAndInstall(true, true); return true; }); // silent: من غير شاشات الـ setup، وبيفتح تاني لوحده
 }
 
 // ===== IPC =====
@@ -1102,7 +1158,7 @@ function publicState() {
   const s = store.data.settings;
   return {
     characters: CHARACTERS.map((c) => ({ ...c, home: c.pos, pos: { ...c.pos, ...(store.data.positions?.[c.id] || {}) }, pos3: store.data.positions3d?.[c.id] || null, suggest: suggestionsFor(c.id), state: store.charState(c.id, c) })),
-    settings: { model: s.model, dailyCapUsd: s.dailyCapUsd, workStart: s.workStart, workEnd: s.workEnd, autoStart: s.autoStart !== false, hasKey: !!getApiKey(), engine: s.engine === 'api' ? 'api' : 'subscription', claudePath: s.claudePath || '', cliFound: getClaudeCli()?.path || '', notifications: s.notifications !== false, morningBrief: s.morningBrief !== false, dailyPost: s.dailyPost !== false, monthlyPlan: s.monthlyPlan !== false, voiceReplies: s.voiceReplies !== false, voiceModel: s.sttEngine === 'azure' ? 'azure' : voiceModelSetting(), hasAzure: !!getAzureKey(), azureRegion: s.azureRegion || '', voiceModels: Object.fromEntries(Object.entries(VOICE_MODELS).map(([k, m]) => [k, m.label])), voiceDevices: store.data.voiceDevices || {} },
+    settings: { model: s.model, dailyCapUsd: s.dailyCapUsd, workStart: s.workStart, workEnd: s.workEnd, autoStart: s.autoStart !== false, hasKey: !!getApiKey(), engine: s.engine === 'api' ? 'api' : 'subscription', claudePath: s.claudePath || '', cliFound: getClaudeCli()?.path || '', notifications: s.notifications !== false, morningBrief: s.morningBrief !== false, dailyPost: s.dailyPost !== false, monthlyPlan: s.monthlyPlan !== false, voiceReplies: s.voiceReplies !== false, voiceModel: s.sttEngine === 'azure' ? 'azure' : s.sttEngine === 'eleven' ? 'eleven' : voiceModelSetting(), hasAzure: !!getAzureKey(), hasEleven: !!getElevenKey(), defaultSpeed: s.defaultSpeed || 'mid2', nightStart: s.nightStart ?? 1, nightEnd: s.nightEnd ?? 7, azureRegion: s.azureRegion || '', voiceModels: Object.fromEntries(Object.entries(VOICE_MODELS).map(([k, m]) => [k, m.label])), voiceDevices: store.data.voiceDevices || {} },
     cv: Object.fromEntries(CHARACTERS.map((c) => [c.id, { ...(CV[c.id] || {}), ...(store.data.cv?.[c.id] || {}) }])),
     version: app.getVersion(),
     models: MODELS,
@@ -1237,6 +1293,17 @@ function registerIpc() {
     }
     if (acts.length) text = `${text}\n\n(البرنامج سجّل لوحده: ${acts.map((a) => a.text).join('، ')}. التاسك هتشتغل لوحدها في التاسكات، فما تنفذهاش هنا في الشات. رد على باقي الكلام بس.)`;
 
+    // كريم: "ارسم على الأوتوكاد/السكتش اب" تروح لوضع الكمبيوتر على طول بدل الشات
+    if (charId === 'kareem' && /(ارسم|إرسم|ارسملي|رسم|عدّ?ل|نفّ?ذ|اعمل)/.test(text || '') && /(اوتو ?كاد|أوتو ?كاد|الكاد|كاد|autocad|cad|سكتش|سكيتش|sketch ?up)/i.test(text || '')) {
+      const r = startCadRun(stripTags(text || ''), (files || []).filter((f) => f && f.path && fs.existsSync(f.path)));
+      const reply = r.ok
+        ? 'حاضر يا باشمهندس 👷‍♂️ بدأت أشتغل على الكمبيوتر دلوقتي. تابع الخطوات والصور في تاب "🖥️ على الكمبيوتر".'
+        : r.error;
+      log.push({ role: 'char', text: reply, at: Date.now(), openTab: r.ok ? 'pc' : '' });
+      store.save();
+      return { ok: true, reply, openTab: r.ok ? 'pc' : '', spentToday: store.spentToday() };
+    }
+
     const agent = useAgent(charId);
     send('char:busy', { charId, busy: true, label: agent ? 'شغال...' : 'بيكتب...' });
     try {
@@ -1347,7 +1414,7 @@ function registerIpc() {
     shell.openPath(p === 'backups' ? path.join(store.dir, 'cad', 'backups') : p);
     return true;
   });
-  ipcMain.handle('cad:run', (_e, { request }) => startCadRun(String(request || '').trim()));
+  ipcMain.handle('cad:run', (_e, { request, files }) => startCadRun(String(request || '').trim(), (files || []).filter((f) => f && f.path && fs.existsSync(f.path))));
 
   // ===== تليجرام =====
   const tgId = (a) => (typeof a === 'object' && a ? a.charId : (TG_BOTS.includes(a) ? a : null)) || 'boussy';
@@ -1606,6 +1673,7 @@ function registerIpc() {
   });
 
   ipcMain.handle('task:create', (_e, payload) => newTask({ ...payload, by: 'islam' }));
+  ipcMain.handle('task:runNow', (_e, id) => { const t = store.data.tasks.find((x) => x.id === id); if (t && t.status === 'queued') { t.speed = 'mid2'; runTask(t); } return true; });
   // زرار "تاسك" جنب نقطة في رد الموظف
   ipcMain.handle('task:fromLine', (_e, { charId, line, context }) => {
     const t = newTask({ charId, title: String(line || '').replace(/[*_#>`]/g, '').trim().slice(0, 90), details: context ? `اتفقنا عليها في الشات. الكلام كان:\n${String(context).slice(0, 2500)}` : '', files: [], by: 'islam', from: 'chat' });
@@ -1689,6 +1757,34 @@ function registerIpc() {
   ipcMain.handle('event:remove', (_e, id) => { store.data.events = (store.data.events || []).filter((x) => x.id !== id); store.save(); send('events:changed', {}); return true; });
   ipcMain.handle('wa:show', () => { store.data.settings.waOn = true; store.save(); wa.show(); return true; });
   ipcMain.handle('wa:state', () => wa.state());
+  // شباك "رسالة جديدة": إسلام يختار الموظف والشخص والفكرة، والموظف يصيغها بأسلوبه، وبعد الموافقة تتبعت
+  ipcMain.handle('wa:chats', async () => { try { return { ok: true, chats: await wa.chats(40) }; } catch (err) { return { ok: false, chats: [], error: friendlyError(err) }; } });
+  ipcMain.handle('wa:compose', async (_e, { charId, to, idea, first }) => {
+    try {
+      const tone = toneOf(charId) || toneOf('mohra');
+      const prompt = [
+        `إسلام عايزك تبعت رسالة واتساب لـ: ${to}`,
+        `اللي عايز يتقال: ${idea}`,
+        first ? 'دي أول مرة تكلمه: عرّف نفسك في أول سطر (اسمك ووظيفتك في ابتكار للتصميم والتشطيب).' : 'لو مش واضح إنه يعرفك، عرّف نفسك في سطر قصير.',
+        '', '## أسلوبك في الواتساب (التزم بيه)', tone,
+        '', 'اكتب الرسالة جاهزة تتبعت زي ما هي بالظبط، بالمصري، بأسلوبك وشخصيتك. من غير ملاحظات ولا أقواس ولا أسعار أو مواعيد إسلام ما قالهاش.',
+      ].join('\n');
+      const r = await brain.structured(charId, prompt, { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] }, { effort: 'low', timeoutMs: 3 * 60 * 1000 });
+      return { ok: true, text: String(r.text || '').trim() };
+    } catch (err) { return { ok: false, error: friendlyError(err) }; }
+  });
+  ipcMain.handle('wa:composeSend', async (_e, { charId, to, text }) => {
+    const phone = /^[+\d\s-]{8,}$/.test(String(to || '').trim()) ? String(to).replace(/[^\d+]/g, '') : '';
+    const o = queueOutbox({ charId, chat: phone ? '' : to, phone, text, why: '✉️ من شباك رسالة جديدة (وافقت عليها)' });
+    o.status = 'sending'; send('outbox:changed', o);
+    try {
+      await wa.send({ chat: o.chat, phone: o.phone, text: o.text });
+      o.status = 'sent'; o.sentAt = Date.now(); o.error = '';
+      store.addActivity(charId, `بعت رسالة واتساب لـ ${to} بعد موافقتك ✅`);
+    } catch (err) { o.status = 'error'; o.error = friendlyError(err); }
+    store.save(); send('outbox:changed', o);
+    return { ok: o.status === 'sent', error: o.error };
+  });
   // لمبات الحالة: الأوتوكاد، السكتش اب، الواتساب، التليجرام، الانستجرام
   ipcMain.handle('pc:status', async () => {
     const isWin = process.platform === 'win32';
@@ -1851,9 +1947,15 @@ function registerIpc() {
     if (s.monthlyPlan !== undefined) cur.monthlyPlan = !!s.monthlyPlan;
     if (s.voiceReplies !== undefined) cur.voiceReplies = !!s.voiceReplies;
     if (s.voiceModel === 'azure') cur.sttEngine = 'azure';
+    else if (s.voiceModel === 'eleven') cur.sttEngine = 'eleven';
     else if (s.voiceModel !== undefined && VOICE_MODELS[s.voiceModel]) { cur.sttEngine = 'whisper'; cur.voiceModel = s.voiceModel; voice?.setModel(s.voiceModel); }
     if (s.azureKey) setAzureKey(String(s.azureKey).trim());
     if (s.clearAzure) setAzureKey('');
+    if (s.elevenKey) setElevenKey(String(s.elevenKey).trim());
+    if (s.clearEleven) setElevenKey('');
+    if (['slow', 'mid1', 'mid2', 'fast'].includes(s.defaultSpeed)) cur.defaultSpeed = s.defaultSpeed;
+    if (s.nightStart !== undefined && !isNaN(+s.nightStart)) cur.nightStart = Math.max(0, Math.min(23, +s.nightStart));
+    if (s.nightEnd !== undefined && !isNaN(+s.nightEnd)) cur.nightEnd = Math.max(0, Math.min(23, +s.nightEnd));
     if (s.azureRegion !== undefined) cur.azureRegion = String(s.azureRegion).trim().toLowerCase().replace(/[^a-z0-9]/g, '');
     if (s.claudePath !== undefined) { cur.claudePath = String(s.claudePath).trim(); cliCache = null; }
     store.saveNow();
@@ -1925,7 +2027,13 @@ function registerIpc() {
     }
   });
   // المايك اتداس أو المكالمة اتفتحت: نجهّز فهم الكلام وإسلام لسه بيتكلم
-  ipcMain.handle('voice:prepare', () => { if (!useAzure()) voice.load().catch(() => {}); return true; });
+  ipcMain.handle('voice:prepare', () => { if (!useAzure() && !useEleven()) voice.load().catch(() => {}); return true; });
+  ipcMain.handle('eleven:test', async (_e, { key } = {}) => {
+    const k = String(key || getElevenKey() || '').trim();
+    if (!k) return { ok: false, error: 'حط المفتاح الأول.' };
+    const pcm = new Float32Array(16000); for (let i = 0; i < pcm.length; i++) pcm[i] = 0.05 * Math.sin(i / 8);
+    try { await elevenStt.transcribe(pcm, { key: k }); return { ok: true }; } catch (e) { return { ok: false, error: e.message }; }
+  });
   // تجربة Azure بثانية سكوت + نغمة: لو المفتاح والمنطقة صح بيرجع Success أو NoMatch
   ipcMain.handle('azure:test', async (_e, { key, region } = {}) => {
     const k = String(key || getAzureKey() || '').trim(); const r = String(region || store.data.settings.azureRegion || '').trim().toLowerCase();
@@ -1938,7 +2046,7 @@ function registerIpc() {
       const data = audio instanceof Float32Array ? audio : new Float32Array(audio);
       if (data.length < 1600) return { ok: false, error: 'التسجيل قصير قوي، اتكلم تاني.' };
       const text = await stt(data);
-      return { ok: true, text, ms: lastStt.ms, device: lastStt.engine === 'azure' ? 'azure' : voice.device, note: lastStt.fallback ? `Azure ما اشتغلش: ${lastStt.fallback}` : '' };
+      return { ok: true, text, ms: lastStt.ms, device: ['azure', 'eleven'].includes(lastStt.engine) ? lastStt.engine : voice.device, note: lastStt.fallback ? `الفهم الأونلاين ما اشتغلش: ${lastStt.fallback}` : '' };
     } catch (err) {
       const net = /fetch failed|ENOTFOUND|ECONN|network|getaddrinfo/i.test(String(err.message));
       return { ok: false, error: net ? 'أول مرة المايك محتاج إنترنت علشان ينزّل ملف التعرّف على الصوت (مرة واحدة بس). اتأكد إن النت شغال وجرب تاني.' : `المايك مش شغال: ${err.message}` };

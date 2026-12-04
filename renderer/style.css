@@ -683,3 +683,6 @@ h3.sec { font-size: 14px; color: var(--red); margin: 14px 0 6px; }
 .token.stepped-out { opacity: 0; pointer-events: none; }
 .token.walking .body { animation: walk .42s ease-in-out infinite; }
 @keyframes walk { 0%, 100% { transform: translateY(0) rotate(-1.5deg); } 50% { transform: translateY(-4%) rotate(1.5deg); } }
+.speed-pick{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:6px 0}
+.speed-pick .chip{cursor:pointer;display:inline-flex;gap:4px;align-items:center}
+.st.queued{background:#3b3f73;color:#fff}
