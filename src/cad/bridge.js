@@ -75,6 +75,12 @@ function parensOk(code) {
 const acad = {
   status: () => ps('status', { timeoutSec: 20 }),
   info: () => ps('info', { timeoutSec: 60 }),
+  takeoff: async () => {
+    const r = await ps('takeoff', { timeoutSec: 240 });
+    if (!r.ok) return r;
+    if (r.open === false) return { ok: false, error: 'الأوتوكاد مش مفتوح.' };
+    try { return { ok: true, result: require('./takeoff').summarize(r) }; } catch (e) { return { ok: false, error: `ما عرفتش أقرا الرسمة: ${e.message}` }; }
+  },
   lisp: (code) => {
     const c = stripLisp(String(code || ''));
     if (!c) return Promise.resolve({ ok: false, error: 'الكود فاضي' });

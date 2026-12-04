@@ -497,3 +497,33 @@ h3.sec { font-size: 14px; color: var(--red); margin: 14px 0 6px; }
 .msg .out.file { padding: 6px 10px; }
 .btn.update { background: #2e7d32; color: #fff; font-weight: 700; }
 .btn.update:disabled { background: #6b8f6d; opacity: 1; }
+
+/* ===== لوحة الشغل ===== */
+.board { width: 290px; flex: none; background: var(--paper); border-inline-end: 1px solid var(--line); overflow: auto; display: flex; flex-direction: column; }
+.board .bh { display: flex; align-items: center; padding: 10px 12px; background: var(--paper-2); border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 1; }
+.board .bh b { font-size: 15px; }
+.board .bh .x { margin-inline-start: auto; border: 0; background: none; font-size: 15px; }
+.board .bs { padding: 8px 10px 4px; }
+.board h4 { margin: 4px 0 6px; font-size: 13px; display: flex; align-items: center; gap: 6px; }
+.board h4 span { background: var(--line); border-radius: 999px; padding: 0 8px; font-size: 12px; }
+.board .need h4 span { background: #ffd166; }
+.board .bi { background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 7px 9px; margin-bottom: 6px; cursor: pointer; font-size: 13px; line-height: 1.5; }
+.board .need .bi { border-inline-start: 4px solid #ffd166; }
+.board .run .bi { border-inline-start: 4px solid var(--red); }
+.board .done .bi { border-inline-start: 4px solid var(--ok); opacity: .9; }
+.board .bi small { color: var(--ink-soft); font-size: 11px; }
+.board .ba { display: flex; gap: 6px; margin-top: 5px; }
+.board .ba button { border: 1px solid var(--line); background: var(--paper-2); border-radius: 8px; padding: 2px 9px; font-size: 12px; }
+.board .ba button[data-b="approve"] { background: var(--ok); color: #fff; border-color: var(--ok); }
+.board .be { color: var(--ink-soft); font-size: 12px; padding: 2px 2px 8px; }
+.board .bhint { margin-top: auto; padding: 10px; font-size: 11px; color: var(--ink-soft); border-top: 1px dashed var(--line); }
+.btn.on { background: rgba(255,255,255,.32); }
+/* أزرار التاسك والموافقة في الشات */
+.md li .li-task { margin-inline-start: 6px; border: 1px solid var(--line); background: var(--paper-2); border-radius: 8px; font-size: 11px; padding: 0 6px; opacity: 0; transition: opacity .15s; }
+.msg:hover .md li .li-task, .md li .li-task:disabled { opacity: 1; }
+.msg-acts { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; opacity: .55; transition: opacity .15s; }
+.msg:hover .msg-acts { opacity: 1; }
+.msg-acts button { border: 1px solid var(--line); background: var(--paper-2); border-radius: 8px; font-size: 11px; padding: 1px 8px; }
+.composer .tags { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin: 4px 0; }
+.composer .tags button { border: 1px dashed var(--red); color: var(--red-dark); background: transparent; border-radius: 10px; font-size: 12px; padding: 0 8px; }
+.composer .tags span { font-size: 11px; color: var(--ink-soft); }

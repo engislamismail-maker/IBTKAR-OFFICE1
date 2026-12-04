@@ -455,6 +455,7 @@ async function paneChat(c, pane) {
       <div class="chips" id="chips"></div>
       <div id="callBar" class="callbar" hidden><span class="lvl"></span><span class="ctext"></span></div>
       <textarea id="chatInput" placeholder="اكتب لـ${esc(c.name)}... (Enter للإرسال، Shift+Enter لسطر جديد)"></textarea>
+      ${c.real ? '<div class="tags" id="hashTags" title="اكتب الهاشتاج في الرسالة، أو لوحده عشان يتطبق على آخر رد"><button data-h="#تاسك">#تاسك</button><button data-h="#ابروف">#ابروف</button>' + (c.id === 'kiro' ? '<button data-h="#بوست">#بوست</button>' : '') + '<span>هاشتاج لوحده = على آخر رد</span></div>' : ''}
       <div class="row">
         <button class="btn ghost small" id="attach">📎 صورة أو PDF</button>
         <button class="btn ghost small mic" id="micBtn" title="دوس واتكلم، وهو بيقف لوحده لما تسكت">🎤 اتكلم</button>
@@ -488,6 +489,9 @@ async function paneChat(c, pane) {
   $('#callBar').addEventListener('click', () => { if (call.on && speakingId) stopSpeaking(); });
   $('#attach')?.addEventListener('click', async () => { pendingFiles.push(...await office.pickFiles()); renderChips(); });
   $('#clearChat').addEventListener('click', async () => { await office.clearChat(c.id); renderDrawer(); });
+  $('#hashTags')?.querySelectorAll('[data-h]').forEach((b) => b.addEventListener('click', () => {
+    input.value = `${input.value.trim()} ${b.dataset.h}`.trim(); input.focus();
+  }));
 }
 
 // ===== المايك: بتتكلم وهو بيكتب، وبيحس لوحده إنك خلصت =====
@@ -704,6 +708,36 @@ function bindOuts(el) {
   el.querySelectorAll('[data-out]').forEach((b) => b.addEventListener('click', () => office.openOutput(b.dataset.out)));
 }
 
+// زرار "تاسك" جنب كل نقطة في رد الموظف، و"موافق/بوست" تحت الرد
+function bindMsgActions(d, text) {
+  const c = byId(selected);
+  if (!c?.real || !text) return;
+  const charId = c.id;
+  d.querySelectorAll('.md li').forEach((li) => {
+    const b = document.createElement('button');
+    b.className = 'li-task'; b.title = 'خليها تاسك على ' + c.name; b.textContent = '📌 تاسك';
+    b.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      const line = li.textContent.replace('📌 تاسك', '').trim();
+      await office.taskFromLine({ charId, line, context: text });
+      b.textContent = '✓ اتعملت'; b.disabled = true;
+      toast(`📋 نزلت تاسك على ${c.name}`);
+    });
+    li.appendChild(b);
+  });
+  const row = document.createElement('div');
+  row.className = 'msg-acts';
+  row.innerHTML = `<button data-k="approve">✅ موافق</button>${charId === 'kiro' ? '<button data-k="post">📣 البوست ده موافق</button>' : ''}<button data-k="task">📋 الرد كله تاسك</button>`;
+  row.querySelectorAll('button').forEach((b) => b.addEventListener('click', async () => {
+    const k = b.dataset.k;
+    if (k === 'task') await office.taskFromLine({ charId, line: (text.split('\n').find((x) => x.trim().length > 3) || 'تاسك من الشات').replace(/[*#>`_]/g, ''), context: text });
+    else await office.addApproval({ kind: k, charId, text });
+    b.textContent = '✓'; b.disabled = true;
+    toast(k === 'task' ? `📋 نزلت تاسك على ${c.name}` : '✅ اتسجلت موافقتك');
+  }));
+  d.appendChild(row);
+}
+
 function addMsg(role, text, files, steps) {
   const msgs = $('#msgs');
   if (!msgs) return null;
@@ -713,7 +747,7 @@ function addMsg(role, text, files, steps) {
   d.innerHTML = (steps?.length ? `<details class="steps-done"><summary>🛠️ اشتغل ${steps.filter((x) => x.kind === 'tool').length} خطوة</summary>${steps.map(stepLine).join('')}</details>` : '')
     + (role === 'char' ? `<button class="spk" data-who="${esc(selected)}" title="اسمع الرد بصوته">🔊</button>${md(text)}` : esc(text).replace(/\n/g, '<br/>'))
     + (files?.length ? (role === 'char' ? outputsHtml(files) : `<div class="files">📎 ${files.map((f) => esc(f.name)).join('، ')}</div>`) : '');
-  if (role === 'char') bindOuts(d);
+  if (role === 'char') { bindOuts(d); bindMsgActions(d, text); }
   msgs.appendChild(d);
   msgs.scrollTop = msgs.scrollHeight;
   return d;
@@ -1974,16 +2008,73 @@ function hourly() {
 }
 
 // ===== تحميل وأحداث =====
+// ===== لوحة الشغل: محتاج موافقتك / شغال / خلص =====
+let boardOpen = true;
+try { boardOpen = localStorage.getItem('boardOpen') !== '0'; } catch { /* ignore */ }
+function renderBoard() {
+  const el = $('#board');
+  if (!el || !S) return;
+  el.hidden = !boardOpen;
+  $('#btnHome')?.classList.toggle('on', boardOpen);
+  if (!boardOpen) return;
+  const tasks = S.tasks || [];
+  const ago = (t) => new Date(t).toLocaleString('ar-EG', { weekday: 'short', hour: '2-digit', minute: '2-digit' });
+  const who = (id) => byId(id)?.name || id;
+  const review = tasks.filter((t) => t.status === 'review' || t.status === 'error').sort((a, b) => b.updatedAt - a.updatedAt);
+  const running = tasks.filter((t) => t.status === 'running');
+  const busyOnly = [...busy.entries()].filter(([id]) => !running.some((t) => t.charId === id));
+  const dayAgo = Date.now() - 3 * 864e5;
+  const done = [
+    ...tasks.filter((t) => t.status === 'approved' && t.updatedAt > dayAgo).map((t) => ({ at: t.updatedAt, html: `<b>${esc(who(t.charId))}</b>: ${esc(t.title)}`, task: t.id })),
+    ...(S.approvals || []).filter((a) => a.at > dayAgo).map((a) => ({ at: a.at, html: `${a.kind === 'post' ? '📣 بوست' : '✅'} <b>${esc(who(a.charId))}</b>: ${esc(String(a.text).replace(/[*#>`_]/g, '').split('\n').find((x) => x.trim()) || '').slice(0, 70)}`, ap: a.id })),
+  ].sort((a, b) => b.at - a.at).slice(0, 15);
+  el.innerHTML = `
+    <div class="bh"><b>🏠 لوحة الشغل</b><button class="x" id="boardX" title="اقفل اللوحة">✕</button></div>
+    <section class="bs need"><h4>🔔 محتاج موافقتك <span>${review.length}</span></h4>
+      ${review.map((t) => `<div class="bi" data-task="${t.id}"><div><b>${esc(who(t.charId))}</b>: ${esc(t.title)}</div>
+        <small>${t.status === 'error' ? '⚠️ اتعطل' : 'خلّص ومستني رأيك'} · ${ago(t.updatedAt)}</small>
+        <div class="ba">${t.status === 'review' ? '<button data-b="approve">✅ موافق</button><button data-b="open">شوف</button>' : '<button data-b="retry">إعادة</button>'}</div></div>`).join('') || '<div class="be">مفيش حاجة مستنياك 👌</div>'}
+    </section>
+    <section class="bs run"><h4>⏳ شغال دلوقتي <span>${running.length + busyOnly.length}</span></h4>
+      ${running.map((t) => `<div class="bi" data-task="${t.id}"><div><b>${esc(who(t.charId))}</b>: ${esc(t.title)}</div><small>بدأ ${ago(t.createdAt)}</small></div>`).join('')}
+      ${busyOnly.map(([id, label]) => `<div class="bi" data-char="${id}"><div><b>${esc(who(id))}</b>: ${esc(label)}</div></div>`).join('')}
+      ${running.length + busyOnly.length ? '' : '<div class="be">محدش شغال على حاجة دلوقتي.</div>'}
+    </section>
+    <section class="bs done"><h4>✅ خلص (آخر ٣ أيام) <span>${done.length}</span></h4>
+      ${done.map((d) => `<div class="bi"${d.task ? ` data-task="${d.task}"` : ''}><div>${d.html}</div><small>${ago(d.at)}</small></div>`).join('') || '<div class="be">لسه.</div>'}
+    </section>
+    <div class="bhint">في أي شات: <b>#تاسك</b> تنزّل تاسك، <b>#ابروف</b> موافقة، <b>#بوست</b> بوست اتوافق عليه.</div>`;
+  $('#boardX').onclick = () => toggleBoard(false);
+  el.querySelectorAll('.bi[data-task]').forEach((bi) => {
+    const id = bi.dataset.task;
+    bi.querySelectorAll('[data-b]').forEach((b) => b.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      if (b.dataset.b === 'approve') { await office.approveTask(id); await reload(); toast('✅ اتوافق'); }
+      if (b.dataset.b === 'retry') { await office.retryTask(id); await reload(); }
+      if (b.dataset.b === 'open') { taskFilter = 'review'; openTasksModal(); }
+    }));
+    bi.addEventListener('click', () => { const t = (S.tasks || []).find((x) => x.id === id); taskFilter = t?.status || 'all'; openTasksModal(); });
+  });
+  el.querySelectorAll('.bi[data-char]').forEach((bi) => bi.addEventListener('click', () => openChar(bi.dataset.char)));
+}
+function toggleBoard(v) {
+  boardOpen = v ?? !boardOpen;
+  try { localStorage.setItem('boardOpen', boardOpen ? '1' : '0'); } catch { /* ignore */ }
+  renderBoard();
+}
+
 async function reload() {
   S = await office.getState();
   // نحافظ على الشخصية المفتوحة
   renderTop();
+  renderBoard();
 }
 
 async function init() {
   S = await office.getState();
   renderTokens();
   renderTop();
+  renderBoard();
   for (const a of S.activity.slice(-6)) tick(a.charId, a.text);
   hourly();
   if (isOpen()) {
@@ -2008,6 +2099,8 @@ async function init() {
   $('#modalClose').addEventListener('click', closeModal);
   $('#modal').addEventListener('click', (e) => { if (e.target.id === 'modal') closeModal(); });
   $('#btnTasks').addEventListener('click', openTasksModal);
+  $('#btnHome').addEventListener('click', () => toggleBoard());
+  office.on('approvals:changed', () => reload());
   $('#btnGroup').addEventListener('click', () => { $('#groupCount').hidden = true; $('#groupCount').textContent = '0'; openGroup(); });
   $('#btnReport').addEventListener('click', openReportModal);
   $('#btnFiles').addEventListener('click', openLibrary);
@@ -2027,6 +2120,7 @@ async function init() {
     if (on) { busy.set(charId, label || 'شغال'); say(charId, `✍️ ${label || 'شغال...'}`, 0, 'busy'); }
     else { busy.delete(charId); tokenEl(charId)?.querySelector('.bubble.busy')?.remove(); if (selected === charId) $('#msgs')?.querySelector('.typing')?.remove(); }
     refreshTokenStates();
+    renderBoard();
     if (selected === charId && tab === 'chat' && on && !$('#msgs')?.querySelector('.typing')) addMsg('typing', `${byId(charId).name} بيكتب...`);
   });
   office.on('tasks:changed', async (t) => {

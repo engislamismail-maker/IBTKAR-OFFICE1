@@ -257,6 +257,51 @@ function friendlyError(err) {
   return `حصل خطأ: ${err.message}`;
 }
 
+// ===== الهاشتاجات في الشات: #تاسك #بوست #ابروف =====
+const HASH = {
+  task: /#(تاسك|task|مهمة|مهمه)(?![\p{L}\d_])/iu,
+  post: /#(بوست|post)(?![\p{L}\d_])/iu,
+  approve: /#(ابروف|أبروف|اپروف|approve|approved|موافق|موافقة)(?![\p{L}\d_])/iu,
+};
+const stripTags = (t) => String(t || '').replace(/#(تاسك|task|مهمة|مهمه|بوست|post|ابروف|أبروف|اپروف|approve|approved|موافق|موافقة)(?![\p{L}\d_])/giu, '').trim();
+function firstLine(t) { return (String(t || '').split('\n').map((x) => x.replace(/^[\s\d.\-*•)]+/, '').replace(/[*_#>`]/g, '').trim()).find((x) => x.length > 3) || '').replace(/[:：،]+$/, ''); }
+function addApproval(kind, charId, text, source) {
+  const a = { id: `ap${Date.now()}${Math.random().toString(36).slice(2, 5)}`, kind, charId, text: String(text || '').slice(0, 4000), source: source || 'chat', at: Date.now() };
+  (store.data.approvals || (store.data.approvals = [])).push(a);
+  if (store.data.approvals.length > 500) store.data.approvals.splice(0, store.data.approvals.length - 500);
+  store.addActivity(charId, kind === 'post' ? 'إسلام وافق على بوست ✅' : 'إسلام وافق ✅');
+  send('approvals:changed', a);
+  return a;
+}
+// prevText: آخر رد للموظف (لو الهاشتاج لوحده يبقى المقصود الكلام اللي فات)
+function hashtagActions(charId, text, prevText) {
+  if (!String(text || '').includes('#')) return [];
+  const acts = [];
+  const lines = String(text).split('\n');
+  for (const line of lines) {
+    const body = stripTags(line);
+    if (HASH.task.test(line)) {
+      const title = (body || firstLine(prevText) || 'تاسك من الشات').slice(0, 90);
+      const details = body ? (prevText ? `اتفقنا عليها في الشات. آخر كلامك كان:\n${String(prevText).slice(0, 2500)}` : '') : String(prevText || '').slice(0, 4000);
+      const t = newTask({ charId, title, details, files: [], by: 'islam' });
+      acts.push({ kind: 'task', id: t.id, text: `📋 نزلت تاسك على ${charName(charId)}: ${title}` });
+    }
+    if (HASH.post.test(line)) {
+      addApproval('post', charId, prevText ? `${prevText}${body ? `\n\n(تعليقك: ${body})` : ''}` : body, 'chat');
+      acts.push({ kind: 'post', text: '✅ البوست اتسجل إنه موافق عليه' });
+    }
+    if (HASH.approve.test(line) && !HASH.post.test(line)) {
+      const rv = [...store.data.tasks].reverse().find((x) => x.charId === charId && x.status === 'review');
+      if (rv && !body) { rv.status = 'approved'; rv.updatedAt = Date.now(); store.addActivity(charId, `إسلام وافق على "${rv.title}" ✅`); send('tasks:changed', rv); acts.push({ kind: 'approve', text: `✅ وافقت على التاسك: ${rv.title}` }); } else {
+        addApproval('approve', charId, prevText ? `${prevText}${body ? `\n\n(تعليقك: ${body})` : ''}` : body, 'chat');
+        acts.push({ kind: 'approve', text: '✅ اتسجلت موافقتك' });
+      }
+    }
+  }
+  if (acts.length) store.save();
+  return acts;
+}
+
 // ===== التاسكات =====
 function newTask({ charId, title, details, files, by }) {
   const task = {
@@ -445,7 +490,7 @@ let cadMod = null;
 function cadRuntime() {
   const dir = path.join(store.dir, 'cad', 'runtime');
   fs.mkdirSync(dir, { recursive: true });
-  for (const f of ['bridge.js', 'mcp-server.js', 'autocad.ps1', 'ibtkar_bridge.rb']) {
+  for (const f of ['bridge.js', 'takeoff.js', 'mcp-server.js', 'autocad.ps1', 'ibtkar_bridge.rb']) {
     let src = fs.readFileSync(path.join(__dirname, 'src', 'cad', f));
     // PowerShell 5 على ويندوز بيقرا السكريبت ANSI لو مفيش BOM، والعربي بيبوظه
     if (f.endsWith('.ps1') && src[0] !== 0xef) src = Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), src]);
@@ -708,6 +753,7 @@ function publicState() {
     models: MODELS,
     spentToday: store.spentToday(),
     tasks: store.data.tasks.slice(-200),
+    approvals: (store.data.approvals || []).slice(-100),
     reports: store.data.reports.slice(-30),
     activity: store.data.activity.slice(-50),
   };
@@ -817,8 +863,19 @@ function registerIpc() {
     const char = CHARACTERS.find((c) => c.id === charId);
     if (!char) return { ok: false, error: 'الشخصية دي مش موجودة.' };
     const log = store.chat(charId);
+    const prev = [...log].reverse().find((m) => m.role === 'char')?.text || '';
     log.push({ role: 'islam', text: text || '', files: files || [], at: Date.now() });
     store.save();
+
+    // #تاسك #بوست #ابروف: البرنامج بينفذها على طول
+    const acts = hashtagActions(charId, text, prev);
+    if (acts.length && !stripTags(text).replace(/\s+/g, '') && !(files || []).length) {
+      const reply = `تمام يا باشمهندس 👍\n${acts.map((a) => a.text).join('\n')}`;
+      log.push({ role: 'char', text: reply, at: Date.now(), acts });
+      store.save();
+      return { ok: true, reply, acts, spentToday: store.spentToday() };
+    }
+    if (acts.length) text = `${text}\n\n(البرنامج سجّل لوحده: ${acts.map((a) => a.text).join('، ')}. التاسك هتشتغل لوحدها في التاسكات، فما تنفذهاش هنا في الشات. رد على باقي الكلام بس.)`;
 
     const agent = useAgent(charId);
     send('char:busy', { charId, busy: true, label: agent ? 'شغال...' : 'بيكتب...' });
@@ -1165,6 +1222,13 @@ function registerIpc() {
   });
 
   ipcMain.handle('task:create', (_e, payload) => newTask({ ...payload, by: 'islam' }));
+  // زرار "تاسك" جنب نقطة في رد الموظف
+  ipcMain.handle('task:fromLine', (_e, { charId, line, context }) => {
+    const t = newTask({ charId, title: String(line || '').replace(/[*_#>`]/g, '').trim().slice(0, 90), details: context ? `اتفقنا عليها في الشات. الكلام كان:\n${String(context).slice(0, 2500)}` : '', files: [], by: 'islam' });
+    return t;
+  });
+  ipcMain.handle('approval:add', (_e, { kind, charId, text }) => addApproval(kind === 'post' ? 'post' : 'approve', charId, text, 'button'));
+  ipcMain.handle('approval:remove', (_e, id) => { store.data.approvals = (store.data.approvals || []).filter((a) => a.id !== id); store.save(); return true; });
 
   ipcMain.handle('task:approve', (_e, id) => {
     const t = store.data.tasks.find((x) => x.id === id);

@@ -108,6 +108,22 @@ const TOOLS = [
     run: async () => { const r = await acad.info(); return r.ok ? text(r) : fail(r.error); },
   },
   {
+    name: 'autocad_takeoff',
+    description: [
+      'Read-only quantity take-off of the active AutoCAD drawing, already converted to meters:',
+      'rooms (closed polylines on room layers, named by the text inside them: area m2, perimeter m, type حمام/مطبخ/أوضة...),',
+      'wall line length per wall layer, openings (window/door blocks with width x height cm, grouped by size, plus size texts like W1 120x150),',
+      'ceiling areas and gypsum lines, and a per-layer summary. Use it to fill the BOQ calculator. Check names/areas against a screenshot, and write "افتراضي" next to anything you assume.',
+    ].join(' '),
+    inputSchema: { type: 'object', properties: {} },
+    run: async () => {
+      const st = await acad.status();
+      if (!st.open) return fail('الأوتوكاد مش مفتوح. اطلب من إسلام يفتحه ويفتح الرسمة.');
+      const r = await acad.takeoff();
+      return r.ok ? text(r.result) : fail(r.error);
+    },
+  },
+  {
     name: 'autocad_lisp',
     description: [
       'Run AutoLISP in the active AutoCAD drawing and get the value of the last expression back.',

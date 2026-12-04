@@ -1,5 +1,5 @@
 # وصلة كريم بالأوتوكاد المفتوح (COM). بيتنادى من bridge.js.
-# Op: status | info | lisp | shot
+# Op: status | info | takeoff | lisp | shot
 param(
   [string]$Op = 'status',
   [string]$InFile = '',
@@ -87,6 +87,53 @@ try {
       layers = $layers; blocks = ($blocks | Select-Object -First 200)
       layouts = @($doc.Layouts | ForEach-Object { [string]$_.Name })
     }
+    exit 0
+  }
+
+  if ($Op -eq 'takeoff') {
+    # قراية كل عناصر الرسمة (قراية بس) علشان كريم يطلع منها الكميات
+    $ms = $doc.ModelSpace
+    $n = [int](Retry { $ms.Count })
+    $lim = [Math]::Min($n, 20000)
+    $ents = New-Object System.Collections.ArrayList
+    $R = { param($v) [math]::Round([double]$v, 1) }
+    for ($i = 0; $i -lt $lim; $i++) {
+      try {
+        $e = Retry { $ms.Item($i) }
+        $t = [string]$e.ObjectName; $L = [string]$e.Layer
+        if ($t -eq 'AcDbPolyline' -or $t -eq 'AcDb2dPolyline') {
+          $closed = [bool]$e.Closed
+          $pts = @()
+          if ($closed) {
+            $c = @($e.Coordinates); $st = if ($t -eq 'AcDbPolyline') { 2 } else { 3 }
+            for ($k = 0; $k -lt $c.Count -and $pts.Count -lt 300; $k += $st) { $pts += , @((& $R $c[$k]), (& $R $c[$k + 1])) }
+          }
+          $a = 0; if ($closed) { $a = & $R $e.Area }
+          [void]$ents.Add(@{ t = 'pl'; l = $L; c = $closed; len = (& $R $e.Length); a = $a; p = $pts })
+        } elseif ($t -eq 'AcDbLine') {
+          [void]$ents.Add(@{ t = 'ln'; l = $L; len = (& $R $e.Length) })
+        } elseif ($t -eq 'AcDbArc') {
+          [void]$ents.Add(@{ t = 'ln'; l = $L; len = (& $R $e.ArcLength) })
+        } elseif ($t -eq 'AcDbCircle') {
+          [void]$ents.Add(@{ t = 'ci'; l = $L; a = (& $R $e.Area); r = (& $R $e.Radius) })
+        } elseif ($t -eq 'AcDbText' -or $t -eq 'AcDbMText') {
+          $ip = @($e.InsertionPoint)
+          [void]$ents.Add(@{ t = 'tx'; l = $L; s = [string]$e.TextString; x = (& $R $ip[0]); y = (& $R $ip[1]) })
+        } elseif ($t -eq 'AcDbBlockReference') {
+          $ip = @($e.InsertionPoint)
+          $nm = [string]$e.Name; try { $nm = [string]$e.EffectiveName } catch { }
+          $at = @{}; if ($e.HasAttributes) { foreach ($q in @($e.GetAttributes())) { $at[[string]$q.TagString] = [string]$q.TextString } }
+          $dy = @{}; try { if ($e.IsDynamicBlock) { foreach ($q in @($e.GetDynamicBlockProperties())) { $v = $q.Value; if ($v -is [double] -or $v -is [int] -or $v -is [string]) { $dy[[string]$q.PropertyName] = $v } } } } catch { }
+          [void]$ents.Add(@{ t = 'bk'; l = $L; n = $nm; x = (& $R $ip[0]); y = (& $R $ip[1]); sx = [math]::Round([double]$e.XScaleFactor, 3); sy = [math]::Round([double]$e.YScaleFactor, 3); at = $at; dy = $dy })
+        } elseif ($t -eq 'AcDbHatch') {
+          $a = 0; try { $a = & $R $e.Area } catch { }
+          [void]$ents.Add(@{ t = 'ha'; l = $L; a = $a })
+        } elseif ($t -like 'AcDb*Dimension') {
+          [void]$ents.Add(@{ t = 'dm'; l = $L; m = (& $R $e.Measurement); s = [string]$e.TextOverride })
+        }
+      } catch { }
+    }
+    Say @{ ok = $true; file = [string]$doc.Name; units = [int]$doc.GetVariable('INSUNITS'); total = $n; scanned = $lim; ents = $ents }
     exit 0
   }
 

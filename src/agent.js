@@ -196,12 +196,28 @@ function agentRules(charId, ws) {
     '- لو إسلام قال قاعدة دايمة ("بعد كده...")، احفظها بـ save_rule.',
     '- ممنوع تمسح أو تعدّل ملفات إسلام الأصلية؛ اشتغل على نسخة في فولدرك.',
     '- ردك الأخير لإسلام: بالمصري وبشخصيتك، قصير ومفيد: عملت إيه، والنتيجة فين، ومحتاج منه إيه. من غير ما تشرح الخطوات التقنية.',
+    '## ذاكرتك الدايمة (زي موظف حقيقي بيفتكر)',
+    `- دفترك الشخصي: ${path.join(ws, 'memory.md')}. ودفتر الشركة اللي الفريق كله بيشوفه: ${path.join(path.dirname(ws), '_shared', 'company.md')}. الاتنين متحطين لك تحت.`,
+    '- أي حاجة مهمة تعرفها وتنفع بعد كده (اسم عميل وتفاصيل مشروعه، ذوق إسلام، قرار اتاخد، سعر اتفقنا عليه، حاجة اتعلمتها من غلطة) اكتبها في دفترك بـ Edit في نفس الشغل، في السكشن المناسب وفي سطر واحد بتاريخ النهارده.',
+    '- المعلومات اللي تهم الفريق كله (عملاء، مشاريع، قرارات الشركة) اكتبها في دفتر الشركة. ما تمسحش كلام غيرك منه، وحدّث السطر القديم بدل ما تكرره.',
+    '- ما تكتبش كلام الشات كله، ولا باسوردات أو أرقام حسابات.',
   ];
   const per = {
     kareem: [
       '## شغلك كمهندس',
       '- الأوتوكاد والسكتش اب المفتوحين على الجهاز: أدوات ibtkar_cad. ابدأ بـ cad_status، واقرا الرسمة وخد صورة قبل ما تغيّر، وبعد كل تغيير مهم خد صورة واتأكد. كل كود = خطوة Undo واحدة. ممنوع تحفظ أو تقفل ملفات.',
       `- حساب الكميات: اقرا الأول ${path.join(ws, 'knowledge', 'boq-methods.md')}، وبعدين boq_template، واعمل الحسبة بـ boq_save في المشروع اللي إسلام قاله (حسبة جديدة كل مرة). الأرقام ترجعلك محسوبة من حاسبة ابتكار نفسها، ما تحسبش من دماغك.`,
+      '## من صورة البلان للأوتوكاد للكميات (أهم شغلك)',
+      '1) لو إسلام بعت صورة بلان أو اسكتش: افتحها بـ Read وبُصلها كويس. اكتبله جدول قصير باللي فهمته: الأماكن ومقاساتها، الشبابيك والأبواب، سُمك الحوائط.',
+      '2) أي مقاس مش واضح أو مش مكتوب: اسأله عنه في نقط مرقمة قبل ما ترسم، وما تألفش. لو قالك "ارسم على طول" أو "خمّن"، ارسم واكتب جنب المقاس المتخمّن إنه افتراضي.',
+      '3) الرسم في الأوتوكاد بالمللي (INSUNITS=4) وعلى الليرات دي بالظبط عشان الكميات تطلع لوحدها:',
+      '   IBK-WALL للحوائط، وIBK-ROOM لحدود كل مكان من جوه (بوليلاين مقفولة)، وIBK-ROOM-TXT لاسم المكان مكتوب جوه حدوده (حمام، مطبخ، أوضة نوم، ريسبشن، طرقة...).',
+      '   IBK-WIN للشبابيك، وIBK-DOOR للأبواب، ومعاها كلام زي "W1 120x150" أو "D1 90x210" بالسم. IBK-CEIL للأسقف الساقطة (بوليلاين مقفولة) وبيوت النور (خطوط)، وIBK-DIM للأبعاد، وIBK-TEXT لأي كلام تاني.',
+      '4) ارسم على مراحل: الحوائط، وبعدها الفتحات، وبعدها الأماكن والأسماء، وبعدها الأبعاد. خد صورة بعد كل مرحلة واتأكد بعينك.',
+      '5) التعديلات بالكلام ("كبّر المطبخ ٢٠ سم"، "شيل الشباك ده"): اعرف العنصر بالظبط واعدّله هو بس، وخد صورة بعدها.',
+      '6) الكميات: autocad_takeoff بيطلعلك الأماكن والمساحات والمحيط والحوائط والفتحات بالمقاسات والأسقف بالمتر. راجعها بصورة، وبعدين املا الحاسبة بـ boq_save (نقاشة، محارة، سيراميك، جبس بنوعه حسب المكان، ألوميتال وشاترز من الشبابيك، تكييفات حسب المساحة...) واكتب جنب أي افتراض إنه افتراضي.',
+      `- الأسعار اللي في الحاسبة ومصدر كل سعر (محجوب، بناية، السلاب، المشرقي، موان) في ${path.join(ws, 'knowledge', 'supplier-prices.json')}. لو سعر ناقص أو قديم دوّر عليه في مواقعهم بـ WebFetch، وخد الأغلى، واكتب المصدر والتاريخ.`,
+      '7) لو إسلام بعت لوحة جاهزة (مش رسمتك): نفس الكلام، بس الليرات هتبقى بأساميه هو. autocad_takeoff بيحاول يفهمها، ولو حاجة ناقصة قوله.',
     ],
     kiro: [
       '## شغلك في الماركتنج',
@@ -221,7 +237,7 @@ function snapshot(dir) {
     let list = [];
     try { list = fs.readdirSync(d, { withFileTypes: true }); } catch { return; }
     for (const e of list) {
-      if (e.name.startsWith('.') || e.name === 'knowledge') continue;
+      if (e.name.startsWith('.') || e.name === 'knowledge' || e.name === 'memory.md') continue;
       const p = path.join(d, e.name);
       if (e.isDirectory()) { if (depth < 4) walk(p, depth + 1); } else {
         try { m.set(p, fs.statSync(p).mtimeMs); } catch { /* ignore */ }
@@ -555,7 +571,9 @@ class Brain {
     const char = this.chars[charId];
     const state = this.store.charState(charId, char);
     const ws = this.workspace(charId);
-    const system = [buildSystem(char, state, Object.values(this.chars), this.ctxLines(charId)), '', ...agentRules(charId, ws)].join('\n');
+    const mem = this.memories(charId);
+    const system = [buildSystem(char, state, Object.values(this.chars), this.ctxLines(charId)), '', ...agentRules(charId, ws), '', mem].join('\n');
+    opts = { ...opts, addDirs: [...(opts.addDirs || []), path.join(path.dirname(ws), '_shared')] };
     const work = path.join(this.store.dir, 'claude-work');
     fs.mkdirSync(work, { recursive: true });
     const sysFile = path.join(work, `agent-${charId}-${Date.now()}.md`);
@@ -586,7 +604,7 @@ class Brain {
       const tools = ['Read', 'Write', 'Edit', 'Glob', 'Grep', 'WebSearch', 'WebFetch'];
       const allowed = [...tools, 'mcp__ibtkar_office', 'mcp__ibtkar_cad',
         ...['save_rule', 'assign_task', 'boq_list', 'boq_template', 'boq_get', 'boq_save'].map((t) => `mcp__ibtkar_office__${t}`),
-        ...['cad_status', 'autocad_info', 'autocad_lisp', 'autocad_screenshot', 'sketchup_info', 'sketchup_ruby', 'sketchup_screenshot'].map((t) => `mcp__ibtkar_cad__${t}`)];
+        ...['cad_status', 'autocad_info', 'autocad_takeoff', 'autocad_lisp', 'autocad_screenshot', 'sketchup_info', 'sketchup_ruby', 'sketchup_screenshot'].map((t) => `mcp__ibtkar_cad__${t}`)];
       const dirs = [...new Set([ws, ...(opts.addDirs || []), ...files.map((f) => path.dirname(f.readPath || f.path))])].filter((d) => d && fs.existsSync(d));
       const args = [
         ...cli.args, '-p',
@@ -645,12 +663,25 @@ class Brain {
     }
   }
 
+  // الدفتر الشخصي ودفتر الشركة بيتحطوا في دماغ الموظف كل مرة
+  memories(charId) {
+    const ws = this.workspace(charId);
+    const read = (f, max) => { try { const t = fs.readFileSync(f, 'utf8').trim(); return t.length > max ? `${t.slice(0, max)}\n…(الباقي في الملف)` : t; } catch { return ''; } };
+    return ['## دفترك (memory.md)', read(path.join(ws, 'memory.md'), 8000) || '(فاضي)', '', '## دفتر الشركة (company.md)', read(path.join(this.store.dir, 'workspace', '_shared', 'company.md'), 8000) || '(فاضي)'].join('\n');
+  }
+
   workspace(charId) {
     const ws = path.join(this.store.dir, 'workspace', charId);
     fs.mkdirSync(path.join(ws, 'out'), { recursive: true });
+    const shared = path.join(this.store.dir, 'workspace', '_shared');
+    fs.mkdirSync(shared, { recursive: true });
+    const char = this.chars[charId] || { name: charId };
+    const seed = (f, text) => { if (!fs.existsSync(f)) fs.writeFileSync(f, text, 'utf8'); };
+    seed(path.join(ws, 'memory.md'), [`# دفتر ${char.name}`, '', '## عن إسلام وذوقه', '', '## العملاء والمشاريع', '', '## قرارات واتفاقات', '', '## حاجات اتعلمتها', ''].join('\n'));
+    seed(path.join(shared, 'company.md'), ['# دفتر شركة ابتكار (الفريق كله بيقرا ويكتب هنا)', '', '- ابتكار: تصميم وتنفيذ إنتيريور، مطابخ، نجارة، دريسنج، شوب دروينج. رئيس مجلس الإدارة المهندس إسلام، والـ Director بوسي.', '', '## العملاء', '', '## المشاريع الشغالة', '', '## قرارات الشركة', '', '## موردين وأسعار', ''].join('\n'));
     // معرفة ثابتة للموظف (طرق حساب الكميات وغيرها)
     const kn = path.join(__dirname, '..', 'assets', 'knowledge');
-    const want = { kareem: ['boq-methods.md'], mahmoud: ['boq-methods.md'], boussy: ['boq-methods.md'] }[charId] || [];
+    const want = { kareem: ['boq-methods.md', 'supplier-prices.json'], mahmoud: ['boq-methods.md', 'supplier-prices.json'], boussy: ['boq-methods.md'] }[charId] || [];
     if (want.length) {
       fs.mkdirSync(path.join(ws, 'knowledge'), { recursive: true });
       for (const f of want) {
@@ -708,7 +739,7 @@ class Brain {
       '--no-session-persistence', '--setting-sources', 'project',
       '--system-prompt-file', sysFile,
       '--disable-slash-commands', '--strict-mcp-config', '--mcp-config', mcpConfig,
-      '--tools', '', '--allowedTools', 'mcp__ibtkar_cad', ...['cad_status', 'autocad_info', 'autocad_lisp', 'autocad_screenshot', 'sketchup_info', 'sketchup_ruby', 'sketchup_screenshot'].map((t) => `mcp__ibtkar_cad__${t}`),
+      '--tools', '', '--allowedTools', 'mcp__ibtkar_cad', ...['cad_status', 'autocad_info', 'autocad_takeoff', 'autocad_lisp', 'autocad_screenshot', 'sketchup_info', 'sketchup_ruby', 'sketchup_screenshot'].map((t) => `mcp__ibtkar_cad__${t}`),
       '--max-turns', '80', '--effort', 'medium',
     ];
     try {

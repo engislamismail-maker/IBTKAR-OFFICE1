@@ -45,6 +45,9 @@ contextBridge.exposeInMainWorld('office', {
   resetCv: invoke('cv:reset'),
   clearChat: invoke('chat:clear'),
   createTask: invoke('task:create'),
+  taskFromLine: invoke('task:fromLine'),
+  addApproval: invoke('approval:add'),
+  removeApproval: invoke('approval:remove'),
   approveTask: invoke('task:approve'),
   feedbackTask: invoke('task:feedback'),
   retryTask: invoke('task:retry'),
@@ -90,7 +93,7 @@ contextBridge.exposeInMainWorld('office', {
   cadOpen: invoke('cad:open'),
   addActivity: invoke('activity:add'),
   on: (channel, fn) => {
-    const allowed = ['tasks:changed', 'char:busy', 'rules:changed', 'report:new', 'voice:progress', 'group:msg', 'group:typing', 'library:changed', 'chat:delta', 'reviews:changed', 'moods:changed', 'cad:event', 'chat:step', 'update:state'];
+    const allowed = ['tasks:changed', 'char:busy', 'rules:changed', 'report:new', 'voice:progress', 'group:msg', 'group:typing', 'library:changed', 'chat:delta', 'reviews:changed', 'moods:changed', 'cad:event', 'chat:step', 'update:state', 'approvals:changed'];
     if (!allowed.includes(channel)) return;
     ipcRenderer.on(channel, (_e, payload) => fn(payload));
   },
