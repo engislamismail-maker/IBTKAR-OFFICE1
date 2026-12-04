@@ -2,7 +2,7 @@
 <html lang="ar" dir="rtl">
 <head>
   <meta charset="utf-8" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data: file:; media-src 'self' blob: data: mediastream:; style-src 'self' 'unsafe-inline'; script-src 'self'" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data: file:; media-src 'self' blob: data: mediastream: file:; style-src 'self' 'unsafe-inline'; script-src 'self'" />
   <title>مكتب ابتكار</title>
   <link rel="stylesheet" href="style.css" />
 </head>
@@ -21,10 +21,11 @@
       </span>
     </div>
     <nav class="actions">
-      <button id="btnView" class="btn">🧊 3D</button>
+      <button id="btnUpdate" class="btn update" hidden></button>
       <button id="btnGroup" class="btn">💬 جروب ابتكار <span id="groupCount" class="count" hidden>0</span></button>
       <button id="btnFiles" class="btn">📁 الملفات</button>
       <button id="btnProjects" class="btn">🏗️ المشاريع <span id="flagCount" class="count" hidden>0</span></button>
+      <button id="btnBoq" class="btn">🧮 حساب الكميات</button>
       <button id="btnQuotes" class="btn">🧾 عروض الأسعار</button>
       <button id="btnTasks" class="btn">📋 التاسكات <span id="reviewCount" class="count" hidden>0</span></button>
       <button id="btnReport" class="btn">🗂️ تقرير بوسي</button>
@@ -37,7 +38,6 @@
       <div id="stage" class="stage">
         <img id="officeImg" src="../assets/office.jpg" alt="مكتب ابتكار" draggable="false" />
         <div id="tokens"></div>
-        <nav id="roomNav" class="room-nav" hidden></nav>
       </div>
       <div id="keyBanner" class="banner" hidden>
         <span class="msg-text">مفيش مفتاح API لسه، فالموظفين هيردوا بكلام جاهز بس.</span>
@@ -64,9 +64,6 @@
   </div>
 
   <div id="toast" class="toast" hidden></div>
-  <script src="vendor/three.min.js"></script>
-  <script src="vendor/OrbitControls.js"></script>
-  <script src="office3d.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

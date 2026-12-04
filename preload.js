@@ -75,6 +75,13 @@ contextBridge.exposeInMainWorld('office', {
   openFile: invoke('library:open'),
   transcribe: invoke('voice:transcribe'),
   voicePrepare: invoke('voice:prepare'),
+  boqOpenWindow: invoke('boq:window'),
+  updateGet: invoke('update:get'),
+  updateCheck: invoke('update:check'),
+  updateInstall: invoke('update:install'),
+  stopChat: invoke('chat:stop'),
+  openOutput: invoke('file:open'),
+  showOutput: invoke('file:show'),
   cadState: invoke('cad:state'),
   cadRun: invoke('cad:run'),
   cadStop: invoke('cad:stop'),
@@ -83,7 +90,7 @@ contextBridge.exposeInMainWorld('office', {
   cadOpen: invoke('cad:open'),
   addActivity: invoke('activity:add'),
   on: (channel, fn) => {
-    const allowed = ['tasks:changed', 'char:busy', 'rules:changed', 'report:new', 'voice:progress', 'group:msg', 'group:typing', 'library:changed', 'chat:delta', 'reviews:changed', 'moods:changed', 'cad:event'];
+    const allowed = ['tasks:changed', 'char:busy', 'rules:changed', 'report:new', 'voice:progress', 'group:msg', 'group:typing', 'library:changed', 'chat:delta', 'reviews:changed', 'moods:changed', 'cad:event', 'chat:step', 'update:state'];
     if (!allowed.includes(channel)) return;
     ipcRenderer.on(channel, (_e, payload) => fn(payload));
   },

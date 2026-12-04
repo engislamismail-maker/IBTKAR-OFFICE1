@@ -11,6 +11,7 @@ const { CV } = require('./src/cv');
 const { Quotes } = require('./src/quotes');
 const { Projects } = require('./src/projects');
 const { Accounts } = require('./src/accounts');
+const { Boq } = require('./src/boq');
 const { Telegram } = require('./src/telegram');
 const { pickResponders } = require('./src/group');
 const { Library, CATEGORIES, TEXT_EXT, EXCEL_EXT } = require('./src/library');
@@ -21,6 +22,8 @@ let library;
 let quotes;
 let projects;
 let accounts;
+let boq;
+let boqWin = null;
 let tg;
 
 let voice;
@@ -274,7 +277,12 @@ async function runTask(task) {
   send('tasks:changed', task);
   send('char:busy', { charId: task.charId, busy: true, label: task.title });
   try {
-    const { text } = await brain.runTask(task);
+    let text;
+    if (useAgent(task.charId)) {
+      const r = await agentChat(task.charId, brain.taskPrompt(task), task.files || [], { session: false });
+      text = r.text;
+      task.outputs = r.outputs;
+    } else ({ text } = await brain.runTask(task));
     task.result = text;
     task.status = 'review';
     task.error = null;
@@ -506,6 +514,184 @@ function startCadRun(request) {
   return { ok: true, id: run.id };
 }
 
+// ===== حساب الكميات (شباك لوحده) =====
+function openBoqWindow() {
+  if (boqWin && !boqWin.isDestroyed()) { if (boqWin.isMinimized()) boqWin.restore(); boqWin.focus(); return; }
+  boqWin = new BrowserWindow({
+    width: 1280, height: 860, title: 'حساب الكميات - ابتكار', icon: path.join(__dirname, 'assets', 'icon.png'), autoHideMenuBar: true,
+    webPreferences: { preload: path.join(__dirname, 'boq-preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: false },
+  });
+  boqWin.loadFile(path.join(__dirname, 'renderer', 'boq', 'calc.html'));
+  boqWin.on('closed', () => { boqWin = null; });
+}
+
+// بنفتح الحاسبة في شباك مخفي ونقرا الإجمالي منها (نفس الحسبة بالظبط اللي إسلام بيشوفها)
+const boqTemp = new Map();
+async function boqCompute(data) {
+  const id = `tmp${Date.now()}${Math.random().toString(36).slice(2, 5)}`;
+  boqTemp.set(id, JSON.parse(JSON.stringify(data || {})));
+  const w = new BrowserWindow({ show: false, webPreferences: { preload: path.join(__dirname, 'boq-preload.js'), contextIsolation: true, sandbox: false, additionalArguments: [`--boq-id=${id}`] } });
+  try {
+    await w.loadFile(path.join(__dirname, 'renderer', 'boq', 'calc.html'));
+    await new Promise((ok) => setTimeout(ok, 300));
+    const text = await w.webContents.executeJavaScript(`(() => { document.querySelector('#t-sum').click(); return document.querySelector('#v-sum').innerText; })()`);
+    const nums = [...String(text).matchAll(/الإجمالي[^\d\n]*([\d,]+)/g)];
+    const total = nums.length ? Number(nums[nums.length - 1][1].replace(/,/g, '')) : 0;
+    return { data: boqTemp.get(id), summary: String(text).trim(), total };
+  } finally {
+    boqTemp.delete(id);
+    w.destroy();
+  }
+}
+
+function registerBoqIpc() {
+  ipcMain.handle('boq:window', () => { openBoqWindow(); return true; });
+  ipcMain.on('boq:load', (e, id) => {
+    if (id && boqTemp.has(id)) { e.returnValue = boqTemp.get(id); return; }
+    e.returnValue = boq.calc(id || boq.d.current)?.data || {};
+  });
+  ipcMain.on('boq:save', (_e, { id, data }) => {
+    if (id && boqTemp.has(id)) { boqTemp.set(id, data); return; }
+    boq.save(id || boq.d.current, data);
+  });
+  ipcMain.handle('boq:list', () => boq.list());
+  ipcMain.handle('boq:open', (_e, id) => { boq.setCurrent(id); boqWin?.webContents.reload(); return true; });
+  ipcMain.handle('boq:newProject', (_e, name) => boq.newProject(name));
+  ipcMain.handle('boq:newCalc', (_e, { projectId, name, copyFrom }) => { const c = boq.newCalc(projectId, name, { copyFrom }); return { id: c.id }; });
+  ipcMain.handle('boq:rename', (_e, { kind, id, name }) => { boq.rename(kind, id, name); return true; });
+  ipcMain.handle('boq:remove', (_e, { kind, id }) => {
+    const r = boq.remove(kind, id);
+    if (r.wasCurrent) { boqWin?.webContents.reload(); return { reload: true }; }
+    return { reload: false };
+  });
+  ipcMain.handle('boq:print', () => { boqWin?.webContents.print({}); return true; });
+}
+
+// ===== أدوات المكتب للموظفين (سيرفر محلي على 127.0.0.1 بس، بتوكن) =====
+let officeApi = null;
+function deepMerge(base, extra) {
+  if (Array.isArray(extra) || typeof extra !== 'object' || extra === null) return extra === undefined ? base : extra;
+  const out = { ...(typeof base === 'object' && base && !Array.isArray(base) ? base : {}) };
+  for (const [k, v] of Object.entries(extra)) out[k] = deepMerge(out[k], v);
+  return out;
+}
+async function officeTool(charId, name, input = {}) {
+  if (name === 'save_rule' || name === 'assign_task') {
+    const r = brain.runTool(charId, { id: 'mcp', name, input }, []);
+    if (r.is_error) throw new Error(r.content);
+    return r.content;
+  }
+  if (name === 'boq_list') {
+    const l = boq.list();
+    return JSON.stringify(l.projects.map((p) => ({ project: p.name, calcs: l.calcs.filter((c) => c.projectId === p.id).map((c) => ({ calc_id: c.id, name: c.name, by: c.by, total: c.total, updated: new Date(c.updatedAt).toISOString().slice(0, 10) })) })));
+  }
+  if (name === 'boq_template') return JSON.stringify((await boqCompute({})).data);
+  if (name === 'boq_get') {
+    const c = boq.calc(input.calc_id);
+    if (!c) throw new Error('الحسبة دي مش موجودة');
+    const r = await boqCompute(c.data);
+    c.total = r.total; store.save();
+    return `inputs: ${JSON.stringify(c.data)}\n\nsummary:\n${r.summary}`;
+  }
+  if (name === 'boq_save') {
+    const tpl = (await boqCompute({})).data;
+    const p = boq.newProject(input.project);
+    const old = input.calc_id ? boq.calc(input.calc_id) : null;
+    const merged = deepMerge(old?.data || tpl, input.data || {});
+    const r = await boqCompute(merged);
+    let c;
+    if (old && old.by === charName(charId)) { old.data = r.data; old.updatedAt = Date.now(); c = old; if (input.name) old.name = input.name; }
+    else c = boq.newCalc(p.id, input.name, { data: r.data, by: charName(charId) });
+    c.total = r.total;
+    store.save();
+    if (boqWin && !boqWin.isDestroyed()) boqWin.webContents.reload();
+    store.addActivity(charId, `عمل حسبة كميات "${c.name}" في ${p.name}`);
+    return `اتحفظت حسبة جديدة: calc_id=${c.id}، المشروع ${p.name}، الاسم ${c.name}. إسلام يقدر يفتحها من زرار 🧮.\n\nsummary:\n${r.summary}`;
+  }
+  throw new Error(`أداة مش معروفة: ${name}`);
+}
+function startOfficeApi() {
+  const http = require('http');
+  const token = require('crypto').randomBytes(24).toString('hex');
+  const srv = http.createServer((req, res) => {
+    if (req.method !== 'POST' || req.url !== '/tool') { res.writeHead(404).end(); return; }
+    let body = '';
+    req.on('data', (d) => { body += d; if (body.length > 5e6) req.destroy(); });
+    req.on('end', async () => {
+      let out;
+      try {
+        const j = JSON.parse(body);
+        if (j.token !== token) throw new Error('forbidden');
+        if (!CHARACTERS.some((c) => c.id === j.char)) throw new Error('unknown employee');
+        out = { ok: true, text: await officeTool(j.char, j.name, j.input || {}) };
+      } catch (e) { out = { ok: false, error: String(e?.message || e) }; }
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(out));
+    });
+  });
+  srv.listen(0, '127.0.0.1', () => { officeApi = { url: `http://127.0.0.1:${srv.address().port}`, token }; });
+}
+function agentMcpConfig(charId) {
+  const dir = cadRuntime();
+  const env = { ELECTRON_RUN_AS_NODE: '1', ...cadEnv(), IBTKAR_CHAR: charId, IBTKAR_API: officeApi?.url || '', IBTKAR_TOKEN: officeApi?.token || '' };
+  const servers = { ibtkar_office: { command: process.execPath, args: [path.join(dir, 'mcp-server.js')], env: { ...env, IBTKAR_TOOLSETS: 'office' } } };
+  if (charId === 'kareem') servers.ibtkar_cad = { command: process.execPath, args: [path.join(dir, 'mcp-server.js')], env: { ...env, IBTKAR_TOOLSETS: 'cad' } };
+  const f = path.join(store.dir, 'cad', `mcp-${charId}.json`);
+  fs.mkdirSync(path.dirname(f), { recursive: true });
+  fs.writeFileSync(f, JSON.stringify({ mcpServers: servers }));
+  return f;
+}
+const agentJobs = new Map(); // charId -> child (علشان زرار وقّف)
+function useAgent(charId) {
+  const c = CHARACTERS.find((x) => x.id === charId);
+  return !!c?.real && brain.engine() === 'subscription';
+}
+async function agentChat(charId, text, files, { session = true, history = [] } = {}) {
+  const steps = [];
+  const pushStep = (st) => { steps.push(st); send('chat:step', { charId, step: st }); };
+  const labels = new Map();
+  try {
+    const r = await brain.agentRun(charId, text, files, {
+      mcpConfig: agentMcpConfig(charId),
+      addDirs: [store.filesDir, library?.dir].filter(Boolean),
+      session,
+      history,
+      onChild: (c) => agentJobs.set(charId, c),
+      onEvent: (ev) => {
+        if (ev.kind === 'tool') { labels.set(ev.id, ev.name); pushStep({ kind: 'tool', name: ev.name, why: ev.input.why || ev.input.description || '', file: ev.input.file_path || ev.input.path || '', query: ev.input.query || ev.input.url || '' }); }
+        if (ev.kind === 'tool_result' && (ev.error || ev.shot)) pushStep({ kind: 'result', name: labels.get(ev.id) || '', error: ev.error, text: ev.error ? ev.text.split('\n')[0].slice(0, 200) : '', shot: ev.shot });
+      },
+    });
+    return { ...r, steps };
+  } finally {
+    agentJobs.delete(charId);
+  }
+}
+
+// ===== التحديث التلقائي: البرنامج بيجيب النسخة الجديدة من GitHub لوحده، وإسلام يدوس زرار =====
+let updateInfo = { state: 'idle', version: '' };
+function setupUpdates() {
+  if (!app.isPackaged || process.env.IBTKAR_SELFTEST || process.platform !== 'win32') return;
+  let au;
+  try { ({ autoUpdater: au } = require('electron-updater')); } catch { return; }
+  au.autoDownload = true;
+  au.autoInstallOnAppQuit = false; // ما يتحدثش غير لما إسلام يدوس
+  const set = (state, extra = {}) => { updateInfo = { ...updateInfo, state, ...extra }; send('update:state', updateInfo); };
+  au.on('checking-for-update', () => set('checking'));
+  au.on('update-available', (i) => set('downloading', { version: i.version, progress: 0 }));
+  au.on('update-not-available', () => set('latest'));
+  au.on('download-progress', (p) => set('downloading', { progress: Math.round(p.percent || 0) }));
+  au.on('update-downloaded', (i) => {
+    set('ready', { version: i.version });
+    notify('🎁 تحديث جديد جاهز', `نسخة ${i.version} نزلت. دوس "حدّث دلوقتي" من فوق.`, { telegram: false });
+  });
+  au.on('error', (e) => set('error', { error: String(e?.message || e).slice(0, 200) }));
+  const check = () => au.checkForUpdates().catch(() => {});
+  setTimeout(check, 20000);
+  setInterval(check, 3 * 60 * 60 * 1000);
+  ipcMain.handle('update:check', () => { check(); return updateInfo; });
+  ipcMain.handle('update:install', () => { try { store?.saveNow(); } catch { /* ignore */ } au.quitAndInstall(false, true); return true; });
+}
+
 // ===== IPC =====
 function voiceModelSetting() {
   const m = store.data.settings.voiceModel;
@@ -537,7 +723,9 @@ function copyIn(filePaths) {
 }
 
 function registerIpc() {
+  registerBoqIpc();
   ipcMain.handle('state:get', () => publicState());
+  ipcMain.handle('update:get', () => updateInfo);
 
   ipcMain.handle('files:pick', async () => {
     const r = await dialog.showOpenDialog(win, {
@@ -632,8 +820,16 @@ function registerIpc() {
     log.push({ role: 'islam', text: text || '', files: files || [], at: Date.now() });
     store.save();
 
-    send('char:busy', { charId, busy: true, label: 'بيكتب...' });
+    const agent = useAgent(charId);
+    send('char:busy', { charId, busy: true, label: agent ? 'شغال...' : 'بيكتب...' });
     try {
+      if (agent) {
+        const history = log.slice(0, -1).slice(-12).map((m) => ({ role: m.role === 'islam' ? 'user' : 'assistant', text: m.text }));
+        const r = await agentChat(charId, text, files || [], { history });
+        log.push({ role: 'char', text: r.text, at: Date.now(), files: r.outputs, steps: r.steps.slice(-40) });
+        store.save();
+        return { ok: true, reply: r.text, files: r.outputs, steps: r.steps.slice(-40), spentToday: store.spentToday() };
+      }
       const { text: reply } = await brain.chat(charId, text, files);
       log.push({ role: 'char', text: reply, at: Date.now() });
       store.save();
@@ -953,7 +1149,20 @@ function registerIpc() {
     return { ok: true, responders };
   });
 
-  ipcMain.handle('chat:clear', (_e, charId) => { store.data.chats[charId] = []; store.save(); return true; });
+  ipcMain.handle('chat:clear', (_e, charId) => { store.data.chats[charId] = []; if (store.data.sessions) delete store.data.sessions[charId]; store.save(); return true; });
+  ipcMain.handle('chat:stop', (_e, charId) => { try { agentJobs.get(charId)?.kill(); } catch { /* ignore */ } return true; });
+  // فتح ملف طلّعه موظف (من فولدرات البرنامج بس)
+  ipcMain.handle('file:open', (_e, p) => {
+    const ok = typeof p === 'string' && [path.join(store.dir, 'workspace'), store.filesDir, path.join(store.dir, 'cad')].some((d) => path.resolve(p).startsWith(d + path.sep));
+    if (!ok || process.env.IBTKAR_NO_OPEN) return false;
+    shell.openPath(p);
+    return true;
+  });
+  ipcMain.handle('file:show', (_e, p) => {
+    const ok = typeof p === 'string' && [path.join(store.dir, 'workspace'), store.filesDir].some((d) => path.resolve(p).startsWith(d + path.sep));
+    if (ok && !process.env.IBTKAR_NO_OPEN) shell.showItemInFolder(p);
+    return ok;
+  });
 
   ipcMain.handle('task:create', (_e, payload) => newTask({ ...payload, by: 'islam' }));
 
@@ -1263,6 +1472,7 @@ app.whenReady().then(() => {
   quotes = new Quotes(store);
   projects = new Projects(store);
   accounts = new Accounts(store);
+  boq = new Boq(store);
   tg = new Telegram({
     store,
     getToken: getTgToken,
@@ -1282,7 +1492,8 @@ app.whenReady().then(() => {
     },
   });
   tg.start();
-  brain = new Brain({ store, getApiKey, getClaudeCli, characters: CHARACTERS, onToolEvent, library, projects, accounts });
+  brain = new Brain({ store, getApiKey, getClaudeCli, characters: CHARACTERS, onToolEvent, library, projects, accounts, boq });
+  startOfficeApi();
   // أي تاسك كان شغال والبرنامج اتقفل، نرجّعه "اتعطل" علشان إسلام يعيده
   for (const t of store.data.tasks) if (t.status === 'running') { t.status = 'error'; t.error = 'البرنامج اتقفل والتاسك شغال، دوس "إعادة".'; }
   store.save();
@@ -1310,6 +1521,7 @@ app.whenReady().then(() => {
   });
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
   startScheduler();
+  setupUpdates();
 });
 
 app.on('before-quit', () => { try { store?.saveNow(); } catch { /* ignore */ } });

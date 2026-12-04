@@ -118,7 +118,7 @@ function besideOf(c, side = -1) {
 // ===== وضع الـ 3D =====
 const VIEW_KEY = 'officeView';
 let view = 'photo';
-try { view = localStorage.getItem(VIEW_KEY) === '3d' ? '3d' : 'photo'; } catch { /* ignore */ }
+
 const is3D = () => view === '3d' && !!window.Office3D;
 const G = 0.27; const U = 3.25;
 // أماكن كل واحد جوه المبنى الـ 3D
@@ -473,7 +473,7 @@ async function paneChat(c, pane) {
       ? `<div class="empty">ابدأ الكلام مع ${esc(c.name)}.<br/>أي قاعدة تقولها مرة واحدة زي "بعد كده اعمل كذا" هتتحفظ في دليل الشغل.</div>`
       : `<div class="empty">اتكلم مع ${esc(c.name)} أو دوس على سؤال من تحت.<br/>${esc(c.name)} بيرد بشخصيته عن طريق Claude، ولو Claude مش متاح بيرد بكلام جاهز.</div>`;
   }
-  log.forEach((m) => addMsg(m.role, m.text, m.files));
+  log.forEach((m) => addMsg(m.role, m.text, m.files, m.steps));
   if (busy.has(c.id)) addMsg('typing', `${c.name} ${busy.get(c.id)}`);
   renderChips();
   const input = $('#chatInput');
@@ -677,17 +677,67 @@ function renderChips() {
   box.querySelectorAll('button').forEach((b) => b.addEventListener('click', () => { pendingFiles.splice(Number(b.dataset.i), 1); renderChips(); }));
 }
 
-function addMsg(role, text, files) {
+const STEP_LABEL = {
+  Read: '📖 بيقرا', Write: '💾 بيعمل ملف', Edit: '✏️ بيعدّل ملف', Glob: '🔎 بيدوّر في الملفات', Grep: '🔎 بيدوّر في الملفات',
+  WebSearch: '🌐 بيدوّر في النت', WebFetch: '🌐 بيفتح صفحة', save_rule: '📌 بيحفظ قاعدة', assign_task: '📋 بيوزّع تاسك',
+  boq_list: '🧮 بيشوف حسبات الكميات', boq_template: '🧮 بيجهّز حاسبة الكميات', boq_get: '🧮 بيقرا حسبة', boq_save: '🧮 بيعمل حسبة كميات',
+};
+function stepLine(st) {
+  if (st.kind === 'result') {
+    if (st.shot) return `<button class="cad-shot" data-out="${esc(st.shot)}"><img src="${fileUrl(st.shot)}" alt="" loading="lazy" /></button>`;
+    return st.error ? `<div class="step err">⚠️ ${esc(st.text)}</div>` : '';
+  }
+  const label = STEP_LABEL[st.name] || TOOL_LABEL[st.name] || `🔧 ${esc(st.name)}`;
+  const what = st.why || (st.file ? String(st.file).split(/[\\/]/).pop() : '') || st.query || '';
+  return `<div class="step">${label}${what ? ` <span>${esc(String(what).slice(0, 90))}</span>` : ''}</div>`;
+}
+const isImg = (n) => /\.(png|jpe?g|webp|gif|bmp)$/i.test(n);
+const isVid = (n) => /\.(mp4|webm|mov)$/i.test(n);
+function outputsHtml(files) {
+  return `<div class="outs">${files.map((f) => {
+    if (isImg(f.name)) return `<button class="out img" data-out="${esc(f.path)}" title="${esc(f.name)}"><img src="${fileUrl(f.path)}" alt="" loading="lazy" /><span>${esc(f.name)}</span></button>`;
+    if (isVid(f.name)) return `<div class="out vid"><video src="${fileUrl(f.path)}" controls preload="metadata"></video><button class="btn small ghost" data-out="${esc(f.path)}">${esc(f.name)}</button></div>`;
+    return `<button class="out file" data-out="${esc(f.path)}">📄 ${esc(f.name)}</button>`;
+  }).join('')}</div>`;
+}
+function bindOuts(el) {
+  el.querySelectorAll('[data-out]').forEach((b) => b.addEventListener('click', () => office.openOutput(b.dataset.out)));
+}
+
+function addMsg(role, text, files, steps) {
   const msgs = $('#msgs');
   if (!msgs) return null;
   msgs.querySelector('.empty')?.remove();
   const d = document.createElement('div');
   d.className = `msg ${role}`;
-  d.innerHTML = (role === 'char' ? `<button class="spk" data-who="${esc(selected)}" title="اسمع الرد بصوته">🔊</button>${md(text)}` : esc(text).replace(/\n/g, '<br/>'))
-    + (files?.length ? `<div class="files">📎 ${files.map((f) => esc(f.name)).join('، ')}</div>` : '');
+  d.innerHTML = (steps?.length ? `<details class="steps-done"><summary>🛠️ اشتغل ${steps.filter((x) => x.kind === 'tool').length} خطوة</summary>${steps.map(stepLine).join('')}</details>` : '')
+    + (role === 'char' ? `<button class="spk" data-who="${esc(selected)}" title="اسمع الرد بصوته">🔊</button>${md(text)}` : esc(text).replace(/\n/g, '<br/>'))
+    + (files?.length ? (role === 'char' ? outputsHtml(files) : `<div class="files">📎 ${files.map((f) => esc(f.name)).join('، ')}</div>`) : '');
+  if (role === 'char') bindOuts(d);
   msgs.appendChild(d);
   msgs.scrollTop = msgs.scrollHeight;
   return d;
+}
+
+// خطوات الموظف وهو شغال (بتظهر أول بأول تحت "بيكتب...")
+function onChatStep({ charId, step }) {
+  if (selected !== charId || tab !== 'chat') return;
+  const msgs = $('#msgs');
+  if (!msgs) return;
+  let t = msgs.querySelector('.typing');
+  if (!t) t = addMsg('typing', `${byId(charId).name} شغال...`);
+  let box = t.querySelector('.live-steps');
+  if (!box) {
+    t.insertAdjacentHTML('beforeend', `<div class="live-steps"></div><button class="btn small ghost stopw">⏹️ وقّف</button>`);
+    box = t.querySelector('.live-steps');
+    t.querySelector('.stopw').addEventListener('click', () => { office.stopChat(charId); toast('بوقّفه...'); });
+  }
+  const html = stepLine(step);
+  if (!html) return;
+  box.insertAdjacentHTML('beforeend', html);
+  const last = box.lastElementChild;
+  if (last?.matches('[data-out]')) last.addEventListener('click', () => office.openOutput(last.dataset.out));
+  msgs.scrollTop = msgs.scrollHeight;
 }
 
 async function sendChat(c, { quiet = false } = {}) {
@@ -705,7 +755,7 @@ async function sendChat(c, { quiet = false } = {}) {
   if (r.spentToday !== undefined) { S.spentToday = r.spentToday; renderTop(); }
   if (selected === c.id && tab === 'chat') {
     $('#msgs')?.querySelector('.typing')?.remove();
-    if (r.ok) { addMsg('char', r.reply); say(c.id, r.reply.split('\n')[0].slice(0, 90), 7000); if (S.settings.voiceReplies && !quiet) speak(c.id, r.reply); }
+    if (r.ok) { addMsg('char', r.reply, r.files, r.steps); say(c.id, r.reply.split('\n')[0].slice(0, 90), 7000); if (S.settings.voiceReplies && !quiet) speak(c.id, r.reply); }
     else addMsg('err', r.error);
   } else if (r.ok) {
     say(c.id, 'رديت عليك في الشات 💬', 6000);
@@ -1075,6 +1125,19 @@ async function paneReview(_c, pane) {
     const txt = [`مراجعة لوح: ${r.project}`, VERDICT[x.verdict] || '', x.summary, '', ...(x.issues || []).map((i, n) => `${n + 1}. ${i.sheet ? `[${i.sheet}] ` : ''}${i.issue}\n   التعديل: ${i.fix}`), ...(x.missing?.length ? ['', 'ناقص:', ...x.missing.map((m) => `- ${m}`)] : []), ...(x.questions?.length ? ['', 'أسئلة:', ...x.questions.map((m) => `- ${m}`)] : [])].join('\n');
     await navigator.clipboard.writeText(txt); toast('اتنسخت ✅');
   }));
+}
+
+// ===== التحديث التلقائي =====
+let UPD = { state: 'idle' };
+function showUpdate(u) {
+  UPD = { ...(u || UPD), manual: UPD.manual };
+  const b = $('#btnUpdate');
+  if (!b) return;
+  if (UPD.state === 'ready') { b.hidden = false; b.textContent = `🎁 حدّث لنسخة ${UPD.version}`; b.disabled = false; }
+  else if (UPD.state === 'downloading') { b.hidden = false; b.textContent = `⬇️ بينزل تحديث ${UPD.progress || 0}%`; b.disabled = true; }
+  else b.hidden = true;
+  if (UPD.manual && UPD.state === 'latest') { toast('عندك آخر نسخة ✅'); UPD.manual = false; }
+  if (UPD.manual && UPD.state === 'error') { toast(`ما قدرتش أدوّر على تحديث: ${UPD.error || ''}`, 6000); UPD.manual = false; }
 }
 
 // ===== كريم شغال بإيده على الأوتوكاد والسكتش اب =====
@@ -1530,7 +1593,7 @@ async function openTelegram() {
 function openSettings() {
   const s = S.settings;
   openModal(`
-    <h2>⚙️ الإعدادات <span class="hint">نسخة ${esc(S.version || '')}</span></h2>
+    <h2>⚙️ الإعدادات <span class="hint">نسخة ${esc(S.version || '')}</span> <button class="btn small ghost" id="chkUpd">🔄 دوّر على تحديث</button></h2>
     <div class="field"><span>الموظفين بيشتغلوا بـ Claude عن طريق</span>
       <label class="radio"><input type="radio" name="sEngine" value="subscription" ${s.engine !== 'api' ? 'checked' : ''} /> <b>اشتراك Claude بتاعك</b> (من غير تكلفة زيادة، عن طريق Claude Code متسطب على الجهاز)</label>
       <label class="radio"><input type="radio" name="sEngine" value="api" ${s.engine === 'api' ? 'checked' : ''} /> <b>مفتاح API</b> (بيتحاسب على قد الاستخدام، وفيه حد أقصى يومي)</label>
@@ -1582,6 +1645,7 @@ function openSettings() {
     closeModal(); renderTop(); toast('اتحفظ ✅');
   });
   $('#sTg').addEventListener('click', openTelegram);
+  $('#chkUpd').addEventListener('click', async () => { UPD.manual = true; const u = await office.updateCheck().catch(() => null); if (!u || u.state === 'idle') { UPD.manual = false; toast('التحديث التلقائي بيشتغل في النسخة المتسطبة على ويندوز بس.'); } else toast('بدوّر...'); });
   $('#sResetPos').addEventListener('click', async () => { S = await office.resetPos(); renderTokens(); closeModal(); toast('رجعوا كلهم لأماكنهم ✅'); });
   $('#sClear')?.addEventListener('click', async () => { S = await office.saveSettings({ clearKey: true }); openSettings(); renderTop(); });
   document.querySelectorAll('input[name="sEngine"]').forEach((r) => r.addEventListener('change', () => {
@@ -1920,10 +1984,6 @@ async function init() {
   S = await office.getState();
   renderTokens();
   renderTop();
-  $('#btnView').addEventListener('click', () => setView(is3D() ? 'photo' : '3d'));
-  $('#roomNav').innerHTML = [['overview', '🏢 المبنى كله'], ...(window.Office3D?.ROOMS || []).map((r) => [r.key, r.text])].map(([k, t]) => `<button class="btn small ghost" data-room="${k}">${esc(t)}</button>`).join('');
-  $('#roomNav').addEventListener('click', (e) => { const b = e.target.closest('[data-room]'); if (b) Office3D.focus(b.dataset.room); });
-  if (view === '3d') setView('3d');
   for (const a of S.activity.slice(-6)) tick(a.charId, a.text);
   hourly();
   if (isOpen()) {
@@ -1952,6 +2012,10 @@ async function init() {
   $('#btnReport').addEventListener('click', openReportModal);
   $('#btnFiles').addEventListener('click', openLibrary);
   $('#btnQuotes').addEventListener('click', () => openQuotes());
+  $('#btnBoq').addEventListener('click', () => office.boqOpenWindow());
+  $('#btnUpdate').addEventListener('click', () => { if (UPD.state === 'ready') { toast('بيحدّث نفسه وهيفتح تاني لوحده...', 8000); office.updateInstall(); } });
+  office.on('update:state', showUpdate);
+  office.updateGet().then(showUpdate).catch(() => {});
   $('#btnProjects').addEventListener('click', () => openProjects());
   refreshFlags();
   setInterval(refreshFlags, 10 * 60 * 1000);
@@ -1998,6 +2062,7 @@ async function init() {
   });
   office.on('moods:changed', () => { if (selected === 'sarah' && tab === 'mood') renderDrawer(); });
   office.on('cad:event', onCadEvent);
+  office.on('chat:step', onChatStep);
   office.on('reviews:changed', () => { if (selected === 'kareem' && tab === 'review') renderDrawer(); });
   office.on('chat:delta', ({ reqId, text }) => deltaSinks.get(reqId)?.(text));
   office.on('library:changed', () => { if (libraryOpen()) openLibrary(); });

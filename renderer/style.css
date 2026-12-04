@@ -478,3 +478,22 @@ h3.sec { font-size: 14px; color: var(--red); margin: 14px 0 6px; }
 .cad-shot { border: 0; padding: 0; background: none; cursor: zoom-in; align-self: flex-start; }
 .cad-shot img { max-width: 100%; max-height: 220px; border-radius: 8px; border: 1px solid rgba(0,0,0,.1); }
 .cad-sum { margin-top: 8px; background: #fffaf0; border-radius: 10px; padding: 8px 10px; white-space: pre-line; font-size: 13.5px; }
+
+/* الموظف شغال بأدواته */
+.msg .live-steps, .msg details.steps-done { display: flex; flex-direction: column; gap: 3px; margin: 6px 0 2px; }
+.msg details.steps-done { margin: 0 0 6px; font-size: 12px; color: var(--ink-soft); }
+.msg details.steps-done summary { cursor: pointer; }
+.msg .step { font-size: 12.5px; color: var(--ink-soft); }
+.msg .step span { opacity: .8; }
+.msg .step.err { color: #8c1d18; }
+.msg .stopw { margin-top: 6px; }
+.msg .outs { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.msg .out { border: 1px solid rgba(0,0,0,.1); background: #fff; border-radius: 10px; padding: 4px; cursor: pointer; font: inherit; font-size: 12px; }
+.msg .out.img { display: flex; flex-direction: column; gap: 3px; max-width: 220px; }
+.msg .out.img img { max-width: 210px; max-height: 210px; border-radius: 8px; object-fit: cover; }
+.msg .out.img span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-soft); }
+.msg .out.vid { display: flex; flex-direction: column; gap: 4px; max-width: 280px; }
+.msg .out.vid video { max-width: 280px; border-radius: 8px; background: #000; }
+.msg .out.file { padding: 6px 10px; }
+.btn.update { background: #2e7d32; color: #fff; font-weight: 700; }
+.btn.update:disabled { background: #6b8f6d; opacity: 1; }

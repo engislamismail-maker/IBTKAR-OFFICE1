@@ -1,6 +1,7 @@
 // المخ بتاع الموظفين الشغالين بجد: كل موظف = system prompt من دليل الشخصيات
 // + دليل الشغل (قواعد إسلام اللي بيحفظها) + المهارات والمزاج، ومتوصل بـ Claude.
 const fs = require('fs');
+const crypto = require('crypto');
 const path = require('path');
 const os = require('os');
 const { spawn } = require('child_process');
@@ -184,9 +185,61 @@ function runCli(cmd, args, input, { cwd, env, timeoutMs, onLine, onChild }) {
   });
 }
 
+// قواعد الشغل بالأدوات لكل موظف شغال
+function agentRules(charId, ws) {
+  const common = [
+    '## إنت دلوقتي شغال بجد على كمبيوتر المكتب، زي أي موظف حقيقي',
+    `- فولدر شغلك: ${ws}`,
+    `- أي ملف بتطلّعه لإسلام (صورة، فيديو، PDF، شيت، رسمة، نص طويل) احفظه في: ${path.join(ws, 'out')} باسم واضح بالعربي أو الإنجليزي. البرنامج هيوريهولو تحت ردك على طول.`,
+    '- عندك أدوات: تقرا وتكتب وتعدّل ملفات، تدوّر في النت، وأدوات المكتب (ibtkar_office). استخدمها ونفّذ بنفسك، ما تقولش "مش عندي access" ولا تطلب من إسلام يعمل حاجة تقدر تعملها.',
+    '- لو حاجة فعلًا مش في إيدك (برنامج مش مفتوح، معلومة ناقصة)، قول بالظبط المطلوب من إسلام في سطر.',
+    '- لو إسلام قال قاعدة دايمة ("بعد كده...")، احفظها بـ save_rule.',
+    '- ممنوع تمسح أو تعدّل ملفات إسلام الأصلية؛ اشتغل على نسخة في فولدرك.',
+    '- ردك الأخير لإسلام: بالمصري وبشخصيتك، قصير ومفيد: عملت إيه، والنتيجة فين، ومحتاج منه إيه. من غير ما تشرح الخطوات التقنية.',
+  ];
+  const per = {
+    kareem: [
+      '## شغلك كمهندس',
+      '- الأوتوكاد والسكتش اب المفتوحين على الجهاز: أدوات ibtkar_cad. ابدأ بـ cad_status، واقرا الرسمة وخد صورة قبل ما تغيّر، وبعد كل تغيير مهم خد صورة واتأكد. كل كود = خطوة Undo واحدة. ممنوع تحفظ أو تقفل ملفات.',
+      `- حساب الكميات: اقرا الأول ${path.join(ws, 'knowledge', 'boq-methods.md')}، وبعدين boq_template، واعمل الحسبة بـ boq_save في المشروع اللي إسلام قاله (حسبة جديدة كل مرة). الأرقام ترجعلك محسوبة من حاسبة ابتكار نفسها، ما تحسبش من دماغك.`,
+    ],
+    kiro: [
+      '## شغلك في الماركتنج',
+      '- لو إسلام بعت صور: افتحها وشوفها كويس قبل ما تكتب أو تصمم.',
+      '- البوستات والكابشن والهاشتاجات وخطط المحتوى: اكتبها جاهزة للنشر. التصميم والفيديو هيبقى عندك أدوات ليهم قريب.',
+    ],
+    mohra: ['## شغلك في خدمة العملاء', '- ردود العملاء تكتبها جاهزة يتبعت زي ما هو، بأدب ومصري واضح.'],
+    boussy: ['## شغلك كمديرة', '- لو حاجة تخص حد في الفريق وزّعها بـ assign_task، وتابع المشاريع وحساب الكميات.'],
+  }[charId] || [];
+  return [...common, ...per];
+}
+
+// الملفات اللي اتعملت أو اتعدلت في فولدر الشغل (من غير المعرفة الثابتة)
+function snapshot(dir) {
+  const m = new Map();
+  const walk = (d, depth) => {
+    let list = [];
+    try { list = fs.readdirSync(d, { withFileTypes: true }); } catch { return; }
+    for (const e of list) {
+      if (e.name.startsWith('.') || e.name === 'knowledge') continue;
+      const p = path.join(d, e.name);
+      if (e.isDirectory()) { if (depth < 4) walk(p, depth + 1); } else {
+        try { m.set(p, fs.statSync(p).mtimeMs); } catch { /* ignore */ }
+      }
+    }
+  };
+  walk(dir, 0);
+  return m;
+}
+function changed(dir, before) {
+  const after = snapshot(dir);
+  return [...after].filter(([p, t]) => before.get(p) !== t).map(([p]) => ({ name: path.basename(p), path: p })).slice(0, 20);
+}
+
 class Brain {
-  constructor({ store, getApiKey, getClaudeCli, characters, onToolEvent, library, projects, accounts }) {
+  constructor({ store, getApiKey, getClaudeCli, characters, onToolEvent, library, projects, accounts, boq }) {
     this.store = store;
+    this.boq = boq;
     this.accounts = accounts;
     this.library = library;
     this.projects = projects;
@@ -198,7 +251,8 @@ class Brain {
 
   ctxLines(charId) {
     const money = ['mahmoud', 'boussy'].includes(charId) ? this.accounts?.contextLines() || [] : [];
-    return [...(this.library?.contextLines() || []), ...(this.projects?.contextLines() || []), ...money];
+    const qty = ['kareem', 'boussy', 'mahmoud'].includes(charId) ? this.boq?.contextLines() || [] : [];
+    return [...(this.library?.contextLines() || []), ...(this.projects?.contextLines() || []), ...money, ...qty];
   }
 
   client() {
@@ -489,6 +543,123 @@ class Brain {
     return so;
   }
 
+  // ===== الموظف الشغال بجد: Claude Code بأدواته في فولدر شغل لوحده، وبيفتكر الكلام اللي فات =====
+  // opts: { mcpConfig, addDirs, onEvent, onChild, session: true|false, history }
+  async agentRun(charId, prompt, files = [], opts = {}) {
+    const cli = this.getClaudeCli?.();
+    if (!cli) {
+      const e = new Error('Claude Code مش متسطب على الجهاز ده، أو البرنامج مش لاقيه. شوف الإعدادات ⚙️.');
+      e.code = 'NO_CLI';
+      throw e;
+    }
+    const char = this.chars[charId];
+    const state = this.store.charState(charId, char);
+    const ws = this.workspace(charId);
+    const system = [buildSystem(char, state, Object.values(this.chars), this.ctxLines(charId)), '', ...agentRules(charId, ws)].join('\n');
+    const work = path.join(this.store.dir, 'claude-work');
+    fs.mkdirSync(work, { recursive: true });
+    const sysFile = path.join(work, `agent-${charId}-${Date.now()}.md`);
+    fs.writeFileSync(sysFile, system, 'utf8');
+    const sessions = this.store.data.sessions || (this.store.data.sessions = {});
+    const useSession = opts.session !== false;
+    const before = snapshot(ws);
+
+    const body = [];
+    const ask = (fresh) => {
+      const parts = [];
+      if (fresh && opts.history?.length) {
+        parts.push('## آخر كلام بينك وبين إسلام (للسياق بس)');
+        for (const m of opts.history) parts.push(`${m.role === 'user' ? 'إسلام' : char.name}: ${String(m.text).slice(0, 1500)}`);
+        parts.push('', '## إسلام بيقولك دلوقتي');
+      }
+      parts.push(prompt || '(بعتلك ملفات من غير كلام)');
+      if (files.length) {
+        parts.push('', 'الملفات اللي إسلام بعتها (افتحها بأداة Read):');
+        for (const f of files) parts.push(`- ${f.name}: ${f.readPath || f.path}`);
+      }
+      return parts.join('\n');
+    };
+
+    const run = async (resumeId) => {
+      let result = null;
+      const sid = resumeId || (useSession ? crypto.randomUUID() : '');
+      const tools = ['Read', 'Write', 'Edit', 'Glob', 'Grep', 'WebSearch', 'WebFetch'];
+      const allowed = [...tools, 'mcp__ibtkar_office', 'mcp__ibtkar_cad',
+        ...['save_rule', 'assign_task', 'boq_list', 'boq_template', 'boq_get', 'boq_save'].map((t) => `mcp__ibtkar_office__${t}`),
+        ...['cad_status', 'autocad_info', 'autocad_lisp', 'autocad_screenshot', 'sketchup_info', 'sketchup_ruby', 'sketchup_screenshot'].map((t) => `mcp__ibtkar_cad__${t}`)];
+      const dirs = [...new Set([ws, ...(opts.addDirs || []), ...files.map((f) => path.dirname(f.readPath || f.path))])].filter((d) => d && fs.existsSync(d));
+      const args = [
+        ...cli.args, '-p',
+        '--output-format', 'stream-json', '--verbose',
+        '--setting-sources', 'project',
+        '--system-prompt-file', sysFile,
+        '--disable-slash-commands', '--strict-mcp-config',
+        ...(opts.mcpConfig ? ['--mcp-config', opts.mcpConfig] : []),
+        ...(resumeId ? ['--resume', resumeId] : sid ? ['--session-id', sid] : ['--no-session-persistence']),
+        '--tools', tools.join(','),
+        '--max-turns', '60', '--effort', 'medium',
+        '--add-dir', ...dirs,
+        '--allowedTools', ...allowed,
+      ];
+      const out = await runCli(cli.cmd, args, ask(!resumeId), {
+        cwd: ws, env: cli.env, timeoutMs: 30 * 60 * 1000, onChild: opts.onChild,
+        onLine: (l) => {
+          const d = JSON.parse(l);
+          if (d.type === 'assistant') {
+            for (const b of d.message?.content || []) {
+              if (b.type === 'text' && b.text.trim()) body.push(b.text.trim());
+              if (b.type === 'tool_use') opts.onEvent?.({ kind: 'tool', id: b.id, name: String(b.name).replace(/^mcp__ibtkar_(cad|office)__/, ''), input: b.input || {} });
+            }
+          } else if (d.type === 'user') {
+            for (const b of Array.isArray(d.message?.content) ? d.message.content : []) {
+              if (b.type !== 'tool_result') continue;
+              const items = Array.isArray(b.content) ? b.content : [{ type: 'text', text: String(b.content || '') }];
+              const txt = items.filter((x) => x.type === 'text').map((x) => x.text).join('\n');
+              opts.onEvent?.({ kind: 'tool_result', id: b.tool_use_id, error: !!b.is_error, text: txt.slice(0, 1500), shot: /صورة: (.+?\.png)/.exec(txt)?.[1] || '' });
+            }
+          } else if (d.type === 'result') result = d;
+        },
+      });
+      if (!result) throw cliError(out.stderr || out.stdout || 'Claude Code ما ردش.');
+      if (result.subtype === 'error_max_turns') return { text: 'خدت خطوات كتير قوي ولسه ما خلصتش. قولّي أكمل؟', sid: result.session_id || sid };
+      if (result.is_error || (result.subtype && result.subtype !== 'success')) throw cliError(String(result.result || result.subtype || 'خطأ'));
+      return { text: String(result.result || body[body.length - 1] || '').trim(), sid: result.session_id || sid };
+    };
+
+    try {
+      let r;
+      const old = useSession ? sessions[charId] : '';
+      try {
+        r = await run(old || '');
+      } catch (err) {
+        if (!old || ['NO_CLI', 'NO_LOGIN', 'SUB_LIMIT'].includes(err.code)) throw err;
+        // الجلسة القديمة مش موجودة أو باظت: نبدأ واحدة جديدة ومعاها آخر الكلام
+        delete sessions[charId];
+        r = await run('');
+      }
+      if (useSession && r.sid) { sessions[charId] = r.sid; this.store.save(); }
+      const outputs = changed(ws, before);
+      return { text: r.text || 'خلصت 👌', outputs, events: [] };
+    } finally {
+      fs.rm(sysFile, { force: true }, () => {});
+    }
+  }
+
+  workspace(charId) {
+    const ws = path.join(this.store.dir, 'workspace', charId);
+    fs.mkdirSync(path.join(ws, 'out'), { recursive: true });
+    // معرفة ثابتة للموظف (طرق حساب الكميات وغيرها)
+    const kn = path.join(__dirname, '..', 'assets', 'knowledge');
+    const want = { kareem: ['boq-methods.md'], mahmoud: ['boq-methods.md'], boussy: ['boq-methods.md'] }[charId] || [];
+    if (want.length) {
+      fs.mkdirSync(path.join(ws, 'knowledge'), { recursive: true });
+      for (const f of want) {
+        try { fs.copyFileSync(path.join(kn, f), path.join(ws, 'knowledge', f)); } catch { /* ignore */ }
+      }
+    }
+    return ws;
+  }
+
   // كريم بيشتغل بنفسه على الأوتوكاد والسكتش اب المفتوحين على الجهاز (عن طريق سيرفر أدوات cad)
   // onEvent: ({ kind: 'text'|'tool'|'tool_result'|'init', ... }) ; onChild: علشان زرار "وقّف"
   async cadWork({ request, history = [], mcpConfig, onEvent, onChild }) {
@@ -682,6 +853,10 @@ class Brain {
   }
 
   async runTask(task) {
+    return this.converse(task.charId, { prompt: this.taskPrompt(task), files: task.files }, { effort: 'high' });
+  }
+
+  taskPrompt(task) {
     const lines = [`تاسك جديد${task.by === 'boussy' ? ' من بوسي' : ' من المهندس إسلام'}: ${task.title}`];
     if (task.details) lines.push('', task.details);
     if (task.result && task.feedback?.length) {
@@ -692,7 +867,7 @@ class Brain {
     } else {
       lines.push('', 'نفّذ التاسك وسلّم النتيجة جاهزة لمراجعة إسلام. في الآخر اكتب ملاحظاتك أو أسئلتك لو فيه.');
     }
-    return this.converse(task.charId, { prompt: lines.join('\n'), files: task.files }, { effort: 'high' });
+    return lines.join('\n');
   }
 
   // موظف بيقرا ملف إسلام رفعه ويكتب ملخص ليه

@@ -81,3 +81,5 @@ jobs:
           files: |
             dist/Ibtkar-Office-Setup.exe
             dist/Ibtkar-Office-Setup-*.exe
+            dist/Ibtkar-Office-Setup-*.exe.blockmap
+            dist/latest.yml

@@ -33,6 +33,64 @@ function image(r) {
   return { content: [{ type: 'text', text: `صورة: ${r.path} (${r.w}x${r.h})` }, { type: 'image', data, mimeType: 'image/png' }] };
 }
 
+// أدوات المكتب: بتكلم البرنامج الرئيسي على 127.0.0.1
+const CHAR = process.env.IBTKAR_CHAR || '';
+function office(name, input) {
+  const http = require('http');
+  const body = JSON.stringify({ token: process.env.IBTKAR_TOKEN, char: CHAR, name, input });
+  const u = new URL(process.env.IBTKAR_API || 'http://127.0.0.1:1');
+  return new Promise((ok) => {
+    const req = http.request({ hostname: u.hostname, port: u.port, path: '/tool', method: 'POST', headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) }, timeout: 180000 }, (res) => {
+      let d = '';
+      res.on('data', (c) => { d += c; });
+      res.on('end', () => { try { const j = JSON.parse(d); ok(j.ok ? text(j.text) : fail(j.error || 'خطأ')); } catch { ok(fail(`رد غريب من البرنامج: ${d.slice(0, 200)}`)); } });
+    });
+    req.on('error', (e) => ok(fail(`مش قادر أكلم برنامج المكتب: ${e.message}`)));
+    req.on('timeout', () => { req.destroy(); ok(fail('برنامج المكتب ما ردش')); });
+    req.end(body);
+  });
+}
+
+const OFFICE_TOOLS = [
+  {
+    name: 'save_rule',
+    description: 'Save a standing rule/preference Islam just told you (e.g. "from now on...") into your work guide, so you always follow it.',
+    inputSchema: { type: 'object', properties: { rule: { type: 'string' } }, required: ['rule'] },
+    run: (a) => office('save_rule', a),
+  },
+  {
+    name: 'assign_task',
+    only: ['boussy'],
+    description: 'Boussy only: hand a task to a working teammate (kiro = marketing, mohra = customer service, kareem = shop drawings/BOQ). They start immediately.',
+    inputSchema: { type: 'object', properties: { to: { type: 'string', enum: ['kiro', 'mohra', 'kareem'] }, title: { type: 'string' }, details: { type: 'string' } }, required: ['to', 'title', 'details'] },
+    run: (a) => office('assign_task', a),
+  },
+  {
+    name: 'boq_list',
+    description: 'List the BOQ (quantity takeoff) projects and their saved calculations in the office calculator (🧮).',
+    inputSchema: { type: 'object', properties: {} },
+    run: (a) => office('boq_list', a),
+  },
+  {
+    name: 'boq_template',
+    description: 'Get the full default input structure of the quantity calculator (sections: paint, plumb, wire, tile, mas, pla, prices, sizes). Read it before boq_save so you only change the right keys.',
+    inputSchema: { type: 'object', properties: {} },
+    run: (a) => office('boq_template', a),
+  },
+  {
+    name: 'boq_get',
+    description: 'Read a saved BOQ calculation: its inputs and the computed summary/total exactly as the calculator shows it.',
+    inputSchema: { type: 'object', properties: { calc_id: { type: 'string' } }, required: ['calc_id'] },
+    run: (a) => office('boq_get', a),
+  },
+  {
+    name: 'boq_save',
+    description: 'Create a NEW calculation (never overwrites older ones) in a BOQ project (created if missing), with calculator inputs. data = partial calculator state, merged over the defaults from boq_template (e.g. {"paint": {"area": 120, "h": 2.8}}). Returns the computed summary and total. Pass calc_id only to update a calculation you created in this conversation.',
+    inputSchema: { type: 'object', properties: { project: { type: 'string', description: 'project name, e.g. نيو جيزة' }, name: { type: 'string', description: 'calculation name, e.g. نقاشة الدور الأول' }, data: { type: 'object' }, calc_id: { type: 'string' } }, required: ['project', 'data'] },
+    run: (a) => office('boq_save', a),
+  },
+];
+
 const TOOLS = [
   {
     name: 'cad_status',
@@ -107,6 +165,9 @@ const TOOLS = [
   },
 ];
 
+const SETS = (process.env.IBTKAR_TOOLSETS || 'cad').split(',');
+const ACTIVE = [...(SETS.includes('cad') ? TOOLS : []), ...(SETS.includes('office') ? OFFICE_TOOLS.filter((t) => !t.only || t.only.includes(CHAR)) : [])];
+
 function reply(id, result) { process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id, result })}\n`); }
 function error(id, code, message) { process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id, error: { code, message } })}\n`); }
 
@@ -117,11 +178,11 @@ rl.on('line', async (line) => {
   const { id, method, params } = m;
   if (id === undefined || id === null) return; // notifications
   try {
-    if (method === 'initialize') return reply(id, { protocolVersion: params?.protocolVersion || '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'ibtkar-cad', version: '1.0.0' } });
+    if (method === 'initialize') return reply(id, { protocolVersion: params?.protocolVersion || '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: SETS.includes('office') ? 'ibtkar-office' : 'ibtkar-cad', version: '1.0.0' } });
     if (method === 'ping') return reply(id, {});
-    if (method === 'tools/list') return reply(id, { tools: TOOLS.map(({ run, ...t }) => t) });
+    if (method === 'tools/list') return reply(id, { tools: ACTIVE.map(({ run, only, ...t }) => t) });
     if (method === 'tools/call') {
-      const t = TOOLS.find((x) => x.name === params?.name);
+      const t = ACTIVE.find((x) => x.name === params?.name);
       if (!t) return error(id, -32602, `unknown tool ${params?.name}`);
       let r;
       try { r = await t.run(params.arguments || {}); } catch (e) { r = fail(String(e?.message || e)); }
