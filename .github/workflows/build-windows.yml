@@ -63,14 +63,20 @@ jobs:
         with:
           name: Ibtkar-Office-Setup
           path: dist/Ibtkar-Office-Setup-*.exe
+      # كل نسخة بتتنشر كـ Release، وفيها ملف باسم ثابت علشان لينك التحميل يفضل واحد
       - name: Fixed-name copy for the permanent "latest" download link
-        if: startsWith(github.ref, 'refs/tags/v')
+        id: ver
         shell: pwsh
-        run: Copy-Item (Get-ChildItem dist\Ibtkar-Office-Setup-*.exe | Select-Object -First 1).FullName dist\Ibtkar-Office-Setup.exe
-      - name: Attach installer to the release
-        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          Copy-Item (Get-ChildItem dist\Ibtkar-Office-Setup-*.exe | Select-Object -First 1).FullName dist\Ibtkar-Office-Setup.exe
+          $v = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          "tag=v$v" >> $env:GITHUB_OUTPUT
+      - name: Publish the release with the installer
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || steps.ver.outputs.tag }}
+          name: Ibtkar Office ${{ steps.ver.outputs.tag }}
+          target_commitish: ${{ github.sha }}
           make_latest: true
           files: |
             dist/Ibtkar-Office-Setup.exe
