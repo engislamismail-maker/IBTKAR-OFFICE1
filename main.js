@@ -2,7 +2,7 @@ const { app, BrowserWindow, ipcMain, dialog, safeStorage, Notification, powerSav
 const fs = require('fs');
 const path = require('path');
 const { Store } = require('./src/store');
-const { Brain, MODELS, runCli, cliError } = require('./src/agent');
+const { Brain, MODELS, runCli, cliError, TONE_DEFAULT } = require('./src/agent');
 const { CHARACTERS } = require('./src/characters');
 const { scriptedReply, suggestionsFor } = require('./src/scripted');
 const { MODELS: VOICE_MODELS, autoModel, defaultCacheDir } = require('./src/voice');
@@ -18,6 +18,8 @@ const { norm } = require('./src/scripted');
 const { Library, CATEGORIES, TEXT_EXT, EXCEL_EXT } = require('./src/library');
 const { Tts } = require('./src/tts');
 const { WhatsApp } = require('./src/whatsapp');
+const pcapps = require('./src/pcapps');
+const azureStt = require('./src/azure-stt');
 const tts = new Tts();
 
 let library;
@@ -28,6 +30,11 @@ let boq;
 let boqWin = null;
 let tg;
 let wa;
+const tgBots = {};
+function tgAll() {
+  return ['boussy', ...TG_BOTS].map((id) => { const b = tgOf(id); const st = b ? b.state() : {}; return { id, status: st.status || 'off', bot: st.bot || '', paired: !!st.paired, hasToken: !!st.hasToken }; });
+}
+const tgOf = (id) => (!id || id === 'boussy' ? tg : tgBots[id]);
 
 let voice;
 
@@ -43,18 +50,56 @@ function getApiKey() {
   return s.apiKeyPlain || process.env.ANTHROPIC_API_KEY || null;
 }
 
-function getTgToken() {
-  const t = store?.data.telegram;
+// توكن البوت متشفر. بوسي في store.data.telegram، وكيرو ومهرة وكريم في store.data.tgBots[id]
+const TG_BOTS = ['kiro', 'mohra', 'kareem'];
+function tgCfgOf(charId) {
+  if (!charId || charId === 'boussy') return store.data.telegram || (store.data.telegram = { chatId: null, pairCode: String(Math.floor(100000 + Math.random() * 900000)) });
+  const all = store.data.tgBots || (store.data.tgBots = {});
+  return all[charId] || (all[charId] = { chatId: null, pairCode: String(Math.floor(100000 + Math.random() * 900000)) });
+}
+function getTgToken(charId) {
+  const t = charId ? tgCfgOf(charId) : store?.data.telegram;
   if (!t?.tokenEnc) return t?.tokenPlain || null;
   try { return safeStorage.decryptString(Buffer.from(t.tokenEnc, 'base64')); } catch { return null; }
 }
-function setTgToken(token) {
-  store.data.telegram = store.data.telegram || {};
-  const t = store.data.telegram;
+function setTgToken(token, charId) {
+  const t = tgCfgOf(charId);
   t.tokenEnc = null; t.tokenPlain = null;
   if (!token) return;
   if (safeStorage.isEncryptionAvailable()) t.tokenEnc = safeStorage.encryptString(token).toString('base64');
   else t.tokenPlain = token;
+}
+
+// ===== فهم الكلام: Azure (مصري) لو إسلام حط المفتاح، وإلا Whisper على الجهاز =====
+function getAzureKey() {
+  const s = store?.data.settings || {};
+  if (s.azureKeyEnc) { try { return safeStorage.decryptString(Buffer.from(s.azureKeyEnc, 'base64')); } catch { return null; } }
+  return s.azureKeyPlain || null;
+}
+function setAzureKey(k) {
+  const s = store.data.settings;
+  s.azureKeyEnc = null; s.azureKeyPlain = null;
+  if (!k) return;
+  if (safeStorage.isEncryptionAvailable()) s.azureKeyEnc = safeStorage.encryptString(k).toString('base64'); else s.azureKeyPlain = k;
+}
+const useAzure = () => store.data.settings.sttEngine === 'azure' && !!getAzureKey() && !!store.data.settings.azureRegion;
+let lastStt = { engine: 'whisper', ms: 0, fallback: '' };
+async function stt(pcm) {
+  const audio = azureStt.prep(pcm);
+  const t = Date.now();
+  if (useAzure()) {
+    try {
+      const text = await azureStt.transcribe(audio, { key: getAzureKey(), region: store.data.settings.azureRegion });
+      lastStt = { engine: 'azure', ms: Date.now() - t, fallback: '' };
+      return text;
+    } catch (err) {
+      lastStt = { engine: 'whisper', ms: 0, fallback: err.message };
+      store.addActivity('boussy', `Azure ما اشتغلش (${err.message})، رجعت لفهم الكلام اللي على الجهاز`);
+    }
+  }
+  const text = await voice.transcribe(audio);
+  lastStt = { ...lastStt, engine: 'whisper', ms: Date.now() - t };
+  return text;
 }
 
 // بنفك أي صوت (فويس تليجرام ogg، mp3...) لـ PCM بـ 16kHz في شباك مخفي
@@ -225,6 +270,8 @@ async function makeMorningBrief({ manual = false } = {}) {
     lastReport: store.data.reports[store.data.reports.length - 1]?.text || '',
     files: (store.data.files || []).slice(-5).map((f) => f.name),
     projectFlags: projects.allFlags().map((f) => `${f.project}: ${f.text}`),
+    calendar: eventsText(new Date().setHours(0, 0, 0, 0), new Date().setHours(24, 0, 0, 0)),
+    whatsapp: (store.data.outbox || []).filter((o) => o.status === 'pending').map((o) => `${charName(o.charId)} → ${o.chat || o.phone}`),
   };
   send('char:busy', { charId: 'boussy', busy: true, label: 'بتجهز صباح الخير' });
   let text;
@@ -277,7 +324,7 @@ function addApproval(kind, charId, text, source) {
   return a;
 }
 // prevText: آخر رد للموظف (لو الهاشتاج لوحده يبقى المقصود الكلام اللي فات)
-function hashtagActions(charId, text, prevText) {
+function hashtagActions(charId, text, prevText, from = 'chat') {
   if (!String(text || '').includes('#')) return [];
   const acts = [];
   const lines = String(text).split('\n');
@@ -286,7 +333,7 @@ function hashtagActions(charId, text, prevText) {
     if (HASH.task.test(line)) {
       const title = (body || firstLine(prevText) || 'تاسك من الشات').slice(0, 90);
       const details = body ? (prevText ? `اتفقنا عليها في الشات. آخر كلامك كان:\n${String(prevText).slice(0, 2500)}` : '') : String(prevText || '').slice(0, 4000);
-      const t = newTask({ charId, title, details, files: [], by: 'islam' });
+      const t = newTask({ charId, title, details, files: [], by: 'islam', from });
       acts.push({ kind: 'task', id: t.id, text: `📋 نزلت تاسك على ${charName(charId)}: ${title}` });
     }
     if (HASH.post.test(line)) {
@@ -329,11 +376,57 @@ async function meetingTurn(m, responders) {
   }
 }
 
+// ===== خطة المشروع =====
+// حالة بند الخطة بتمشي مع التاسك بتاعه
+function syncPlans() {
+  for (const p of projects.list()) {
+    for (const it of p.plan || []) {
+      if (!it.taskId) continue;
+      const t = store.data.tasks.find((x) => x.id === it.taskId);
+      if (!t) continue;
+      const st = t.status === 'approved' ? 'done' : 'doing';
+      if (it.status !== st && it.status !== 'done') it.status = st;
+    }
+  }
+}
+function projectsState() { syncPlans(); return projects.state(); }
+const charNames = () => Object.fromEntries(CHARACTERS.map((c) => [c.id, c.name]));
+function planToTask(p, it) {
+  const c = CHARACTERS.find((x) => x.id === it.owner);
+  if (!c?.real) throw new Error('المسؤول عن البند ده مش من الموظفين الشغالين بجد.');
+  const t = newTask({ charId: it.owner, by: 'islam', from: 'project', files: [], title: `${p.name}: ${it.title}`.slice(0, 90), details: [
+    `البند ده من خطة عمل مشروع "${p.name}"${p.client ? ` (العميل: ${p.client})` : ''}.`,
+    `المرحلة: ${require('./src/projects').STAGES[it.stage]?.label || ''}${it.dueAt ? ` · المطلوب قبل ${new Date(it.dueAt).toLocaleDateString('ar-EG')}` : ''}.`,
+    p.location ? `المكان: ${p.location}` : '', p.notes ? `ملاحظات المشروع: ${p.notes}` : '',
+  ].filter(Boolean).join('\n') });
+  projects.updatePlan(p.id, it.id, { taskId: t.id, status: 'doing' });
+  return t;
+}
+// كل حاجة تخص المشروع: مواعيد، حسبات، عروض أسعار، تاسكات
+function projectExtras(id) {
+  const p = projects.get(id);
+  if (!p) return null;
+  const name = p.name.trim();
+  const has = (s) => name && String(s || '').includes(name);
+  const events = (store.data.events || []).filter((e) => e.projectId === id || has(e.title) || has(e.notes)).sort((a, b) => a.at - b.at).slice(-30);
+  const L = boq.list();
+  const bp = L.projects.filter((x) => x.name.trim() === name || has(x.name) || x.name.includes(name));
+  const calcs = L.calcs.filter((c) => bp.some((x) => x.id === c.projectId)).map((c) => ({ id: c.id, name: c.name, total: c.total, by: c.by, updatedAt: c.updatedAt, project: bp.find((x) => x.id === c.projectId)?.name }));
+  const qs = (store.data.quotes || []).filter((q) => q.projectId === id || has(q.client) || has(q.title)).map((q) => {
+    const sub = (q.items || []).reduce((a, it) => a + it.qty * it.unitPrice, 0);
+    return { id: q.id, no: q.no, title: q.title, date: q.date, total: sub - sub * (q.discount || 0) / 100, pdf: !!q.pdf };
+  });
+  const planTasks = new Set((p.plan || []).map((x) => x.taskId).filter(Boolean));
+  const tasks = store.data.tasks.filter((t) => planTasks.has(t.id) || has(t.title)).map((t) => ({ id: t.id, charId: t.charId, title: t.title, status: t.status, createdAt: t.createdAt }));
+  return { events, calcs, quotes: qs, tasks };
+}
+
 // ===== التاسكات =====
-function newTask({ charId, title, details, files, by }) {
+// from: منين جه التاسك (manual يدوي، chat هاشتاج في الشات، meeting اجتماع، boussy بوسي وزعته، schedule شغل مجدول)
+function newTask({ charId, title, details, files, by, from }) {
   const task = {
     id: `t${Date.now()}${Math.random().toString(36).slice(2, 6)}`,
-    charId, title, details: details || '', files: files || [], by: by || 'islam',
+    charId, title, details: details || '', files: files || [], by: by || 'islam', from: from || (by === 'boussy' ? 'boussy' : 'manual'),
     status: 'running', result: '', feedback: [], createdAt: Date.now(), updatedAt: Date.now(),
   };
   store.data.tasks.push(task);
@@ -458,8 +551,9 @@ async function makeWeeklyReport({ manual = false } = {}) {
 }
 
 // رسالة من تليجرام: بتروح لبوسي، إلا لو بدأت باسم حد من الفريق
-async function telegramText(text) {
+async function telegramText(text, forceId) {
   const t = text.replace(/^\/start\s*/, '').trim();
+  if (forceId) return charTelegram(forceId, t);
   if (/^\/(help|مساعدة)/.test(t)) return 'اكتبلي أي حاجة وأنا أرد. ولو عايز حد معين ابدأ باسمه: كيرو، مهرة، كريم، محمود، سارة...\n/report تقرير النهارده\n/projects تنبيهات المشاريع';
   if (/^\/report/.test(t)) { const r = await makeDailyReport({ manual: true }); return r ? '' : 'مفيش تقرير'; }
   if (/^\/projects/.test(t)) { const f = projects.allFlags(); return f.length ? f.map((x) => `⚠️ ${x.project}: ${x.text}`).join('\n') : 'كل المشاريع ماشية تمام 👌'; }
@@ -481,6 +575,27 @@ async function telegramText(text) {
   }
 }
 
+// بوت الموظف نفسه (كيرو/مهرة/كريم): كل حاجة بتروحله هو على طول
+async function charTelegram(id, msg) {
+  if (!msg) return '';
+  const who = CHARACTERS.find((c) => c.id === id);
+  const log = store.chat(id);
+  log.push({ role: 'islam', text: `📱 ${msg}`, at: Date.now(), via: 'telegram' });
+  store.save();
+  send('char:busy', { charId: id, busy: true, label: 'بيرد على تليجرام' });
+  try {
+    const { text: reply } = await brain.chat(id, msg, []);
+    log.push({ role: 'char', text: reply, at: Date.now(), via: 'telegram' });
+    store.save();
+    return reply;
+  } catch (err) {
+    return `معلش يا باشمهندس، ${friendlyError(err)}`;
+  } finally {
+    send('char:busy', { charId: id, busy: false });
+    if (who) store.addActivity(id, 'رد على إسلام في تليجرام');
+  }
+}
+
 // الشغل المجدول: ما يشتغلش مرتين في نفس الوقت، ولو فشل يستنى نص ساعة قبل ما يحاول تاني
 // (من غير كده كان ممكن يفتح Claude كل دقيقة ويتقّل الجهاز)
 const jobs = {};
@@ -493,6 +608,138 @@ function runJob(name, fn) {
     .finally(() => { j.busy = false; });
 }
 
+// ===== كالندر الشركة =====
+const EV_KIND = { meeting: '🪑 اجتماع', visit: '📍 معاينة', deadline: '⏰ تسليم', call: '📞 مكالمة', post: '📣 نشر', other: '📌' };
+function addEvent({ title, at, kind, members, notes, by, status, meetingKind }) {
+  const d = new Date(at);
+  if (!title || isNaN(d)) throw new Error('لازم عنوان وميعاد صح (تاريخ ووقت).');
+  const ev = { id: `ev${Date.now()}${Math.random().toString(36).slice(2, 5)}`, title: String(title).slice(0, 140), at: d.getTime(), kind: EV_KIND[kind] ? kind : 'other', members: (members || []).filter((x) => CHARACTERS.some((c) => c.id === x)), notes: String(notes || '').slice(0, 1500), by: by || 'islam', status: status || 'ok', meetingKind: meetingKind === 'one' ? 'one' : 'team', created: Date.now() };
+  (store.data.events || (store.data.events = [])).push(ev);
+  store.data.events.sort((a, b) => a.at - b.at);
+  store.save();
+  send('events:changed', ev);
+  return ev;
+}
+function eventsText(from, to) {
+  return (store.data.events || []).filter((e) => e.at >= from && e.at < to && e.status !== 'rejected')
+    .map((e) => `- ${new Date(e.at).toLocaleString('ar-EG', { weekday: 'long', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}: ${EV_KIND[e.kind]} ${e.title}${e.members.length ? ` (${e.members.map(charName).join('، ')})` : ''}${e.status === 'proposed' ? ' [مقترح، مستني موافقة إسلام]' : ''} [id=${e.id}]`).join('\n');
+}
+function checkEventReminders() {
+  const now = Date.now();
+  for (const e of store.data.events || []) {
+    if (e.status !== 'ok') continue;
+    if (!e.r30 && e.at - now <= 30 * 60 * 1000 && e.at > now) {
+      e.r30 = true; store.save();
+      notify(`بعد نص ساعة: ${EV_KIND[e.kind]} ${e.title}`, new Date(e.at).toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' }), { onlyIfAway: false });
+      store.addActivity('simo', `فكّر إسلام: ${e.title} بعد نص ساعة`);
+      send('event:due', { ev: e, soon: true });
+    }
+    if (!e.r0 && e.at <= now && now - e.at < 15 * 60 * 1000) {
+      e.r0 = true; store.save();
+      notify(`دلوقتي: ${EV_KIND[e.kind]} ${e.title}`, e.kind === 'meeting' ? 'الفريق مستنيك في أوضة الاجتماعات 🪑' : '', { onlyIfAway: false });
+      send('event:due', { ev: e, soon: false });
+    }
+  }
+}
+
+// ===== كيرو: بوست كل يوم الصبح، واستراتيجية أول كل شهر =====
+function autoMarketing(now) {
+  const st = store.data.settings;
+  const kiro = CHARACTERS.find((c) => c.id === 'kiro');
+  if (!kiro?.real) return;
+  store.data.auto = store.data.auto || {};
+  const today = store.today();
+  const month = today.slice(0, 7);
+  if (st.monthlyPlan !== false && now.getDate() <= 5 && now.getDay() !== 5 && store.data.auto.plan !== month) {
+    store.data.auto.plan = month; store.save();
+    const name = now.toLocaleDateString('ar-EG', { month: 'long', year: 'numeric' });
+    newTask({ charId: 'kiro', by: 'boussy', from: 'schedule', files: [], title: `استراتيجية ماركتينج ${name}`, details: [
+      `اعمل استراتيجية الماركتينج لشهر ${name}: الهدف، الجمهور، ٣-٤ محاور محتوى (Content pillars)، عدد البوستات والريلز في الأسبوع، أهم المناسبات في الشهر وإزاي نربطها بشغل ابتكار، وخطة أول أسبوعين بالتاريخ.`,
+      'خليها عملية ومختصرة. لما إسلام يوافق، اكتب الملخص في دفتر الشركة تحت "قرارات الشركة" علشان البوست اليومي يمشي عليها.',
+    ].join('\n') });
+  }
+  if (st.dailyPost !== false && now.getDay() !== 5 && store.data.auto.post !== today) {
+    store.data.auto.post = today; store.save();
+    const ev = eventsText(Date.now(), Date.now() + 7 * 864e5);
+    newTask({ charId: 'kiro', by: 'boussy', from: 'schedule', files: [], title: `بوست النهارده (${now.toLocaleDateString('ar-EG', { weekday: 'long', day: 'numeric', month: 'short' })})`, details: [
+      'جهّز بوست النهارده جاهز للنشر: الفكرة، الكابشن بالمصري، الهاشتاجات، واقتراح الصورة أو الفيديو (ولو تقدر تعمل التصميم اعمله في out).',
+      'امشي على استراتيجية الشهر اللي في دفتر الشركة وقواعد إسلام، وما تكررش فكرة بوست اتعمل الأيام اللي فاتت (شوف دفترك).',
+      ev ? `مواعيد الأسبوع ده في الكالندر (لو فيها حاجة تنفع بوست):\n${ev}` : '',
+      'لما تخلص، اكتب فكرة البوست في دفترك بتاريخ النهارده.',
+    ].filter(Boolean).join('\n') });
+  }
+}
+
+// ===== مهرة: دليل الأسلوب والفولو اب =====
+const toneOf = (id) => (store.data.waTone || {})[id] || (id === 'mohra' ? TONE_DEFAULT : '');
+function addFollowup({ charId, chat, phone, when, text, why }) {
+  const d = new Date(when);
+  if (!String(text || '').trim() || (!chat && !phone) || isNaN(d)) throw new Error('لازم chat أو phone، وميعاد صح (ISO)، ونص الرسالة.');
+  const f = { id: `fu${Date.now()}${Math.random().toString(36).slice(2, 5)}`, charId: charId || 'mohra', chat: String(chat || '').trim(), phone: String(phone || '').trim(), when: d.getTime(), text: String(text).trim().slice(0, 4000), why: String(why || '').slice(0, 300), status: 'scheduled', at: Date.now() };
+  (store.data.followups || (store.data.followups = [])).push(f);
+  store.save();
+  send('followups:changed', {});
+  return f;
+}
+function queueOutbox({ charId, chat, phone, text, why, followupId, collectId }) {
+  const o = { id: `wa${Date.now()}${Math.random().toString(36).slice(2, 5)}`, charId, chat: String(chat || ''), phone: String(phone || ''), text: String(text).slice(0, 4000), why: String(why || ''), status: 'pending', at: Date.now(), followupId, collectId };
+  (store.data.outbox || (store.data.outbox = [])).push(o);
+  store.save();
+  send('outbox:changed', o);
+  return o;
+}
+function queueFollowup(f) {
+  const o = queueOutbox({ charId: f.charId, chat: f.chat, phone: f.phone, text: f.text, why: `🔁 فولو اب${f.why ? `: ${f.why}` : ''}`, followupId: f.id });
+  f.status = 'queued'; f.outboxId = o.id; store.save();
+  send('followups:changed', {});
+  return o;
+}
+function checkFollowups() {
+  const now = Date.now();
+  const due = (store.data.followups || []).filter((f) => f.status === 'scheduled' && f.when <= now);
+  for (const f of due) queueFollowup(f);
+  if (due.length) notify(`🔁 ${charName(due[0].charId)}: فولو اب جاهز`, `${due.length} رسالة متابعة مستنية موافقتك على لوحة الشغل`);
+}
+
+// ===== محمود: المتأخرات والرصيد السالب =====
+const COLLECT_MSG = (c) => [
+  `أهلًا يا ${c.client ? (/^(م\.|م |مهندس|د\.|دكتور|أستاذ|استاذ|مدام|حاج)/.test(c.client) ? c.client : `أستاذ ${c.client}`) : 'فندم'} 🤍`,
+  'معاك محمود من ابتكار للتصميم والتشطيب.',
+  `حبيت أفكّر حضرتك بالمبلغ المتبقي${c.name ? ` في مشروع ${c.name}` : ''}: ${Math.round(c.amount).toLocaleString('en-US')} جنيه${c.due ? ` (كان ميعاده ${c.due})` : ''}.`,
+  'لو حضرتك محتاج كشف الحساب أبعتهولك، ولو فيه أي حاجة محتاجة توضيح أنا موجود.',
+  'شكرًا لحضرتك 🙏',
+].join('\n');
+async function checkCollections({ manual = false } = {}) {
+  if (!manual) await accounts.pullFirebase().catch(() => null); // لو مقفولة بنكمل بآخر أرقام
+  const s = accounts.summary;
+  if (!s) return { ok: false, error: 'لسه ما سحبناش أرقام من التطبيق. افتح محمود › حسابات التطبيق واسحبها.' };
+  const today = new Date().toISOString().slice(0, 10);
+  const list = store.data.collects || (store.data.collects = []);
+  const recent = (key) => list.find((c) => c.key === key && (c.status === 'ask' || Date.now() - c.at < (c.status === 'skipped' ? 14 : 7) * 864e5));
+  const found = [];
+  for (const p of s.owes || []) {
+    if (p.remaining <= 0) continue;
+    found.push({ key: `p:${p.name}`, name: p.name, client: p.client, phone: p.phone || '', amount: p.remaining, reason: `رصيد سالب: العقد ${Math.round(p.contract).toLocaleString('en-US')}، دفع ${Math.round(p.paid).toLocaleString('en-US')}` });
+  }
+  for (const r of s.reminders || []) {
+    if (!r.due || r.due >= today || /pay|out|علينا|مورد|supplier/i.test(String(r.type || ''))) continue;
+    found.push({ key: `r:${r.person}:${r.due}`, name: r.note || '', client: r.person, phone: r.phone || '', amount: r.amount, due: r.due, reason: `دفعة متأخرة من ${r.due}${r.note ? ` (${r.note})` : ''}` });
+  }
+  const added = [];
+  for (const f of found) {
+    if (recent(f.key)) continue;
+    const c = { id: `col${Date.now()}${Math.random().toString(36).slice(2, 5)}`, ...f, status: 'ask', at: Date.now() };
+    list.push(c); added.push(c);
+  }
+  store.save();
+  if (added.length) {
+    store.addActivity('mahmoud', `راجع الحسابات: ${added.length} عميل عليهم فلوس، ومستني رأيك قبل ما يكلمهم`);
+    notify('💰 محمود: فيه فلوس متأخرة', `${added.map((c) => c.client || c.name).slice(0, 3).join('، ')}${added.length > 3 ? '...' : ''}. أبعتلهم تذكير؟`);
+    send('collects:changed', {});
+  }
+  return { ok: true, added: added.length, open: list.filter((c) => c.status === 'ask').length };
+}
+
 function startScheduler() {
   setInterval(() => {
     const now = new Date();
@@ -500,6 +747,16 @@ function startScheduler() {
     // صباح الخير: أول ما المكتب يفتح (ولو الكمبيوتر اتفتح متأخر، لحد الضهر)
     if (now.getHours() >= workStart && now.getHours() < Math.min(workEnd, workStart + 4) && store.data.settings.morningBrief !== false) {
       runJob('brief', () => makeMorningBrief()).catch(() => {});
+    }
+    checkEventReminders();
+    try { checkFollowups(); } catch { /* ignore */ }
+    const dk = now.toISOString().slice(0, 10);
+    if (now.getHours() >= workStart + 2 && now.getHours() < workEnd && store.data.collectDay !== dk && now.getDay() !== 5 && store.data.settings.collectCheck !== false) {
+      store.data.collectDay = dk; store.save();
+      runJob('collect', () => checkCollections()).catch(() => {});
+    }
+    if (now.getHours() >= workStart + 1 && now.getHours() < Math.min(workEnd, workStart + 6)) {
+      try { autoMarketing(now); } catch (err) { store.addActivity('kiro', `البوست اليومي ما اتعملش: ${friendlyError(err)}`); }
     }
     if (now.getHours() >= workEnd && now.getHours() < 23) {
       runJob('daily', () => makeDailyReport())
@@ -606,10 +863,14 @@ async function boqCompute(data) {
   try {
     await w.loadFile(path.join(__dirname, 'renderer', 'boq', 'calc.html'));
     await new Promise((ok) => setTimeout(ok, 300));
-    const text = await w.webContents.executeJavaScript(`(() => { document.querySelector('#t-sum').click(); return document.querySelector('#v-sum').innerText; })()`);
+    const r = await w.webContents.executeJavaScript(`(() => { document.querySelector('#t-sum').click(); const v = document.querySelector('#v-sum');
+      const t = v.querySelector('table'); const items = t ? [...t.querySelectorAll('tr')].map((tr) => [...tr.querySelectorAll('td')].map((td) => td.innerText.trim())).filter((c) => c.length >= 2) : [];
+      return { text: v.innerText, items }; })()`);
+    const text = r.text;
     const nums = [...String(text).matchAll(/الإجمالي[^\d\n]*([\d,]+)/g)];
     const total = nums.length ? Number(nums[nums.length - 1][1].replace(/,/g, '')) : 0;
-    return { data: boqTemp.get(id), summary: String(text).trim(), total };
+    const items = (r.items || []).map(([name, cost]) => ({ name, cost: Number(String(cost).replace(/[^\d.]/g, '')) || 0 })).filter((x) => x.name);
+    return { data: boqTemp.get(id), summary: String(text).trim(), total, items };
   } finally {
     boqTemp.delete(id);
     w.destroy();
@@ -627,6 +888,20 @@ function registerBoqIpc() {
     boq.save(id || boq.d.current, data);
   });
   ipcMain.handle('boq:list', () => boq.list());
+  // عرض سعر من الحسبة: كل بند في الحسبة سطر في العرض بتكلفته
+  ipcMain.handle('boq:quote', async () => {
+    const c = boq.calc(boq.d.current);
+    if (!c) return { ok: false, error: 'افتح حسبة الأول.' };
+    const p = boq.project(c.projectId);
+    const r = await boqCompute(c.data);
+    const items = r.items.filter((x) => x.cost > 0).map((x) => ({ description: x.name, qty: 1, unit: 'مقطوعية', unitPrice: Math.round(x.cost) }));
+    if (!items.length) return { ok: false, error: 'الحسبة لسه مفيهاش أسعار. حط الأسعار في التابات الأول.' };
+    const q = quotes.save({ client: p?.name || '', title: `${p?.name || ''} · ${c.name}`, description: `من حسبة الكميات "${c.name}"`, items, boqCalc: c.id, projectId: (p && projects.find(p.name)?.id) || '' });
+    c.quoteId = q.id; store.save();
+    store.addActivity('mahmoud', `طلّع عرض سعر من حسبة "${c.name}"`);
+    if (win && !win.isDestroyed()) { win.show(); win.focus(); send('quote:open', { id: q.id }); }
+    return { ok: true, id: q.id };
+  });
   ipcMain.handle('boq:open', (_e, id) => { boq.setCurrent(id); boqWin?.webContents.reload(); return true; });
   ipcMain.handle('boq:newProject', (_e, name) => boq.newProject(name));
   ipcMain.handle('boq:newCalc', (_e, { projectId, name, copyFrom }) => { const c = boq.newCalc(projectId, name, { copyFrom }); return { id: c.id }; });
@@ -653,6 +928,16 @@ async function officeTool(charId, name, input = {}) {
     if (r.is_error) throw new Error(r.content);
     return r.content;
   }
+  if (name === 'calendar_list') {
+    const days = Math.max(1, Math.min(60, Number(input.days) || 14));
+    return eventsText(Date.now() - 864e5, Date.now() + days * 864e5) || 'مفيش مواعيد في الفترة دي.';
+  }
+  if (name === 'calendar_add') {
+    const ev = addEvent({ ...input, by: charId, status: 'proposed' });
+    store.addActivity(charId, `اقترح ميعاد في الكالندر: ${ev.title}`);
+    notify(`${charName(charId)} اقترح ميعاد`, `${ev.title} · ${new Date(ev.at).toLocaleString('ar-EG')}`);
+    return `اتحط في الكالندر كـ "مقترح" ومستني موافقة إسلام (id=${ev.id}). ما تأكدش الميعاد لحد إلا بعد موافقته.`;
+  }
   if (name === 'wa_chats') {
     const list = await wa.chats(Number(input.limit) || 30);
     return JSON.stringify(list);
@@ -671,6 +956,30 @@ async function officeTool(charId, name, input = {}) {
     notify(`${charName(charId)} جهّز رسالة واتساب`, `لـ ${o.chat || o.phone}: ${text.slice(0, 80)}`);
     send('outbox:changed', o);
     return `الرسالة اتحطت في "محتاج موافقتك" عند إسلام (id=${o.id}). مش هتتبعت غير لما يوافق. ما تقولش إنها اتبعتت.`;
+  }
+  if (name === 'followup_add') {
+    const f = addFollowup({ ...input, charId });
+    store.addActivity(charId, `حط فولو اب لـ ${f.chat || f.phone} يوم ${new Date(f.when).toLocaleDateString('ar-EG')}`);
+    return `اتحط في جدول الفولو اب (id=${f.id}). في ميعاده الرسالة هتروح لإسلام يوافق عليها قبل ما تتبعت.`;
+  }
+  if (name === 'followup_list') {
+    const L = (store.data.followups || []).filter((f) => input.all || f.status === 'scheduled' || f.status === 'queued').slice(-50);
+    const st = { scheduled: 'متجدول', queued: 'مستني موافقة إسلام', sent: 'اتبعت', skipped: 'اتلغى' };
+    return L.map((f) => `- ${new Date(f.when).toLocaleString('ar-EG')} · ${f.chat || f.phone} · ${st[f.status]} · ${f.text.slice(0, 80)}`).join('\n') || 'مفيش فولو اب متجدول.';
+  }
+  if (name === 'project_list') {
+    syncPlans();
+    const names = charNames();
+    const STG = require('./src/projects').STAGES;
+    return projects.list().filter((p) => input.all || !p.done).map((p) => `### ${p.name}${p.client ? ` (العميل: ${p.client})` : ''}\nالمرحلة: ${STG[p.stage].label}${p.dueAt ? ` · التسليم ${new Date(p.dueAt).toLocaleDateString('ar-EG')}` : ''}${p.done ? ' · اتسلم' : ''}\nخطة العمل:\n${projects.planText(p, names)}`).join('\n\n') || 'مفيش مشاريع.';
+  }
+  if (name === 'project_plan_add') {
+    const p = projects.find(input.project);
+    if (!p) throw new Error(`مش لاقي مشروع باسم "${input.project}". شوف project_list.`);
+    const items = Array.isArray(input.items) ? input.items.slice(0, 30) : [];
+    const added = items.map((it) => projects.addPlan(p.id, it, charId)).filter(Boolean);
+    if (added.length) { projects.addLog(p.id, `${charName(charId)} حط ${added.length} بند في خطة العمل`); store.addActivity(charId, `حط خطة عمل لمشروع ${p.name} (${added.length} بند)`); send('projects:changed', { id: p.id }); }
+    return `اتضاف ${added.length} بند لخطة "${p.name}".`;
   }
   if (name === 'boq_list') {
     const l = boq.list();
@@ -793,7 +1102,7 @@ function publicState() {
   const s = store.data.settings;
   return {
     characters: CHARACTERS.map((c) => ({ ...c, home: c.pos, pos: { ...c.pos, ...(store.data.positions?.[c.id] || {}) }, pos3: store.data.positions3d?.[c.id] || null, suggest: suggestionsFor(c.id), state: store.charState(c.id, c) })),
-    settings: { model: s.model, dailyCapUsd: s.dailyCapUsd, workStart: s.workStart, workEnd: s.workEnd, autoStart: s.autoStart !== false, hasKey: !!getApiKey(), engine: s.engine === 'api' ? 'api' : 'subscription', claudePath: s.claudePath || '', cliFound: getClaudeCli()?.path || '', notifications: s.notifications !== false, morningBrief: s.morningBrief !== false, voiceReplies: s.voiceReplies !== false, voiceModel: voiceModelSetting(), voiceModels: Object.fromEntries(Object.entries(VOICE_MODELS).map(([k, m]) => [k, m.label])), voiceDevices: store.data.voiceDevices || {} },
+    settings: { model: s.model, dailyCapUsd: s.dailyCapUsd, workStart: s.workStart, workEnd: s.workEnd, autoStart: s.autoStart !== false, hasKey: !!getApiKey(), engine: s.engine === 'api' ? 'api' : 'subscription', claudePath: s.claudePath || '', cliFound: getClaudeCli()?.path || '', notifications: s.notifications !== false, morningBrief: s.morningBrief !== false, dailyPost: s.dailyPost !== false, monthlyPlan: s.monthlyPlan !== false, voiceReplies: s.voiceReplies !== false, voiceModel: s.sttEngine === 'azure' ? 'azure' : voiceModelSetting(), hasAzure: !!getAzureKey(), azureRegion: s.azureRegion || '', voiceModels: Object.fromEntries(Object.entries(VOICE_MODELS).map(([k, m]) => [k, m.label])), voiceDevices: store.data.voiceDevices || {} },
     cv: Object.fromEntries(CHARACTERS.map((c) => [c.id, { ...(CV[c.id] || {}), ...(store.data.cv?.[c.id] || {}) }])),
     version: app.getVersion(),
     models: MODELS,
@@ -801,6 +1110,9 @@ function publicState() {
     tasks: store.data.tasks.slice(-200),
     approvals: (store.data.approvals || []).slice(-100),
     outbox: (store.data.outbox || []).slice(-100),
+    followups: (store.data.followups || []).slice(-200),
+    collects: (store.data.collects || []).slice(-100),
+    events: (store.data.events || []).slice(-300),
     waOn: !!store.data.settings.waOn,
     reports: store.data.reports.slice(-30),
     activity: store.data.activity.slice(-50),
@@ -1038,18 +1350,21 @@ function registerIpc() {
   ipcMain.handle('cad:run', (_e, { request }) => startCadRun(String(request || '').trim()));
 
   // ===== تليجرام =====
-  ipcMain.handle('tg:state', () => tg.state());
-  ipcMain.handle('tg:setToken', async (_e, token) => {
-    tg.stop();
-    setTgToken(String(token || '').trim());
+  const tgId = (a) => (typeof a === 'object' && a ? a.charId : (TG_BOTS.includes(a) ? a : null)) || 'boussy';
+  ipcMain.handle('tg:state', (_e, a) => { const id = tgId(a); return { ...tgOf(id).state(), charId: id, all: tgAll() }; });
+  ipcMain.handle('tg:setToken', async (_e, a) => {
+    const id = tgId(a); const token = typeof a === 'object' && a ? a.token : a;
+    const bot = tgOf(id);
+    bot.stop();
+    setTgToken(String(token || '').trim(), id === 'boussy' ? null : id);
     store.save();
     await new Promise((ok) => setTimeout(ok, 300));
-    if (getTgToken()) await tg.start();
-    return tg.state();
+    if (getTgToken(id === 'boussy' ? null : id)) await bot.start();
+    return { ...bot.state(), charId: id, all: tgAll() };
   });
-  ipcMain.handle('tg:unpair', () => { tg.unpair(); return tg.state(); });
+  ipcMain.handle('tg:unpair', (_e, a) => { const id = tgId(a); tgOf(id).unpair(); return tgOf(id).state(); });
   ipcMain.handle('tg:forward', (_e, on) => { store.data.telegram = store.data.telegram || {}; store.data.telegram.forward = !!on; store.save(); return tg.state(); });
-  ipcMain.handle('tg:test', async () => { try { await tg.send('✅ تجربة من مكتب ابتكار، البوت شغال.'); return { ok: true }; } catch (err) { return { ok: false, error: err.message }; } });
+  ipcMain.handle('tg:test', async (_e, a) => { try { await tgOf(tgId(a)).send('✅ تجربة من مكتب ابتكار، البوت شغال.'); return { ok: true }; } catch (err) { return { ok: false, error: err.message }; } });
 
   // ===== محمود بيقرا حسابات تطبيق ابتكار =====
   ipcMain.handle('accounts:get', () => accounts.summary);
@@ -1109,7 +1424,28 @@ function registerIpc() {
   });
 
   // ===== متابعة المشاريع =====
-  ipcMain.handle('projects:state', () => projects.state());
+  ipcMain.handle('projects:state', () => projectsState());
+  ipcMain.handle('projects:extras', (_e, id) => projectExtras(id));
+  ipcMain.handle('projects:planAdd', (_e, { id, item }) => { projects.addPlan(id, item); return projectsState(); });
+  ipcMain.handle('projects:planUpdate', (_e, { id, itemId, patch }) => { projects.updatePlan(id, itemId, patch || {}); return projectsState(); });
+  ipcMain.handle('projects:planRemove', (_e, { id, itemId }) => { projects.removePlan(id, itemId); return projectsState(); });
+  ipcMain.handle('projects:planTask', (_e, { id, itemId }) => {
+    const p = projects.get(id); const it = p?.plan?.find((x) => x.id === itemId);
+    if (!it) return { ok: false, error: 'البند مش موجود' };
+    if (it.taskId) return { ok: false, error: 'البند ده نازل تاسك خلاص' };
+    try { planToTask(p, it); return { ok: true, state: projectsState() }; } catch (e) { return { ok: false, error: e.message }; }
+  });
+  ipcMain.handle('projects:planAi', (_e, id) => {
+    const p = projects.get(id);
+    if (!p) return { ok: false };
+    const t = newTask({ charId: 'boussy', by: 'islam', from: 'project', files: [], title: `خطة عمل: ${p.name}`.slice(0, 90), details: [
+      `اعملي خطة عمل لمشروع "${p.name}"${p.client ? ` (العميل: ${p.client})` : ''}${p.location ? ` في ${p.location}` : ''}${p.dueAt ? `، والتسليم ${new Date(p.dueAt).toLocaleDateString('ar-EG')}` : ''}.`,
+      `المشروع دلوقتي في مرحلة ${require('./src/projects').STAGES[p.stage].label}.${p.notes ? ` ملاحظات: ${p.notes}` : ''}`,
+      'استخدمي أداة project_plan_add وحطي البنود (من ٦ لـ ١٥ بند): كل بند بعنوان واضح، والمرحلة، والمسؤول (kareem للرسومات والشوب دروينج والكميات، kiro للتصوير والبوستات، mohra لمتابعة العميل والمعاينات، mahmoud للفلوس والتحصيل، boussy للتنسيق، أو اسم صنايعي/مقاول من برا لو الشغل في الموقع)، وميعاد منطقي قبل التسليم.',
+      'بعد ما تخلصي اكتبي ملخص الخطة في سطور قليلة. ما تنزليش تاسكات، إسلام هو اللي بينزلها من صفحة المشروع.',
+    ].join('\n') });
+    return { ok: true, taskId: t.id };
+  });
   ipcMain.handle('projects:save', (_e, p) => { const x = projects.save(p); return { id: x.id, state: projects.state() }; });
   ipcMain.handle('projects:delete', (_e, id) => { projects.remove(id); return projects.state(); });
   ipcMain.handle('projects:stage', (_e, { id, stage }) => { const p = projects.setStage(id, stage); if (p) store.addActivity('boussy', `${p.name}: دخل مرحلة ${require('./src/projects').STAGES[p.stage].label}`); return projects.state(); });
@@ -1272,7 +1608,7 @@ function registerIpc() {
   ipcMain.handle('task:create', (_e, payload) => newTask({ ...payload, by: 'islam' }));
   // زرار "تاسك" جنب نقطة في رد الموظف
   ipcMain.handle('task:fromLine', (_e, { charId, line, context }) => {
-    const t = newTask({ charId, title: String(line || '').replace(/[*_#>`]/g, '').trim().slice(0, 90), details: context ? `اتفقنا عليها في الشات. الكلام كان:\n${String(context).slice(0, 2500)}` : '', files: [], by: 'islam' });
+    const t = newTask({ charId, title: String(line || '').replace(/[*_#>`]/g, '').trim().slice(0, 90), details: context ? `اتفقنا عليها في الشات. الكلام كان:\n${String(context).slice(0, 2500)}` : '', files: [], by: 'islam', from: 'chat' });
     return t;
   });
   ipcMain.handle('approval:add', (_e, { kind, charId, text }) => addApproval(kind === 'post' ? 'post' : 'approve', charId, text, 'button'));
@@ -1304,7 +1640,7 @@ function registerIpc() {
       if (!line.includes('#')) continue;
       const target = mentioned(line, m.members)[0] || lastSpeaker;
       const prev = [...m.log].reverse().find((x) => x.who === target)?.text || '';
-      acts.push(...hashtagActions(target, line, prev));
+      acts.push(...hashtagActions(target, line, prev, 'meeting'));
     }
     if (acts.length) {
       const msg = { who: 'system', text: acts.map((a) => a.text).join('\n'), at: Date.now() };
@@ -1335,12 +1671,48 @@ function registerIpc() {
     const m = meetingById(id);
     const tk = m?.minutes?.tasks?.[i];
     if (!tk || tk.taskId) return { ok: false };
-    const t = newTask({ charId: tk.to, title: tk.title, details: `${tk.details}\n\n(من محضر اجتماع${m.topic ? ` "${m.topic}"` : ''})`, files: [], by: 'islam' });
+    const t = newTask({ charId: tk.to, title: tk.title, details: `${tk.details}\n\n(من محضر اجتماع${m.topic ? ` "${m.topic}"` : ''})`, files: [], by: 'islam', from: 'meeting' });
     tk.taskId = t.id; store.save();
     return { ok: true };
   });
+  ipcMain.handle('event:add', (_e, ev) => { try { return { ok: true, ev: addEvent({ ...ev, by: 'islam', status: 'ok' }) }; } catch (err) { return { ok: false, error: err.message }; } });
+  ipcMain.handle('event:update', (_e, { id, ...patch }) => {
+    const e = (store.data.events || []).find((x) => x.id === id);
+    if (!e) return null;
+    if (patch.status) e.status = patch.status;
+    if (patch.at && !isNaN(new Date(patch.at))) { e.at = new Date(patch.at).getTime(); e.r30 = false; e.r0 = false; }
+    if (patch.title) e.title = String(patch.title);
+    store.save(); send('events:changed', e);
+    if (patch.status === 'ok') store.addActivity(e.by !== 'islam' ? e.by : 'simo', `إسلام وافق على ميعاد: ${e.title} ✅`);
+    return e;
+  });
+  ipcMain.handle('event:remove', (_e, id) => { store.data.events = (store.data.events || []).filter((x) => x.id !== id); store.save(); send('events:changed', {}); return true; });
   ipcMain.handle('wa:show', () => { store.data.settings.waOn = true; store.save(); wa.show(); return true; });
   ipcMain.handle('wa:state', () => wa.state());
+  // لمبات الحالة: الأوتوكاد، السكتش اب، الواتساب، التليجرام، الانستجرام
+  ipcMain.handle('pc:status', async () => {
+    const isWin = process.platform === 'win32';
+    const { acad, skp, skpInstalled } = cadBridge();
+    const acadRun = await pcapps.running('acad');
+    const acadSt = acadRun ? await acad.status().catch(() => ({ open: false })) : { open: false };
+    const skpSt = await skp.status().catch(() => ({ open: false }));
+    const skpRun = skpSt.open || await pcapps.running('skp');
+    const waSt = wa?.win && !wa.win.isDestroyed() ? (await wa.state()).state : 'off';
+    const L = (light, text) => ({ light, text });
+    return {
+      win: isWin,
+      acad: acadSt.open ? L('on', `متوصل${acadSt.active ? ` · ${acadSt.active}` : ''}`) : acadRun ? L('warn', 'مفتوح بس مفيش رسمة مفتوحة أو مش بيرد') : L('off', 'مقفول'),
+      skp: skpSt.open ? L('on', `متوصل${skpSt.title ? ` · ${skpSt.title}` : ''}`) : skpRun ? L('warn', skpInstalled().length ? 'مفتوح بس الإضافة مش شغالة (افتحه من جديد)' : 'مفتوح بس إضافة مكتب ابتكار مش متركبة') : L('off', skpInstalled().length ? 'مقفول' : 'مقفول · الإضافة مش متركبة'),
+      wa: waSt === 'ready' ? L('on', 'متوصل') : waSt === 'qr' ? L('warn', 'محتاج سكان من الموبايل') : waSt === 'loading' ? L('warn', 'بيحمّل...') : L('off', 'مش مفتوح'),
+      tg: tgAll().map((b) => ({ id: b.id, ...(b.status === 'on' && b.paired ? L('on', `@${b.bot}`) : b.status === 'on' ? L('warn', `@${b.bot} · مستني الربط`) : b.hasToken ? L('err', 'التوكن مش شغال') : L('off', 'لسه ما اتعملش')) })),
+      ig: L('off', 'لسه ما اتوصلش (جاي قريب)'),
+    };
+  });
+  ipcMain.handle('pc:open', async (_e, id) => {
+    if (id === 'wa') { store.data.settings.waOn = true; store.save(); wa.show(); return { ok: true }; }
+    if (process.env.IBTKAR_NO_OPEN) return { ok: true, action: 'test' };
+    return pcapps.open(id);
+  });
   ipcMain.handle('outbox:send', async (_e, { id, text }) => {
     const o = (store.data.outbox || []).find((x) => x.id === id);
     if (!o || o.status === 'sent') return { ok: false, error: 'الرسالة دي مش موجودة أو اتبعتت.' };
@@ -1349,6 +1721,8 @@ function registerIpc() {
     try {
       await wa.send({ chat: o.chat, phone: o.phone, text: o.text });
       o.status = 'sent'; o.sentAt = Date.now(); o.error = '';
+      const fu = o.followupId && (store.data.followups || []).find((f) => f.id === o.followupId);
+      if (fu) { fu.status = 'sent'; fu.text = o.text; send('followups:changed', {}); }
       store.addActivity(o.charId, `بعت رسالة واتساب لـ ${o.chat || o.phone} بعد موافقتك ✅`);
     } catch (err) { o.status = 'error'; o.error = err.message; }
     store.save(); send('outbox:changed', o);
@@ -1356,8 +1730,42 @@ function registerIpc() {
   });
   ipcMain.handle('outbox:reject', (_e, id) => {
     const o = (store.data.outbox || []).find((x) => x.id === id);
-    if (o) { o.status = 'rejected'; store.save(); send('outbox:changed', o); }
+    if (o) {
+      o.status = 'rejected';
+      const fu = o.followupId && (store.data.followups || []).find((f) => f.id === o.followupId);
+      if (fu) { fu.status = 'skipped'; send('followups:changed', {}); }
+      store.save(); send('outbox:changed', o);
+    }
     return true;
+  });
+  // الفولو اب
+  ipcMain.handle('followup:add', (_e, f) => { try { return { ok: true, f: addFollowup({ charId: 'mohra', ...f }) }; } catch (e) { return { ok: false, error: e.message }; } });
+  ipcMain.handle('followup:update', (_e, { id, patch }) => {
+    const f = (store.data.followups || []).find((x) => x.id === id);
+    if (!f) return false;
+    if (patch.text !== undefined) f.text = String(patch.text);
+    if (patch.when) { const d = new Date(patch.when); if (!isNaN(d)) f.when = d.getTime(); }
+    if (patch.status === 'skipped' || patch.status === 'scheduled') f.status = patch.status;
+    store.save(); send('followups:changed', {});
+    return true;
+  });
+  ipcMain.handle('followup:remove', (_e, id) => { store.data.followups = (store.data.followups || []).filter((x) => x.id !== id); store.save(); send('followups:changed', {}); return true; });
+  ipcMain.handle('followup:now', (_e, id) => { const f = (store.data.followups || []).find((x) => x.id === id && x.status === 'scheduled'); if (f) queueFollowup(f); return !!f; });
+  ipcMain.handle('tone:get', (_e, id) => ({ text: toneOf(id || 'mohra'), isDefault: !(store.data.waTone || {})[id || 'mohra'] }));
+  ipcMain.handle('tone:save', (_e, { id, text }) => { store.data.waTone = store.data.waTone || {}; store.data.waTone[id || 'mohra'] = String(text || '').trim().slice(0, 6000); store.save(); return true; });
+  // محمود والفلوس
+  ipcMain.handle('collect:check', () => checkCollections({ manual: true }));
+  ipcMain.handle('collect:answer', (_e, { id, yes, chat }) => {
+    const c = (store.data.collects || []).find((x) => x.id === id);
+    if (!c || c.status !== 'ask') return { ok: false };
+    if (!yes) { c.status = 'skipped'; store.save(); send('collects:changed', {}); store.addActivity('mahmoud', `مش هيكلم ${c.client || c.name} دلوقتي (حسب كلامك)`); return { ok: true }; }
+    const target = String(chat || c.phone || c.client || '').trim();
+    if (!target) return { ok: false, error: 'اكتب اسم الشات في الواتساب أو رقم التليفون.' };
+    const isPhone = /^[+\d\s-]{8,}$/.test(target);
+    queueOutbox({ charId: 'mahmoud', chat: isPhone ? '' : target, phone: isPhone ? target : '', text: COLLECT_MSG(c), why: `💰 ${c.reason}`, collectId: c.id });
+    c.status = 'drafted'; c.target = target; store.save(); send('collects:changed', {});
+    store.addActivity('mahmoud', `جهّز رسالة تذكير بالفلوس لـ ${c.client || c.name} ومستني موافقتك`);
+    return { ok: true };
   });
   ipcMain.handle('approval:remove', (_e, id) => { store.data.approvals = (store.data.approvals || []).filter((a) => a.id !== id); store.save(); return true; });
 
@@ -1439,8 +1847,14 @@ function registerIpc() {
     if (s.engine === 'api' || s.engine === 'subscription') cur.engine = s.engine;
     if (s.notifications !== undefined) cur.notifications = !!s.notifications;
     if (s.morningBrief !== undefined) cur.morningBrief = !!s.morningBrief;
+    if (s.dailyPost !== undefined) cur.dailyPost = !!s.dailyPost;
+    if (s.monthlyPlan !== undefined) cur.monthlyPlan = !!s.monthlyPlan;
     if (s.voiceReplies !== undefined) cur.voiceReplies = !!s.voiceReplies;
-    if (s.voiceModel !== undefined && VOICE_MODELS[s.voiceModel]) { cur.voiceModel = s.voiceModel; voice?.setModel(s.voiceModel); }
+    if (s.voiceModel === 'azure') cur.sttEngine = 'azure';
+    else if (s.voiceModel !== undefined && VOICE_MODELS[s.voiceModel]) { cur.sttEngine = 'whisper'; cur.voiceModel = s.voiceModel; voice?.setModel(s.voiceModel); }
+    if (s.azureKey) setAzureKey(String(s.azureKey).trim());
+    if (s.clearAzure) setAzureKey('');
+    if (s.azureRegion !== undefined) cur.azureRegion = String(s.azureRegion).trim().toLowerCase().replace(/[^a-z0-9]/g, '');
     if (s.claudePath !== undefined) { cur.claudePath = String(s.claudePath).trim(); cliCache = null; }
     store.saveNow();
     return publicState();
@@ -1511,13 +1925,20 @@ function registerIpc() {
     }
   });
   // المايك اتداس أو المكالمة اتفتحت: نجهّز فهم الكلام وإسلام لسه بيتكلم
-  ipcMain.handle('voice:prepare', () => { voice.load().catch(() => {}); return true; });
+  ipcMain.handle('voice:prepare', () => { if (!useAzure()) voice.load().catch(() => {}); return true; });
+  // تجربة Azure بثانية سكوت + نغمة: لو المفتاح والمنطقة صح بيرجع Success أو NoMatch
+  ipcMain.handle('azure:test', async (_e, { key, region } = {}) => {
+    const k = String(key || getAzureKey() || '').trim(); const r = String(region || store.data.settings.azureRegion || '').trim().toLowerCase();
+    if (!k || !r) return { ok: false, error: 'حط المفتاح والمنطقة الأول.' };
+    const pcm = new Float32Array(16000); for (let i = 0; i < pcm.length; i++) pcm[i] = 0.05 * Math.sin(i / 8);
+    try { await azureStt.transcribe(pcm, { key: k, region: r }); return { ok: true }; } catch (e) { return { ok: false, error: e.message }; }
+  });
   ipcMain.handle('voice:transcribe', async (_e, audio) => {
     try {
       const data = audio instanceof Float32Array ? audio : new Float32Array(audio);
       if (data.length < 1600) return { ok: false, error: 'التسجيل قصير قوي، اتكلم تاني.' };
-      const text = await voice.transcribe(data);
-      return { ok: true, text, ms: voice.lastMs, device: voice.device };
+      const text = await stt(data);
+      return { ok: true, text, ms: lastStt.ms, device: lastStt.engine === 'azure' ? 'azure' : voice.device, note: lastStt.fallback ? `Azure ما اشتغلش: ${lastStt.fallback}` : '' };
     } catch (err) {
       const net = /fetch failed|ENOTFOUND|ECONN|network|getaddrinfo/i.test(String(err.message));
       return { ok: false, error: net ? 'أول مرة المايك محتاج إنترنت علشان ينزّل ملف التعرّف على الصوت (مرة واحدة بس). اتأكد إن النت شغال وجرب تاني.' : `المايك مش شغال: ${err.message}` };
@@ -1673,7 +2094,7 @@ app.whenReady().then(() => {
     getToken: getTgToken,
     log: (t) => store.addActivity('boussy', t),
     onText: (text) => telegramText(text),
-    onVoice: async (buf) => voice.transcribe(await decodeToPcm(buf)),
+    onVoice: async (buf) => stt(await decodeToPcm(buf)),
     onFile: async (p, name, caption) => {
       const f = library.add(p, { category: 'other', note: caption || 'اتبعت من تليجرام' });
       send('library:changed', {});
@@ -1687,6 +2108,25 @@ app.whenReady().then(() => {
     },
   });
   tg.start();
+  for (const id of TG_BOTS) {
+    const c = CHARACTERS.find((x) => x.id === id);
+    tgBots[id] = new Telegram({
+      store,
+      getCfg: () => tgCfgOf(id),
+      getToken: () => getTgToken(id),
+      charName: c?.name || id,
+      trustChat: () => store.data.telegram?.chatId || null,
+      log: (t) => store.addActivity(id, t),
+      onText: (text) => telegramText(text, id),
+      onVoice: async (buf) => stt(await decodeToPcm(buf)),
+      onFile: async (p, name, caption) => {
+        library.add(p, { category: 'other', note: caption || `اتبعت لـ${c?.name || id} من تليجرام` });
+        send('library:changed', {});
+        return charTelegram(id, `بعتلك ملف "${name}" في ملفات الشركة${caption ? `: ${caption}` : ''}. بص عليه.`);
+      },
+    });
+    tgBots[id].start();
+  }
   wa = new WhatsApp({ icon: path.join(__dirname, 'assets', 'icon.png') });
   if (store.data.settings.waOn) setTimeout(() => wa.ensure(false), 4000); // نفتح الجلسة في الخلفية علشان تفضل شغالة
   brain = new Brain({ store, getApiKey, getClaudeCli, characters: CHARACTERS, onToolEvent, library, projects, accounts, boq });

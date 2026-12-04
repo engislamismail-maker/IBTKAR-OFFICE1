@@ -28,7 +28,7 @@ function summarize(state) {
     const key = [p.name, p.location].filter(Boolean);
     const spent = (state.expenses || []).filter((e) => key.includes(e.project)).reduce((a, e) => a + num(e.amount), 0);
     const income = (state.income || []).filter((e) => key.includes(e.project)).reduce((a, e) => a + num(e.amount), 0);
-    return { name: p.name || p.location || '—', client: p.client || '', contract: Math.round(t.grand), paid: Math.round(t.paid), remaining: Math.round(t.remaining), spent: Math.round(spent), income: Math.round(income) };
+    return { name: p.name || p.location || '—', client: p.client || '', phone: p.phone || p.clientPhone || p.mobile || '', contract: Math.round(t.grand), paid: Math.round(t.paid), remaining: Math.round(t.remaining), spent: Math.round(spent), income: Math.round(income) };
   });
   const owes = projects.filter((p) => p.remaining > 0).sort((a, b) => b.remaining - a.remaining);
   const incMonth = (state.income || []).filter((x) => sameMonth(x.date, now));
@@ -36,7 +36,7 @@ function summarize(state) {
   const byProject = {};
   for (const e of expMonth) byProject[e.project || 'عام'] = (byProject[e.project || 'عام'] || 0) + num(e.amount);
   const reminders = (state.paymentReminders || []).filter((r) => !r.dismissed)
-    .map((r) => ({ type: r.type, person: r.personName, amount: num(r.amount), due: r.dueDate, note: r.note || '' }))
+    .map((r) => ({ type: r.type, person: r.personName, phone: r.phone || r.personPhone || '', amount: num(r.amount), due: r.dueDate, note: r.note || '' }))
     .sort((a, b) => String(a.due).localeCompare(String(b.due)));
   const recent = [...(state.expenses || [])].sort((a, b) => String(b.date).localeCompare(String(a.date))).slice(0, 12)
     .map((e) => ({ date: e.date, amount: num(e.amount), project: e.project || '', description: e.description || '', by: e.by || '' }));

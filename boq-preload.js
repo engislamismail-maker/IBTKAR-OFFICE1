@@ -23,5 +23,6 @@ contextBridge.exposeInMainWorld('boq', {
   rename: (kind, id, name) => ipcRenderer.invoke('boq:rename', { kind, id, name }),
   remove: (kind, id) => ipcRenderer.invoke('boq:remove', { kind, id }),
   print: () => ipcRenderer.invoke('boq:print'),
+  quote: () => ipcRenderer.invoke('boq:quote'),
 });
 window.addEventListener('beforeunload', () => { if (pending) ipcRenderer.send('boq:save', { id: fixedId || '', data: pending }); });

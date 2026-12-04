@@ -17,6 +17,8 @@ const DEFAULTS = {
     notifications: true, // إشعارات الويندوز
     voiceReplies: true,  // الشخصية تقرا ردها بصوتها في الشات
     morningBrief: true,  // صباح الخير من بوسي أول ما المكتب يفتح
+    dailyPost: true,     // كيرو يجهز بوست كل يوم الصبح
+    monthlyPlan: true,   // كيرو يعمل استراتيجية أول كل شهر
   },
   chars: {},     // id -> { rules: [], skills: {}, emotion }
   chats: {},     // id -> [ { role, text, at, files } ]
@@ -24,8 +26,12 @@ const DEFAULTS = {
   briefs: {},    // 'YYYY-MM-DD' -> true (صباح الخير اتقال)
   group: [],     // جروب ابتكار: [ { who: 'islam' | charId, text, at, files } ]
   tasks: [],
+  events: [],    // كالندر الشركة: { id, title, at, kind, members, notes, by, status: ok|proposed|rejected }
   meetings: [],  // أوضة الاجتماعات: { id, kind: team|one, members, topic, log: [{ who, text, at }], status, minutes }
   outbox: [],    // رسايل واتساب مستنية موافقة إسلام: { id, charId, chat, phone, text, status: pending|sending|sent|error|rejected }
+  followups: [], // فولو اب مهرة: { id, charId, chat, phone, when, text, why, status: scheduled|queued|sent|skipped, outboxId }
+  collects: [],  // محمود والفلوس المتأخرة: { id, key, name, client, phone, amount, reason, status: ask|drafted|skipped, at }
+  waTone: {},    // دليل أسلوب الواتساب لكل موظف: { mohra: '...' }
   approvals: [], // #بوست و #ابروف: { id, kind: 'post'|'approve', charId, text, at }
   reports: [],   // { date, text, at }
   spend: {},     // 'YYYY-MM-DD' -> usd

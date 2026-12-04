@@ -195,6 +195,17 @@ const WA_RULES = [
   '- ما تبعتش لحد إسلام ما طلبش يتبعتله، وما تبعتش أسعار أو خصومات أو مواعيد غير اللي إسلام قالها.',
 ];
 
+const TONE_DEFAULT = [
+  '- ابدئي بـ"أهلًا يا أستاذ/يا مدام + الاسم" أو "مساء الخير"، ومن غير "عزيزي العميل".',
+  '- مصري محترم وبسيط، جمل قصيرة، من غير رسمي زيادة ومن غير دلع.',
+  '- إيموجي واحد بالكتير (🤍 أو 🙏).',
+  '- أول رسالة لعميل جديد: عرّفي نفسك "مهرة من ابتكار للتصميم والتشطيب".',
+  '- ما تديش أسعار نهائية في الشات: الباشمهندس إسلام بيبعت عرض السعر بعد المعاينة.',
+  '- المعاينة: اقترحي ميعادين يختار منهم.',
+  '- اختمي بسؤال واضح للخطوة الجاية.',
+  '- الفولو اب: بعد يومين من آخر رسالة ما اتردش عليها، وبعدها بأسبوع، وبعدها خلاص (مش أكتر من ٣ مرات).',
+].join('\n');
+
 function agentRules(charId, ws) {
   const common = [
     '## إنت دلوقتي شغال بجد على كمبيوتر المكتب، زي أي موظف حقيقي',
@@ -210,6 +221,10 @@ function agentRules(charId, ws) {
     '- أي حاجة مهمة تعرفها وتنفع بعد كده (اسم عميل وتفاصيل مشروعه، ذوق إسلام، قرار اتاخد، سعر اتفقنا عليه، حاجة اتعلمتها من غلطة) اكتبها في دفترك بـ Edit في نفس الشغل، في السكشن المناسب وفي سطر واحد بتاريخ النهارده.',
     '- المعلومات اللي تهم الفريق كله (عملاء، مشاريع، قرارات الشركة) اكتبها في دفتر الشركة. ما تمسحش كلام غيرك منه، وحدّث السطر القديم بدل ما تكرره.',
     '- ما تكتبش كلام الشات كله، ولا باسوردات أو أرقام حسابات.',
+    '## المشاريع وخطة العمل',
+    '- project_list بتوريك المشاريع وخطة عمل كل مشروع (البند، المرحلة، المسؤول، الحالة). لو إسلام طلب خطة لمشروع حطها بـ project_plan_add.',
+    '## كالندر الشركة',
+    `- النهارده ${new Date().toLocaleDateString('ar-EG', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}. calendar_list تشوف المواعيد، وcalendar_add تقترح ميعاد (اجتماع، معاينة، تسليم، مكالمة، نشر) وإسلام بيوافق عليه من لوحة الشغل.`,
   ];
   const per = {
     kareem: [
@@ -234,7 +249,7 @@ function agentRules(charId, ws) {
       '- لو إسلام بعت صور: افتحها وشوفها كويس قبل ما تكتب أو تصمم.',
       '- البوستات والكابشن والهاشتاجات وخطط المحتوى: اكتبها جاهزة للنشر. التصميم والفيديو هيبقى عندك أدوات ليهم قريب.',
     ],
-    mohra: ['## شغلك في خدمة العملاء', '- ردود العملاء تكتبها جاهزة يتبعت زي ما هو، بأدب ومصري واضح.', '- لو إسلام قالك "شوفي الواتساب": اقري الشاتات اللي فيها رسايل جديدة، ولخصله كل عميل في سطر، وجهزي رد لكل واحد بـ wa_send. المعاينات تقترحي ميعاد وتستني موافقته.', ...WA_RULES],
+    mohra: ['## شغلك في خدمة العملاء', '- الفولو اب: لما تجهزي رد لعميل أو عميل ما ردش، حطي متابعة في ميعادها بـ followup_add (الشات أو الرقم، الميعاد، الرسالة جاهزة، وسبب في سطر) حسب دليل الأسلوب. followup_list تشوفي الجدول. ما تحطيش متابعة مكررة لنفس العميل في نفس اليوم.', '- ردود العملاء تكتبها جاهزة يتبعت زي ما هو، بأدب ومصري واضح.', '- لو إسلام قالك "شوفي الواتساب": اقري الشاتات اللي فيها رسايل جديدة، ولخصله كل عميل في سطر، وجهزي رد لكل واحد بـ wa_send. المعاينات تقترحي ميعاد وتستني موافقته.', ...WA_RULES],
     boussy: ['## شغلك كمديرة', '- لو حاجة تخص حد في الفريق وزّعها بـ assign_task، وتابع المشاريع وحساب الكميات.'],
   }[charId] || [];
   return [...common, ...per];
@@ -582,7 +597,9 @@ class Brain {
     const state = this.store.charState(charId, char);
     const ws = this.workspace(charId);
     const mem = this.memories(charId);
-    const system = [buildSystem(char, state, Object.values(this.chars), this.ctxLines(charId)), '', ...agentRules(charId, ws), '', mem].join('\n');
+    const tone = (this.store.data.waTone || {})[charId] || (charId === 'mohra' ? TONE_DEFAULT : '');
+    const toneLines = tone ? ['', '## دليل أسلوب الواتساب (اتفقت عليه مع إسلام، التزم بيه في أي رسالة لعميل)', tone] : [];
+    const system = [buildSystem(char, state, Object.values(this.chars), this.ctxLines(charId)), '', ...agentRules(charId, ws), ...toneLines, '', mem].join('\n');
     opts = { ...opts, addDirs: [...(opts.addDirs || []), path.join(path.dirname(ws), '_shared')] };
     const work = path.join(this.store.dir, 'claude-work');
     fs.mkdirSync(work, { recursive: true });
@@ -613,7 +630,7 @@ class Brain {
       const sid = resumeId || (useSession ? crypto.randomUUID() : '');
       const tools = ['Read', 'Write', 'Edit', 'Glob', 'Grep', 'WebSearch', 'WebFetch'];
       const allowed = [...tools, 'mcp__ibtkar_office', 'mcp__ibtkar_cad',
-        ...['save_rule', 'assign_task', 'boq_list', 'boq_template', 'boq_get', 'boq_save', 'wa_chats', 'wa_read', 'wa_send'].map((t) => `mcp__ibtkar_office__${t}`),
+        ...['save_rule', 'assign_task', 'boq_list', 'boq_template', 'boq_get', 'boq_save', 'wa_chats', 'wa_read', 'wa_send', 'calendar_list', 'calendar_add', 'project_list', 'project_plan_add', 'followup_add', 'followup_list'].map((t) => `mcp__ibtkar_office__${t}`),
         ...['cad_status', 'autocad_info', 'autocad_takeoff', 'autocad_lisp', 'autocad_screenshot', 'sketchup_info', 'sketchup_ruby', 'sketchup_screenshot'].map((t) => `mcp__ibtkar_cad__${t}`)];
       const dirs = [...new Set([ws, ...(opts.addDirs || []), ...files.map((f) => path.dirname(f.readPath || f.path))])].filter((d) => d && fs.existsSync(d));
       const args = [
@@ -975,6 +992,8 @@ class Brain {
     if (info.errors.length) lines.push(`- تاسكات اتعطلت ومحتاجة تتعاد: ${info.errors.join('، ')}`);
     if (info.files?.length) lines.push(`- آخر ملفات إسلام رفعها: ${info.files.join('، ')}`);
     if (info.projectFlags?.length) lines.push(`- تنبيهات المشاريع (نبّهي إسلام عليها بوضوح): ${info.projectFlags.join('؛ ')}`);
+    if (info.calendar) lines.push(`- مواعيد النهارده في الكالندر (اذكريها بالترتيب):\n${info.calendar}`);
+    if (info.whatsapp?.length) lines.push(`- رسايل واتساب جاهزة ومستنية موافقة إسلام: ${info.whatsapp.join('، ')}`);
     if (info.lastReport) lines.push('', 'آخر تقرير يومي عملتيه (للسياق):', info.lastReport.slice(0, 1200));
     if (!info.review.length && !info.running.length && !info.errors.length) lines.push('- مفيش تاسكات مفتوحة دلوقتي، فاسألي إسلام إيه أهم حاجة عايزنا نشتغل عليها النهارده.');
     lines.push('', 'ما توزعيش تاسكات من نفسك.');
@@ -1043,4 +1062,4 @@ class Brain {
   }
 }
 
-module.exports = { Brain, MODELS, buildSystem, costOf, runCli, cliError };
+module.exports = { Brain, MODELS, buildSystem, costOf, runCli, cliError, TONE_DEFAULT };

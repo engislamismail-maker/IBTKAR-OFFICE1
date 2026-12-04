@@ -46,6 +46,7 @@ class Projects {
       stageAt: old?.stageAt || now,
       lastContact: old?.lastContact || now,
       photos: old?.photos || [],
+      plan: old?.plan || [],
       log: old?.log || [{ at: now, text: 'المشروع اتفتح' }],
       done: old?.done || false,
     };
@@ -125,6 +126,56 @@ class Projects {
     return p;
   }
 
+  // ===== خطة العمل: بنود بمرحلة ومسؤول وميعاد =====
+  find(nameOrId) {
+    const s = String(nameOrId || '').trim();
+    return this.get(s) || this.list().find((p) => p.name.trim() === s) || this.list().find((p) => s && (p.name.includes(s) || s.includes(p.name)));
+  }
+
+  addPlan(id, item, by = 'islam') {
+    const p = this.get(id);
+    if (!p || !String(item.title || '').trim()) return null;
+    if (!Array.isArray(p.plan)) p.plan = [];
+    const st = STAGES.findIndex((x) => x.key === item.stage || x.label === item.stage);
+    const it = {
+      id: `pl${Date.now()}${Math.random().toString(36).slice(2, 5)}`,
+      title: String(item.title).trim().slice(0, 160),
+      stage: st >= 0 ? st : Number.isInteger(item.stage) ? Math.max(0, Math.min(STAGES.length - 1, item.stage)) : p.stage,
+      owner: String(item.owner || '').trim(),
+      dueAt: item.dueAt || item.due ? Number(new Date(item.dueAt || item.due)) || null : null,
+      status: 'todo', taskId: null, by, at: Date.now(),
+    };
+    p.plan.push(it);
+    this.store.save();
+    return it;
+  }
+
+  updatePlan(id, itemId, patch) {
+    const p = this.get(id);
+    const it = p?.plan?.find((x) => x.id === itemId);
+    if (!it) return null;
+    for (const k of ['title', 'owner', 'status', 'taskId']) if (patch[k] !== undefined) it[k] = patch[k];
+    if (patch.stage !== undefined) it.stage = Math.max(0, Math.min(STAGES.length - 1, Number(patch.stage) || 0));
+    if (patch.dueAt !== undefined) it.dueAt = patch.dueAt ? Number(new Date(patch.dueAt)) || null : null;
+    if (patch.status === 'done') p.log.push({ at: Date.now(), text: `خلص: ${it.title}` });
+    this.store.save();
+    return it;
+  }
+
+  removePlan(id, itemId) {
+    const p = this.get(id);
+    if (!p?.plan) return;
+    p.plan = p.plan.filter((x) => x.id !== itemId);
+    this.store.save();
+  }
+
+  planText(p, names = {}) {
+    const plan = p.plan || [];
+    if (!plan.length) return 'مفيش خطة لسه.';
+    const st = { todo: 'لسه', doing: 'شغال', done: 'خلص' };
+    return plan.map((x) => `- [${st[x.status] || x.status}] ${x.title} · مرحلة ${STAGES[x.stage]?.label} · ${names[x.owner] || x.owner || 'من غير مسؤول'}${x.dueAt ? ` · ${new Date(x.dueAt).toLocaleDateString('ar-EG')}` : ''}`).join('\n');
+  }
+
   setRules(r) {
     this.store.data.projectRules = { stageDays: Math.max(1, Number(r.stageDays) || 10), contactDays: Math.max(1, Number(r.contactDays) || 5) };
     this.store.save();
@@ -139,6 +190,8 @@ class Projects {
     if (p.dueAt && now > p.dueAt) f.push({ level: 'red', text: `متأخر عن ميعاد التسليم بـ ${days(p.dueAt)} يوم` });
     else if (p.dueAt && p.dueAt - now < 3 * DAY) f.push({ level: 'amber', text: `التسليم كمان ${Math.max(0, Math.ceil((p.dueAt - now) / DAY))} يوم` });
     if (days(p.stageAt) >= r.stageDays) f.push({ level: 'amber', text: `واقف في مرحلة ${STAGES[p.stage].label} من ${days(p.stageAt)} يوم` });
+    const late = (p.plan || []).filter((x) => x.status !== 'done' && x.dueAt && now > x.dueAt + DAY);
+    if (late.length) f.push({ level: 'amber', text: `${late.length} بند في الخطة عدّى ميعاده (${late.slice(0, 2).map((x) => x.title).join('، ')})` });
     if (days(p.lastContact) >= r.contactDays) f.push({ level: 'amber', text: `محدش كلّم العميل من ${days(p.lastContact)} يوم` });
     return f;
   }

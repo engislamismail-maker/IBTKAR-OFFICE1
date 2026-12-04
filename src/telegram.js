@@ -7,8 +7,13 @@ const API = process.env.IBTKAR_TG_API || 'https://api.telegram.org';
 
 class Telegram {
   // handlers: { onText(text, who) => reply, onVoice(buffer) => text, onFile(localPath, name, caption) => reply, getToken, store, log }
-  constructor({ store, getToken, onText, onVoice, onFile, log }) {
+  // getCfg: مكان إعدادات البوت ده (بوسي في store.data.telegram، والباقي في store.data.tgBots[id])
+  // trustChat: لو إسلام رابط بوت بوسي، أي بوت تاني يتربط لوحده أول ما يكلمه من نفس الحساب
+  constructor({ store, getToken, onText, onVoice, onFile, log, getCfg, charName, trustChat }) {
     this.store = store;
+    this.getCfg = getCfg;
+    this.charName = charName || 'بوسي';
+    this.trustChat = trustChat;
     this.getToken = getToken;
     this.onText = onText;
     this.onVoice = onVoice;
@@ -22,6 +27,7 @@ class Telegram {
   }
 
   get cfg() {
+    if (this.getCfg) return this.getCfg();
     if (!this.store.data.telegram) this.store.data.telegram = { chatId: null, pairCode: String(Math.floor(100000 + Math.random() * 900000)) };
     return this.store.data.telegram;
   }
@@ -107,11 +113,16 @@ class Telegram {
     const cfg = this.cfg;
     // الربط: أول مرة لازم الكود اللي في البرنامج
     if (!cfg.chatId) {
-      if (text.replace(/^\/start\s*/, '').trim() === cfg.pairCode) {
+      const trusted = this.trustChat && chat && this.trustChat() === chat;
+      if (trusted || text.replace(/^\/start\s*/, '').trim() === cfg.pairCode) {
         cfg.chatId = chat;
         cfg.name = [m.from?.first_name, m.from?.last_name].filter(Boolean).join(' ');
         this.store.save();
-        await this.call('sendMessage', { chat_id: chat, text: 'أهلًا يا باشمهندس 🤍 أنا بوسي. البوت اتربط بتليفونك، وأي حاجة تكتبها هنا هتوصل المكتب.\n\nتقدر تكلم أي حد بإنك تبدأ باسمه، زي: "كيرو فكرة بوست للجمعة".\nوتبعت صور أو ملفات أو فويس.' });
+        const hi = this.getCfg
+          ? `أهلًا يا باشمهندس 🤍 أنا ${this.charName}. ده الشات بتاعي، أي حاجة تكتبها هنا هتوصلني على طول.\nتقدر تبعت صور أو ملفات أو فويس.`
+          : 'أهلًا يا باشمهندس 🤍 أنا بوسي. البوت اتربط بتليفونك، وأي حاجة تكتبها هنا هتوصل المكتب.\n\nتقدر تكلم أي حد بإنك تبدأ باسمه، زي: "كيرو فكرة بوست للجمعة".\nوتبعت صور أو ملفات أو فويس.';
+        await this.call('sendMessage', { chat_id: chat, text: hi });
+        if (trusted && text && !/^\/start/.test(text)) await this.send(await this.onText(text));
         return;
       }
       await this.call('sendMessage', { chat_id: chat, text: 'البوت ده خاص بمكتب ابتكار. ابعت كود الربط اللي ظاهر في إعدادات البرنامج.' });

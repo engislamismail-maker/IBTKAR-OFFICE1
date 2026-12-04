@@ -34,6 +34,12 @@ contextBridge.exposeInMainWorld('office', {
   projectsAddPhotos: invoke('projects:addPhotos'),
   projectsRemovePhoto: invoke('projects:removePhoto'),
   projectsOpenPhoto: invoke('projects:openPhoto'),
+  projectsExtras: invoke('projects:extras'),
+  projectsPlanAdd: invoke('projects:planAdd'),
+  projectsPlanUpdate: invoke('projects:planUpdate'),
+  projectsPlanRemove: invoke('projects:planRemove'),
+  projectsPlanTask: invoke('projects:planTask'),
+  projectsPlanAi: invoke('projects:planAi'),
   quotesState: invoke('quotes:state'),
   quotesPrices: invoke('quotes:prices'),
   quotesDelete: invoke('quotes:delete'),
@@ -49,6 +55,20 @@ contextBridge.exposeInMainWorld('office', {
   addApproval: invoke('approval:add'),
   removeApproval: invoke('approval:remove'),
   waShow: invoke('wa:show'),
+  pcStatus: invoke('pc:status'),
+  azureTest: invoke('azure:test'),
+  followupAdd: invoke('followup:add'),
+  followupUpdate: invoke('followup:update'),
+  followupRemove: invoke('followup:remove'),
+  followupNow: invoke('followup:now'),
+  toneGet: invoke('tone:get'),
+  toneSave: invoke('tone:save'),
+  collectCheck: invoke('collect:check'),
+  collectAnswer: invoke('collect:answer'),
+  pcOpen: invoke('pc:open'),
+  addEvent: invoke('event:add'),
+  updateEvent: invoke('event:update'),
+  removeEvent: invoke('event:remove'),
   meetingList: invoke('meeting:list'),
   meetingGet: invoke('meeting:get'),
   meetingStart: invoke('meeting:start'),
@@ -102,7 +122,7 @@ contextBridge.exposeInMainWorld('office', {
   cadOpen: invoke('cad:open'),
   addActivity: invoke('activity:add'),
   on: (channel, fn) => {
-    const allowed = ['tasks:changed', 'char:busy', 'rules:changed', 'report:new', 'voice:progress', 'group:msg', 'group:typing', 'library:changed', 'chat:delta', 'reviews:changed', 'moods:changed', 'cad:event', 'chat:step', 'update:state', 'approvals:changed', 'outbox:changed', 'meeting:msg', 'meeting:typing'];
+    const allowed = ['tasks:changed', 'char:busy', 'rules:changed', 'report:new', 'voice:progress', 'group:msg', 'group:typing', 'library:changed', 'chat:delta', 'reviews:changed', 'moods:changed', 'cad:event', 'chat:step', 'update:state', 'approvals:changed', 'outbox:changed', 'meeting:msg', 'meeting:typing', 'events:changed', 'event:due', 'quote:open', 'projects:changed', 'followups:changed', 'collects:changed'];
     if (!allowed.includes(channel)) return;
     ipcRenderer.on(channel, (_e, payload) => fn(payload));
   },

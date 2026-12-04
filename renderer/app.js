@@ -105,7 +105,11 @@ function placeToken(el, c, p) {
 }
 function moveTo(id, p) {
   if (is3D()) { Office3D.moveTo(id, p); return; }
-  const c = byId(id); const el = tokenEl(id); if (c && el) placeToken(el, c, p);
+  const c = byId(id); const el = tokenEl(id);
+  if (!c || !el) return;
+  placeToken(el, c, p);
+  el.classList.add('walking'); clearTimeout(el._walkT);
+  el._walkT = setTimeout(() => el.classList.remove('walking'), 2500);
 }
 function goHome(id) { const c = byId(id); if (c) moveTo(id, is3D() ? home3(c) : c.pos); }
 function posOf(c) { return is3D() ? home3(c) : c.pos; }
@@ -340,12 +344,15 @@ function renderDrawer() {
   const c = byId(selected);
   if (!c) return;
   const tabs = c.real
-    ? [['chat', 'الشات'], ['tasks', 'التاسكات'], ['rules', 'دليل الشغل'], ['control', 'المهارات والمزاج'], ['about', 'الشخصية']]
+    ? [['chat', 'الشات'], ['tasks', tasksLabel(c.id)], ['rules', 'دليل الشغل'], ['control', 'المهارات والمزاج'], ['about', 'الشخصية']]
     : [['chat', 'الشات'], ['about', 'الشخصية']];
   if (c.id === 'ziko') tabs.splice(1, 0, ['hr', '📁 ملفات الموظفين']);
   if (c.id === 'kareem') tabs.splice(1, 0, ['pc', '🖥️ على الكمبيوتر'], ['review', '📐 مراجعة اللوح']);
   if (c.id === 'sarah') tabs.splice(1, 0, ['mood', '🎨 أفكار ومود بورد']);
   if (c.id === 'mahmoud') tabs.splice(1, 0, ['money', '💰 حسابات التطبيق']);
+  if (c.id === 'mohra') tabs.splice(1, 0, ['wa', '💬 الواتساب والفولو اب']);
+  const ti = tabs.findIndex(([k]) => k === 'tasks');
+  if (ti > 1) tabs.splice(1, 0, ...tabs.splice(ti, 1)); // التاسكات دايمًا جنب الشات
   if (!tabs.some(([k]) => k === tab)) tab = tabs[0][0];
   $('#drawerBody').innerHTML = `
     <div class="profile">
@@ -359,7 +366,7 @@ function renderDrawer() {
     <div class="tabs">${tabs.map(([k, l]) => `<button data-tab="${k}" class="${k === tab ? 'active' : ''}">${l}</button>`).join('')}</div>
     <div id="pane" class="tabpane ${tab === 'chat' ? 'chat' : ''}"></div>`;
   $('#drawerBody').querySelectorAll('.tabs button').forEach((b) => b.addEventListener('click', () => { tab = b.dataset.tab; renderDrawer(); }));
-  ({ chat: paneChat, tasks: paneTasks, rules: paneRules, control: paneControl, about: paneAbout, hr: paneHr, review: paneReview, pc: panePc, mood: paneMood, money: paneMoney })[tab](c, $('#pane'));
+  ({ chat: paneChat, tasks: paneTasks, rules: paneRules, control: paneControl, about: paneAbout, hr: paneHr, review: paneReview, pc: panePc, mood: paneMood, money: paneMoney, wa: paneWa })[tab](c, $('#pane'));
 }
 
 // ===== جروب ابتكار =====
@@ -568,6 +575,7 @@ async function toggleMic(btn, input) {
   btn.textContent = '⏳ بكتب كلامك...';
   try {
     const r = await office.transcribe(audio);
+    if (r?.note) toast(r.note, 6000);
     if (r.ok && r.text) {
       input.value = (input.value ? `${input.value.trimEnd()} ` : '') + r.text;
       input.focus();
@@ -805,7 +813,7 @@ function taskCard(t, withOwner = false) {
   return `
     <div class="card" data-task="${t.id}">
       <h4>${withOwner ? `${esc(c?.name)}: ` : ''}${esc(t.title)} <span class="st ${t.status}">${STATUS[t.status] || t.status}</span></h4>
-      <div class="meta">${t.by === 'boussy' ? 'من بوسي' : 'منك'} · ${when}${t.files?.length ? ` · 📎 ${t.files.length}` : ''}${t.feedback?.length ? ` · ملاحظات: ${t.feedback.length}` : ''}</div>
+      <div class="meta">${TASK_FROM[t.from] || (t.by === 'boussy' ? '🤖 من بوسي' : '✍️ منك')} · ${when}${t.files?.length ? ` · 📎 ${t.files.length}` : ''}${t.feedback?.length ? ` · ملاحظات: ${t.feedback.length}` : ''}</div>
       ${t.details ? `<div class="hint" style="margin-top:4px">${esc(t.details).replace(/\n/g, '<br/>')}</div>` : ''}
       ${t.status === 'error' ? `<div class="msg err" style="margin-top:6px">${esc(t.error || '')}</div>` : ''}
       ${t.result ? `<div class="result">${md(t.result)}</div>` : ''}
@@ -852,10 +860,21 @@ function wireTaskButtons(root, after) {
   });
 }
 
+const TASK_FROM = { manual: '✍️ منك', chat: '💬 من الشات (#تاسك)', meeting: '🪑 من اجتماع', boussy: '🤖 بوسي وزعته', schedule: '⏰ شغل مجدول' };
+function tasksLabel(id) {
+  const open = S.tasks.filter((t) => t.charId === id && (t.status === 'running' || t.status === 'review')).length;
+  return `📋 التاسكات${open ? ` <span class="tcount">${open}</span>` : ''}`;
+}
+let paneTaskFilter = 'all';
 function paneTasks(c, pane) {
   const mine = S.tasks.filter((t) => t.charId === c.id).sort((a, b) => b.createdAt - a.createdAt);
+  const F = { all: ['الكل', () => true], running: ['⏳ شغال', (t) => t.status === 'running'], review: ['🔔 مستني موافقتك', (t) => t.status === 'review'], approved: ['✅ خلص', (t) => t.status === 'approved'], error: ['⚠️ اتعطل', (t) => t.status === 'error'] };
+  if (!F[paneTaskFilter]) paneTaskFilter = 'all';
+  const shown = mine.filter(F[paneTaskFilter][1]);
   pane.innerHTML = `
-    <div class="card">
+    <div class="tfilters">${Object.entries(F).map(([k, [l, fn]]) => { const n = mine.filter(fn).length; return k !== 'all' && !n ? '' : `<button data-tf="${k}" class="${k === paneTaskFilter ? 'cur' : ''}">${l} <small>${n}</small></button>`; }).join('')}
+      <span class="spacer"></span><button class="btn primary small" id="tNewBtn">➕ تاسك جديد</button></div>
+    <div class="card" id="tNew" hidden>
       <label class="field"><span>تاسك جديد لـ${esc(c.name)}</span><input id="tTitle" placeholder="العنوان، مثلًا: راجع لوحة المطبخ ده" /></label>
       <label class="field"><span>التفاصيل والمطلوب بالظبط</span><textarea id="tDetails" rows="4"></textarea></label>
       <div class="chips" id="chips"></div>
@@ -865,7 +884,9 @@ function paneTasks(c, pane) {
         <button class="btn primary" id="tCreate">ابدأ التاسك</button>
       </div>
     </div>
-    ${mine.length ? mine.map((t) => taskCard(t)).join('') : '<div class="empty">مفيش تاسكات لسه.</div>'}`;
+    ${shown.length ? shown.map((t) => taskCard(t)).join('') : `<div class="empty">${mine.length ? 'مفيش تاسكات هنا.' : `مفيش تاسكات لسه. التاسكات بتنزل هنا من الشات (#تاسك)، والاجتماعات، وبوسي، أو دوس "تاسك جديد".`}</div>`}`;
+  pane.querySelectorAll('[data-tf]').forEach((b) => b.addEventListener('click', () => { paneTaskFilter = b.dataset.tf; paneTasks(c, pane); }));
+  $('#tNewBtn').addEventListener('click', () => { $('#tNew').hidden = !$('#tNew').hidden; if (!$('#tNew').hidden) $('#tTitle').focus(); });
   renderChips();
   $('#attach')?.addEventListener('click', async () => { pendingFiles.push(...await office.pickFiles()); renderChips(); });
   $('#tCreate').addEventListener('click', async () => {
@@ -1026,6 +1047,60 @@ function openCv(id, editing = false) {
 }
 
 // ===== محمود: حسابات تطبيق ابتكار =====
+function collectsHtml() {
+  const L = (S.collects || []).slice().reverse().slice(0, 12);
+  if (!L.length) return '';
+  const st = { ask: '🔔 مستني ردك', drafted: '✍️ الرسالة اتجهزت', skipped: '✕ قلت لأ' };
+  return `<h3 class="sec">💬 تذكيرات الفلوس</h3><ul class="plain">${L.map((c) => `<li>${st[c.status] || c.status} · <b>${esc(c.client || c.name)}</b> ${egp(c.amount)} <small class="muted">${esc(c.reason)}</small></li>`).join('')}</ul>`;
+}
+
+// --- مهرة: دليل الأسلوب وجدول الفولو اب ---
+const FU_ST = { scheduled: '🕒 متجدول', queued: '🔔 مستني موافقتك', sent: '✅ اتبعت', skipped: '✕ اتلغى' };
+async function paneWa(c, pane) {
+  const tone = await office.toneGet(c.id);
+  if (!pane.isConnected) return;
+  const fus = (S.followups || []).filter((f) => f.charId === c.id).sort((a, b) => a.when - b.when);
+  const next = fus.filter((f) => f.status === 'scheduled' || f.status === 'queued');
+  const past = fus.filter((f) => f.status === 'sent' || f.status === 'skipped').slice(-15).reverse();
+  const when = (t) => new Date(t).toLocaleString('ar-EG', { weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
+  const row = (f) => `<tr data-fu="${f.id}" class="${f.status}"><td><small>${when(f.when)}</small></td><td><b>${esc(f.chat || f.phone)}</b>${f.why ? `<div class="muted">${esc(f.why)}</div>` : ''}</td><td class="fu-text">${esc(f.text).replace(/\n/g, '<br>')}</td><td><small>${FU_ST[f.status] || f.status}</small></td>
+    <td class="pl-act">${f.status === 'scheduled' ? '<button class="btn small ghost" data-fua="now" title="جهزها دلوقتي">⏩</button><button class="btn small ghost" data-fua="skip" title="إلغاء">✕</button>' : f.status === 'skipped' ? '<button class="x" data-fua="del" title="مسح">🗑️</button>' : ''}</td></tr>`;
+  const tmr = new Date(Date.now() + 2 * 864e5); tmr.setHours(11, 0, 0, 0);
+  const loc = new Date(tmr.getTime() - tmr.getTimezoneOffset() * 6e4).toISOString().slice(0, 16);
+  pane.innerHTML = `
+    <div class="card">
+      <h4>🗣️ دليل أسلوب ${esc(c.name)} على الواتساب ${tone.isDefault ? '<small class="muted">(المقترح، عدّله زي ما تحب)</small>' : ''}</h4>
+      <p class="hint">${esc(c.name)} بتلتزم بالكلام ده في أي رسالة لعميل. كل سطر قاعدة.</p>
+      <textarea id="toneText" rows="8">${esc(tone.text)}</textarea>
+      <div class="btns"><span class="spacer"></span><button class="btn primary small" id="toneSave">حفظ الأسلوب</button></div>
+    </div>
+    <h3 class="sec">🔁 جدول الفولو اب (${next.length})</h3>
+    <p class="hint">${esc(c.name)} بتحط المتابعات هنا. في ميعاد كل واحدة الرسالة بتطلعلك في "محتاج موافقتك" تعدّلها وتبعتها، عمرها ما بتتبعت لوحدها.</p>
+    ${next.length ? `<table class="q-table fu"><thead><tr><th>الميعاد</th><th>مين</th><th>الرسالة</th><th>الحالة</th><th></th></tr></thead><tbody>${next.map(row).join('')}</tbody></table>` : '<p class="muted">مفيش متابعات جاية.</p>'}
+    <details class="card"><summary>➕ متابعة جديدة بإيدك</summary>
+      <div class="row pl-add"><input id="fuWho" placeholder="اسم الشات في الواتساب أو الرقم" style="flex:1" /><input id="fuWhen" type="datetime-local" value="${loc}" /></div>
+      <textarea id="fuText" rows="3" placeholder="الرسالة"></textarea>
+      <div class="btns"><input id="fuWhy" placeholder="السبب (اختياري)" style="flex:1" /><button class="btn small" id="fuAdd">حطها في الجدول</button></div>
+    </details>
+    ${past.length ? `<h3 class="sec">اللي فات</h3><table class="q-table fu"><tbody>${past.map(row).join('')}</tbody></table>` : ''}`;
+  $('#toneSave').addEventListener('click', async () => { await office.toneSave({ id: c.id, text: $('#toneText').value }); toast('اتحفظ ✅ مهرة هتمشي عليه'); });
+  $('#fuAdd').addEventListener('click', async () => {
+    const who = $('#fuWho').value.trim(); const text = $('#fuText').value.trim();
+    if (!who || !text) { toast('اكتب مين والرسالة'); return; }
+    const isPhone = /^[+\d\s-]{8,}$/.test(who);
+    const r = await office.followupAdd({ chat: isPhone ? '' : who, phone: isPhone ? who : '', when: $('#fuWhen').value, text, why: $('#fuWhy').value.trim() });
+    if (!r.ok) { toast(r.error, 5000); return; }
+    await reload(); renderDrawer();
+  });
+  pane.querySelectorAll('[data-fu]').forEach((tr) => tr.querySelectorAll('[data-fua]').forEach((b) => b.addEventListener('click', async () => {
+    const id = tr.dataset.fu; const a = b.dataset.fua;
+    if (a === 'now') { await office.followupNow(id); toast('طلعت في "محتاج موافقتك" 🔔'); }
+    if (a === 'skip') await office.followupUpdate({ id, patch: { status: 'skipped' } });
+    if (a === 'del') await office.followupRemove(id);
+    await reload(); renderDrawer();
+  })));
+}
+
 async function paneMoney(_c, pane) {
   const s = await office.accountsGet();
   const tiles = s ? `
@@ -1038,9 +1113,11 @@ async function paneMoney(_c, pane) {
   pane.innerHTML = `
     <div class="card">
       <p class="hint">محمود بيقرا أرقام تطبيق ابتكار بس، وعمره ما بيعدّل فيه. ${s ? `آخر سحب: ${new Date(s.at).toLocaleString('ar-EG', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}.` : ''}</p>
-      <div class="btns"><button class="btn primary" id="mnPull">🔄 اسحب آخر أرقام من التطبيق</button><button class="btn ghost small" id="mnFile">📂 من ملف JSON</button></div>
+      <div class="btns"><button class="btn primary" id="mnPull">🔄 اسحب آخر أرقام من التطبيق</button><button class="btn ghost small" id="mnFile">📂 من ملف JSON</button><button class="btn small" id="mnCollect">🔎 راجع المتأخرات والرصيد السالب</button></div>
+      <p class="hint">كل يوم الصبح محمود بيراجع لوحده، ولو حد عليه فلوس بيسألك الأول "أبعتله؟" في لوحة الشغل. لو وافقت بيجهز الرسالة، وبرضه مش بتتبعت غير لما تدوس ابعت.</p>
       <div id="mnMsg"></div>
     </div>
+    ${collectsHtml()}
     ${s ? `${tiles}
       <h3 class="sec">مين عليه فلوس (${s.owes.length})</h3>
       ${s.owes.length ? `<table class="q-table"><thead><tr><th>المشروع</th><th>العقد</th><th>دفع</th><th>باقي</th></tr></thead><tbody>${s.owes.map((p) => `<tr><td>${esc(p.name)}${p.client ? `<div class="muted">${esc(p.client)}</div>` : ''}</td><td>${egp(p.contract)}</td><td>${egp(p.paid)}</td><td><b class="neg">${egp(p.remaining)}</b></td></tr>`).join('')}</tbody></table>` : '<p class="muted">مفيش حد عليه فلوس 👌</p>'}
@@ -1050,6 +1127,12 @@ async function paneMoney(_c, pane) {
       <ul class="plain">${s.recent.map((e) => `<li><span class="muted">${new Date(e.date).toLocaleDateString('ar-EG', { day: 'numeric', month: 'short' })}</span> ${egp(e.amount)} · ${esc(e.project)}${e.description ? ` · ${esc(e.description)}` : ''}</li>`).join('') || '<li class="muted">مفيش</li>'}</ul>
       <p class="hint">تقدر تسأل محمود في الشات عن أي رقم من دول.</p>` : '<p class="muted">لسه ما سحبناش أرقام.</p>'}`;
   const msg = (t, err) => { $('#mnMsg').innerHTML = `<div class="msg ${err ? 'err' : ''}" style="margin-top:8px">${esc(t)}</div>`; };
+  $('#mnCollect').addEventListener('click', async () => {
+    const r = await office.collectCheck();
+    if (!r.ok) { msg(r.error, true); return; }
+    await reload(); toast(r.added ? `محمود لقى ${r.added} عميل عليهم فلوس، بص على لوحة الشغل 🔔` : r.open ? `فيه ${r.open} مستنيين ردك في لوحة الشغل` : 'مفيش متأخرات جديدة 👌', 6000);
+    paneMoney(_c, pane);
+  });
   $('#mnPull').addEventListener('click', async () => {
     const b = $('#mnPull'); b.disabled = true; b.textContent = '⏳ بيسحب...';
     const r = await office.accountsPull();
@@ -1370,6 +1453,8 @@ function projectDetail(id) {
       <span class="spacer"></span><button class="btn small ghost" id="pEdit">✏️ تعديل</button>
     </div>
     ${p.notes ? `<p class="hint" style="white-space:pre-line">${esc(p.notes)}</p>` : ''}
+    ${planHtml(p)}
+    <div id="pExtras"><p class="muted">بيحمّل المواعيد والحسبات والعروض...</p></div>
     <h3 class="sec">الصور (${p.photos.length})</h3>
     <div class="pphotos">${photos || '<p class="muted">لسه مفيش صور.</p>'}</div>
     <h3 class="sec">اللي حصل</h3>
@@ -1387,6 +1472,95 @@ function projectDetail(id) {
   $('#pLogAdd').addEventListener('click', () => { const t = $('#pLogText').value.trim(); if (t) upd(office.projectsLog({ id, text: t })); });
   document.querySelectorAll('[data-open]').forEach((im) => im.addEventListener('click', () => office.projectsOpenPhoto(im.dataset.open)));
   document.querySelectorAll('[data-rm]').forEach((b) => b.addEventListener('click', () => upd(office.projectsRemovePhoto({ id, path: b.dataset.rm }))));
+  wirePlan(p, upd);
+  projectExtrasFill(p);
+}
+
+// ===== خطة العمل في صفحة المشروع =====
+const PLAN_ST = { todo: '⚪ لسه', doing: '⏳ شغال', done: '✅ خلص' };
+function ownerName(o) { return byId(o)?.name || o || 'من غير مسؤول'; }
+function planHtml(p) {
+  const plan = (p.plan || []).slice().sort((a, b) => a.stage - b.stage || (a.dueAt || 9e15) - (b.dueAt || 9e15));
+  const real = S.characters.filter((c) => c.real || c.id === 'mahmoud');
+  const who = {};
+  for (const it of plan) { const w = (who[it.owner || ''] = who[it.owner || ''] || { open: 0, done: 0 }); if (it.status === 'done') w.done++; else w.open++; }
+  const whoHtml = Object.entries(who).map(([o, n]) => `<span class="pwho">${byId(o) ? `<img src="${face(o)}" alt="">` : '👷'} <b>${esc(ownerName(o))}</b> ${n.open ? `${n.open} شغال عليه` : ''}${n.open && n.done ? ' · ' : ''}${n.done ? `${n.done} خلص` : ''}</span>`).join('');
+  const done = plan.filter((x) => x.status === 'done').length;
+  const late = (x) => x.status !== 'done' && x.dueAt && Date.now() > x.dueAt + 864e5;
+  const rows = plan.map((x) => `<tr class="${x.status} ${late(x) ? 'late' : ''}">
+      <td><button class="pl-st" data-plst="${x.id}" title="غيّر الحالة">${PLAN_ST[x.status] || x.status}</button></td>
+      <td>${esc(x.title)}</td>
+      <td><small>${esc(PS.stages[x.stage]?.label || '')}</small></td>
+      <td>${byId(x.owner) ? `<img class="pl-face" src="${face(x.owner)}" alt=""> ` : ''}${esc(ownerName(x.owner))}</td>
+      <td><small>${x.dueAt ? new Date(x.dueAt).toLocaleDateString('ar-EG', { day: 'numeric', month: 'short' }) : '—'}${late(x) ? ' ⚠️' : ''}</small></td>
+      <td class="pl-act">${x.taskId ? `<small>${taskStatusOf(x.taskId)}</small>` : byId(x.owner)?.real ? `<button class="btn small ghost" data-pltask="${x.id}">📌 نزّلها تاسك</button>` : ''}<button class="x" data-pldel="${x.id}" title="مسح">✕</button></td>
+    </tr>`).join('');
+  return `<h3 class="sec">📋 خطة العمل ${plan.length ? `<small class="muted">${done} من ${plan.length} خلص</small>` : ''}</h3>
+    ${whoHtml ? `<div class="pwhos"><small class="muted">مين بيعمل إيه:</small> ${whoHtml}</div>` : ''}
+    ${plan.length ? `<table class="q-table plan"><thead><tr><th>الحالة</th><th>البند</th><th>المرحلة</th><th>المسؤول</th><th>الميعاد</th><th></th></tr></thead><tbody>${rows}</tbody></table>` : '<p class="muted">لسه مفيش خطة. ضيف بنود بإيدك أو خلّي بوسي تعملها.</p>'}
+    <div class="row pl-add">
+      <input id="plTitle" placeholder="بند جديد، مثلاً: شوب دروينج المطبخ" style="flex:2" />
+      <select id="plStage">${PS.stages.map((st, i) => `<option value="${i}" ${i === p.stage ? 'selected' : ''}>${esc(st.label)}</option>`).join('')}</select>
+      <select id="plOwner">${real.map((c) => `<option value="${c.id}">${esc(c.name)}</option>`).join('')}<option value="__other">حد من برا...</option></select>
+      <input id="plOtherName" placeholder="اسم الصنايعي أو المقاول" hidden />
+      <input id="plDue" type="date" />
+      <button class="btn small" id="plAdd">ضيف</button>
+    </div>
+    <div class="btns"><button class="btn small ghost" id="plAi">🤖 بوسي تعمل الخطة</button></div>`;
+}
+function taskStatusOf(id) {
+  const t = S.tasks.find((x) => x.id === id);
+  return t ? `📌 ${STATUS[t.status] || t.status}` : '📌 اتمسح';
+}
+function wirePlan(p, upd) {
+  const id = p.id;
+  const order = ['todo', 'doing', 'done'];
+  document.querySelectorAll('[data-plst]').forEach((b) => b.addEventListener('click', () => {
+    const it = p.plan.find((x) => x.id === b.dataset.plst);
+    upd(office.projectsPlanUpdate({ id, itemId: it.id, patch: { status: order[(order.indexOf(it.status) + 1) % 3] } }));
+  }));
+  document.querySelectorAll('[data-pldel]').forEach((b) => b.addEventListener('click', () => upd(office.projectsPlanRemove({ id, itemId: b.dataset.pldel }))));
+  document.querySelectorAll('[data-pltask]').forEach((b) => b.addEventListener('click', async () => {
+    b.disabled = true;
+    const r = await office.projectsPlanTask({ id, itemId: b.dataset.pltask });
+    if (!r.ok) { toast(r.error, 5000); b.disabled = false; return; }
+    await reload(); toast('نزلت تاسك ✅'); PS = r.state; projectDetail(id);
+  }));
+  $('#plAdd').addEventListener('click', () => {
+    const title = $('#plTitle').value.trim();
+    if (!title) { toast('اكتب البند الأول'); return; }
+    let owner = $('#plOwner').value;
+    if (owner === '__other') { owner = $('#plOtherName').value.trim(); if (!owner) { toast('اكتب اسم المسؤول'); $('#plOtherName').focus(); return; } }
+    upd(office.projectsPlanAdd({ id, item: { title, stage: Number($('#plStage').value), owner, dueAt: $('#plDue').value || null } }));
+  });
+  $('#plOwner').addEventListener('change', () => { $('#plOtherName').hidden = $('#plOwner').value !== '__other'; });
+  $('#plTitle').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('#plAdd').click(); });
+  $('#plAi').addEventListener('click', async () => {
+    $('#plAi').disabled = true;
+    await office.projectsPlanAi(id);
+    toast('بوسي بتعمل الخطة دلوقتي، وهتظهر هنا لما تخلص 🤍', 6000);
+  });
+}
+async function projectExtrasFill(p) {
+  const x = await office.projectsExtras(p.id);
+  const box = $('#pExtras');
+  if (!box || !x) return;
+  const d = (t) => new Date(t).toLocaleDateString('ar-EG', { day: 'numeric', month: 'short' });
+  const up = x.events.filter((e) => e.at > Date.now() - 864e5);
+  box.innerHTML = `
+    <h3 class="sec">📅 المواعيد <button class="btn small ghost" id="pxCal">➕ حط ميعاد</button></h3>
+    ${up.length ? `<ul class="plain">${up.map((e) => `<li>${new Date(e.at).toLocaleString('ar-EG', { weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })} · ${esc(e.title)}${e.status === 'proposed' ? ' <small class="muted">(مقترح)</small>' : ''}</li>`).join('')}</ul>` : '<p class="muted">مفيش مواعيد جاية باسم المشروع.</p>'}
+    <h3 class="sec">🧮 حسبات الكميات</h3>
+    ${x.calcs.length ? `<ul class="plain">${x.calcs.map((c) => `<li>🧮 ${esc(c.name)} <small class="muted">· ${d(c.updatedAt)}${c.by ? ` · ${esc(c.by)}` : ''}</small>${c.total ? ` · <b>${egp(c.total)}</b>` : ''}</li>`).join('')}</ul>` : `<p class="muted">مفيش حسبات. اعمل مشروع في حساب الكميات بنفس الاسم "${esc(p.name)}".</p>`}
+    <h3 class="sec">🧾 عروض الأسعار</h3>
+    ${x.quotes.length ? `<ul class="plain">${x.quotes.map((q) => `<li><b>${esc(q.no)}</b> · ${esc(q.title || '')} · ${egp(q.total)} <small class="muted">${d(q.date)}</small> <button class="btn small ghost" data-pxq="${q.id}">فتح</button></li>`).join('')}</ul>` : '<p class="muted">مفيش عروض. اعملها من حسبة الكميات (🧾 اعمل عرض سعر).</p>'}
+    ${x.tasks.length ? `<h3 class="sec">📌 التاسكات</h3><ul class="plain">${x.tasks.map((t) => `<li>${esc(byId(t.charId)?.name || '')}: ${esc(t.title)} <span class="st ${t.status}">${STATUS[t.status] || t.status}</span></li>`).join('')}</ul>` : ''}`;
+  $('#pxCal').addEventListener('click', () => { closeModal(); openCalendar(); setTimeout(() => { const t = $('#eTitle'); if (t) { t.value = `${p.name}: `; t.focus(); } }, 200); });
+  box.querySelectorAll('[data-pxq]').forEach((b) => b.addEventListener('click', async () => {
+    QS = await office.quotesState();
+    const q = QS.quotes.find((y) => y.id === b.dataset.pxq);
+    if (q) { qEdit = JSON.parse(JSON.stringify(q)); quoteEditor(); }
+  }));
 }
 
 // ===== عروض الأسعار (محمود) =====
@@ -1585,15 +1759,23 @@ function openReportModal() {
 }
 
 // ===== بوسي على تليجرام =====
-async function openTelegram() {
-  const t = await office.tgState();
+const TG_WHO = { boussy: 'بوسي (المكتب كله)', kiro: 'كيرو', mohra: 'مهرة', kareem: 'كريم' };
+async function openTelegram(charId = 'boussy') {
+  const t = await office.tgState(charId);
   const st = { on: '🟢 شغال', connecting: '⏳ بيتوصل...', retrying: '🟠 بيحاول يتوصل تاني', error: '🔴 مش شغال', off: '⚪ مقفول' }[t.status] || t.status;
+  const main = charId === 'boussy';
+  const nm = byId(charId)?.name || 'بوسي';
+  const mainPaired = (t.all || []).find((b) => b.id === 'boussy')?.paired;
+  const tabs = (t.all || []).map((b) => `<button data-tgc="${b.id}" class="${b.id === charId ? 'cur' : ''}"><span class="dot light-${b.status === 'on' && b.paired ? 'on' : b.status === 'on' ? 'warn' : b.hasToken ? 'err' : 'off'}"></span>${esc(TG_WHO[b.id])}</button>`).join('');
   openModal(`
-    <h2>📱 بوسي على تليجرام</h2>
-    <p class="hint">كلّم المكتب من موبايلك وإنت برا: اكتب أو ابعت فويس أو صور، وبوسي (أو أي حد تبدأ باسمه) يرد عليك. والتقارير والتنبيهات توصلك هناك. لازم الكمبيوتر يفضل شغال والبرنامج مفتوح.</p>
+    <h2>📱 المكتب على تليجرام</h2>
+    <div class="tg-tabs">${tabs}</div>
+    <p class="hint">${main
+      ? 'كلّم المكتب من موبايلك وإنت برا: اكتب أو ابعت فويس أو صور، وبوسي (أو أي حد تبدأ باسمه) يرد عليك. والتقارير والتنبيهات توصلك هناك. لازم الكمبيوتر يفضل شغال والبرنامج مفتوح.'
+      : `شات لوحده لـ${esc(nm)} على تليجرام: كل اللي تبعته فيه بيروح لـ${esc(nm)} على طول، ورده بيجيلك هناك وبيتسجل في الشات بتاعه هنا.`}</p>
     <div class="card">
       <h4>١. اعمل بوت (مرة واحدة)</h4>
-      <p>افتح تليجرام وادخل على <b dir="ltr">@BotFather</b>، اكتب <code dir="ltr">/newbot</code>، اختار اسم (مثلاً "بوسي ابتكار") واسم بيخلص بـ bot. هيديك توكن طويل، انسخه.</p>
+      <p>افتح تليجرام وادخل على <b dir="ltr">@BotFather</b>، اكتب <code dir="ltr">/newbot</code>، اختار اسم (مثلاً "${esc(main ? 'بوسي' : nm)} ابتكار") واسم بيخلص بـ bot. هيديك توكن طويل، انسخه.</p>
       <label class="field"><span>التوكن ${t.hasToken ? '(محفوظ ✅، الصق جديد لو عايز تغيّره)' : ''}</span><input id="tgToken" type="password" dir="ltr" placeholder="123456789:AA..." /></label>
       <div class="btns"><button class="btn primary" id="tgSave">حفظ وتشغيل</button>${t.hasToken ? '<button class="btn ghost small" id="tgClear">مسح التوكن</button>' : ''}<span class="spacer"></span><span>${st}${t.bot ? ` · <b dir="ltr">@${esc(t.bot)}</b>` : ''}</span></div>
       ${t.error ? `<div class="msg err">${esc(t.error)}</div>` : ''}
@@ -1602,25 +1784,69 @@ async function openTelegram() {
       <h4>٢. اربطه بتليفونك</h4>
       ${t.paired
         ? `<p>✅ مربوط بـ ${esc(t.pairName || 'تليفونك')}. البوت مش هيرد على أي حد غيرك.</p>
-           <label class="field" style="display:flex;gap:8px;align-items:center"><input id="tgFwd" type="checkbox" ${t.forward ? 'checked' : ''} style="width:auto" /><span style="margin:0">ابعتلي التنبيهات والتقارير وصباح الخير على تليجرام</span></label>
+           ${main ? `<label class="field" style="display:flex;gap:8px;align-items:center"><input id="tgFwd" type="checkbox" ${t.forward ? 'checked' : ''} style="width:auto" /><span style="margin:0">ابعتلي التنبيهات والتقارير وصباح الخير على تليجرام</span></label>` : ''}
            <div class="btns"><button class="btn small" id="tgTest">ابعت رسالة تجربة</button><button class="btn ghost small" id="tgUnpair">فك الربط</button></div>`
-        : `<p>${t.bot ? `افتح <b dir="ltr">@${esc(t.bot)}</b> على تليجرام، دوس Start، وابعتله الكود ده:` : 'بعد ما تحط التوكن، ابعت للبوت الكود ده:'}</p><div class="tg-code">${esc(t.pairCode)}</div>`}
+        : !main && mainPaired
+          ? `<p>${t.bot ? `افتح <b dir="ltr">@${esc(t.bot)}</b> على تليجرام ودوس Start.` : 'بعد ما تحط التوكن، افتح البوت ودوس Start.'} هيتربط لوحده لأنك رابط بوت بوسي من نفس التليفون. ولو ما اتربطش ابعتله الكود ده:</p><div class="tg-code">${esc(t.pairCode)}</div>`
+          : `<p>${t.bot ? `افتح <b dir="ltr">@${esc(t.bot)}</b> على تليجرام، دوس Start، وابعتله الكود ده:` : 'بعد ما تحط التوكن، ابعت للبوت الكود ده:'}</p><div class="tg-code">${esc(t.pairCode)}</div>`}
     </div>
-    <div class="card"><h4>بتعمل إيه من هناك؟</h4><ul class="plain">
+    ${main ? `<div class="card"><h4>بتعمل إيه من هناك؟</h4><ul class="plain">
       <li>اكتب عادي → بوسي ترد.</li><li>ابدأ باسم حد → هو اللي يرد (مثلاً: "كيرو فكرة بوست للجمعة").</li>
       <li>🎤 فويس → يتكتب ويترد عليه.</li><li>📷 صور وملفات → تتحفظ في ملفات الشركة والمسؤول يقراها.</li>
-      <li><code dir="ltr">/report</code> تقرير النهارده · <code dir="ltr">/projects</code> تنبيهات المشاريع</li></ul></div>`);
+      <li><code dir="ltr">/report</code> تقرير النهارده · <code dir="ltr">/projects</code> تنبيهات المشاريع</li></ul></div>` : ''}`);
+  document.querySelectorAll('[data-tgc]').forEach((b) => b.addEventListener('click', () => openTelegram(b.dataset.tgc)));
   $('#tgSave').addEventListener('click', async () => {
     const v = $('#tgToken').value.trim();
     if (!v) { toast('الصق التوكن الأول'); return; }
     $('#tgSave').disabled = true; $('#tgSave').textContent = '⏳...';
-    await office.tgSetToken(v); openTelegram();
+    await office.tgSetToken({ token: v, charId }); openTelegram(charId); refreshPc();
   });
-  $('#tgClear')?.addEventListener('click', async () => { await office.tgSetToken(''); openTelegram(); });
-  $('#tgUnpair')?.addEventListener('click', async () => { await office.tgUnpair(); openTelegram(); });
+  $('#tgClear')?.addEventListener('click', async () => { await office.tgSetToken({ token: '', charId }); openTelegram(charId); refreshPc(); });
+  $('#tgUnpair')?.addEventListener('click', async () => { await office.tgUnpair(charId); openTelegram(charId); });
   $('#tgFwd')?.addEventListener('change', async (e) => { await office.tgForward(e.target.checked); });
-  $('#tgTest')?.addEventListener('click', async () => { const r = await office.tgTest(); toast(r.ok ? 'اتبعتت ✅ بص على تليجرام' : r.error, 5000); });
-  if (!t.paired && t.status === 'on') setTimeout(() => { if (!$('#modal').hidden && $('#tgToken')) office.tgState().then((x) => { if (x.paired) openTelegram(); }); }, 5000);
+  $('#tgTest')?.addEventListener('click', async () => { const r = await office.tgTest(charId); toast(r.ok ? 'اتبعتت ✅ بص على تليجرام' : r.error, 5000); });
+  if (!t.paired && t.status === 'on') setTimeout(() => { if (!$('#modal').hidden && $('#tgToken')) office.tgState(charId).then((x) => { if (x.paired) openTelegram(charId); }); }, 5000);
+}
+
+// ===== البرامج اللي على الكمبيوتر: لمبات حالة وأيقونات تفتحها =====
+const APP_ICONS = [
+  { id: 'acad', cls: 'i-acad', icon: 'A', name: 'الأوتوكاد' },
+  { id: 'skp', cls: 'i-skp', icon: 'S', name: 'السكتش اب' },
+  { id: 'wa', cls: 'i-wa', icon: '💬', name: 'الواتساب' },
+  { id: 'tg', cls: 'i-tg', icon: '✈️', name: 'التليجرام' },
+  { id: 'ig', cls: 'i-ig', icon: '📷', name: 'الانستجرام' },
+];
+let PC = null;
+const tgLight = (tg) => (tg || []).some((b) => b.light === 'on') ? 'on' : (tg || []).some((b) => b.light === 'warn' || b.light === 'err') ? 'warn' : 'off';
+async function refreshPc() {
+  try { PC = await office.pcStatus(); } catch { return PC; }
+  renderDock();
+  if (!$('#modal').hidden && $('#conn')) $('#conn').innerHTML = connRows();
+  return PC;
+}
+function lightOf(id) { if (!PC) return 'off'; return id === 'tg' ? tgLight(PC.tg) : PC[id]?.light || 'off'; }
+function textOf(id) {
+  if (!PC) return '...';
+  if (id === 'tg') return PC.tg.map((b) => `${byId(b.id)?.name || b.id}: ${b.text}`).join(' · ');
+  return PC[id]?.text || '';
+}
+function renderDock() {
+  const d = $('#dock');
+  if (!d) return;
+  d.innerHTML = APP_ICONS.map((a) => `<button class="${a.cls}" data-app="${a.id}" title="${esc(a.name)}: ${esc(textOf(a.id))}">${a.icon}<span class="dot light-${lightOf(a.id)}"></span></button>`).join('');
+}
+async function openPcApp(id) {
+  if (id === 'tg') { openTelegram(); return; }
+  if (id === 'ig') { toast('الانستجرام لسه ما اتوصلش. هنوصله في نسخة جاية (كيرو ينشر بعد موافقتك).', 5000); return; }
+  if ((id === 'acad' || id === 'skp') && PC && !PC.win) { toast('ده بيشتغل على كمبيوتر المكتب (ويندوز).'); return; }
+  toast(id === 'wa' ? 'بيفتح الواتساب...' : `بيفتح ${APP_ICONS.find((a) => a.id === id).name}...`);
+  const r = await office.pcOpen(id);
+  if (!r.ok) toast(r.error, 6000);
+  setTimeout(refreshPc, id === 'wa' ? 3000 : 8000);
+}
+function connRows() {
+  return APP_ICONS.map((a) => `<div class="conn-row"><span class="dot light-${lightOf(a.id)}"></span><b>${a.icon.length > 1 ? a.icon : '🖥️'} ${esc(a.name)}</b><small>${esc(textOf(a.id))}</small>
+    ${a.id === 'ig' ? '' : `<button class="btn small ghost" data-connapp="${a.id}">${a.id === 'tg' ? 'إعداد' : 'افتح'}</button>`}</div>`).join('');
 }
 
 // ===== الإعدادات =====
@@ -1628,6 +1854,7 @@ function openSettings() {
   const s = S.settings;
   openModal(`
     <h2>⚙️ الإعدادات <span class="hint">نسخة ${esc(S.version || '')}</span> <button class="btn small ghost" id="chkUpd">🔄 دوّر على تحديث</button></h2>
+    <div class="field"><span>البرامج والحسابات المتوصلة <button class="btn small ghost" id="connRef">🔄</button></span><div class="conn" id="conn">${connRows()}</div></div>
     <div class="field"><span>الموظفين بيشتغلوا بـ Claude عن طريق</span>
       <label class="radio"><input type="radio" name="sEngine" value="subscription" ${s.engine !== 'api' ? 'checked' : ''} /> <b>اشتراك Claude بتاعك</b> (من غير تكلفة زيادة، عن طريق Claude Code متسطب على الجهاز)</label>
       <label class="radio"><input type="radio" name="sEngine" value="api" ${s.engine === 'api' ? 'checked' : ''} /> <b>مفتاح API</b> (بيتحاسب على قد الاستخدام، وفيه حد أقصى يومي)</label>
@@ -1657,14 +1884,24 @@ function openSettings() {
     <label class="field" style="display:flex;gap:8px;align-items:center"><input id="sAuto" type="checkbox" ${s.autoStart ? 'checked' : ''} style="width:auto" /><span style="margin:0">افتح المكتب لوحده مع تشغيل الكمبيوتر</span></label>
     <label class="field" style="display:flex;gap:8px;align-items:center"><input id="sNotif" type="checkbox" ${s.notifications ? 'checked' : ''} style="width:auto" /><span style="margin:0">إشعارات الويندوز (تاسك خلص، رد في الجروب وإنت مش فاتح البرنامج، التقرير، صباح الخير)</span></label>
     <label class="field" style="display:flex;gap:8px;align-items:center"><input id="sVoice" type="checkbox" ${s.voiceReplies ? 'checked' : ''} style="width:auto" /><span style="margin:0">كل واحد يقرا رده في الشات بصوته (محتاج إنترنت). وتقدر تدوس 🔊 على أي رسالة تسمعها.</span></label>
-    <label class="field"><span>فهم كلامك في المايك والمكالمة</span><select id="sVoiceModel">${Object.entries(s.voiceModels || {}).map(([k, label]) => `<option value="${k}" ${k === s.voiceModel ? 'selected' : ''}>${esc(label)}</option>`).join('')}</select></label>
+    <label class="field"><span>فهم كلامك في المايك والمكالمة</span><select id="sVoiceModel"><option value="azure" ${s.voiceModel === 'azure' ? 'selected' : ''}>☁️ Azure مصري (ar-EG) · الأدق، محتاج حساب</option>${Object.entries(s.voiceModels || {}).map(([k, label]) => `<option value="${k}" ${k === s.voiceModel ? 'selected' : ''}>💻 على الجهاز: ${esc(label)}</option>`).join('')}</select></label>
+    <div class="card" id="azBox" ${s.voiceModel === 'azure' ? '' : 'hidden'}>
+      <p class="hint">Azure Speech بيفهم المصري أحسن بكتير. اعمل حساب على portal.azure.com، واعمل "Speech service" (فيه باقة ببلاش ٥ ساعات في الشهر)، وانسخ Key 1 والـ Region من صفحة "Keys and Endpoint".</p>
+      <div style="display:grid;grid-template-columns:2fr 1fr;gap:8px">
+        <label class="field"><span>المفتاح ${s.hasAzure ? '(محفوظ ✅)' : ''}</span><input id="sAzKey" type="password" dir="ltr" placeholder="${s.hasAzure ? '••••••••' : 'Key 1'}" /></label>
+        <label class="field"><span>المنطقة (Region)</span><input id="sAzRegion" dir="ltr" placeholder="westeurope" value="${esc(s.azureRegion || '')}" /></label>
+      </div>
+      <div class="btns"><button class="btn small ghost" id="sAzTest">جرّب Azure</button><span id="sAzOut" class="hint"></span>${s.hasAzure ? '<span class="spacer"></span><button class="btn small ghost" id="sAzClear">مسح المفتاح</button>' : ''}</div>
+    </div>
     ${s.voiceDevices?.[s.voiceModel] ? `<p class="hint">فهم الكلام شغال على ${s.voiceDevices[s.voiceModel] === 'dml' ? 'كارت الشاشة 🚀' : 'المعالج (الجهاز ما فيهوش كارت شاشة أسرع)'}.</p>` : ''}
     <label class="field" style="display:flex;gap:8px;align-items:center"><input id="sBrief" type="checkbox" ${s.morningBrief ? 'checked' : ''} style="width:auto" /><span style="margin:0">بوسي تقول صباح الخير في الجروب أول ما المكتب يفتح</span></label>
+    <label class="field" style="display:flex;gap:8px;align-items:center"><input id="sPost" type="checkbox" ${s.dailyPost ? 'checked' : ''} style="width:auto" /><span style="margin:0">كيرو يجهّز بوست كل يوم الصبح ويستنى موافقتك</span></label>
+    <label class="field" style="display:flex;gap:8px;align-items:center"><input id="sPlan" type="checkbox" ${s.monthlyPlan ? 'checked' : ''} style="width:auto" /><span style="margin:0">كيرو يعمل استراتيجية ماركتينج أول كل شهر</span></label>
     <p class="hint">صرفت النهارده: ${S.spentToday.toFixed(3)}$ من ${s.dailyCapUsd}$.</p>
     <div class="btns">
       <button class="btn primary" id="sSave">حفظ</button>
       <button class="btn ghost" id="sResetPos">رجّع كل واحد لمكانه الأصلي</button>
-      <button class="btn ghost" id="sTg">📱 بوسي على تليجرام</button>
+      <button class="btn ghost" id="sTg">📱 تليجرام</button>
       ${s.hasKey ? '<button class="btn ghost" id="sClear">مسح المفتاح</button>' : ''}
     </div>`);
   $('#sSave').addEventListener('click', async () => {
@@ -1673,12 +1910,23 @@ function openSettings() {
       claudePath: $('#sCliPath').value,
       apiKey: $('#sKey').value, model: $('#sModel').value, dailyCapUsd: $('#sCap').value,
       workStart: $('#sStart').value, workEnd: $('#sEnd').value, autoStart: $('#sAuto').checked,
-      notifications: $('#sNotif').checked, morningBrief: $('#sBrief').checked, voiceReplies: $('#sVoice').checked,
+      notifications: $('#sNotif').checked, morningBrief: $('#sBrief').checked, dailyPost: $('#sPost').checked, monthlyPlan: $('#sPlan').checked, voiceReplies: $('#sVoice').checked,
       voiceModel: $('#sVoiceModel')?.value,
+      azureKey: $('#sAzKey')?.value || undefined, azureRegion: $('#sAzRegion')?.value,
     });
     closeModal(); renderTop(); toast('اتحفظ ✅');
   });
-  $('#sTg').addEventListener('click', openTelegram);
+  $('#sTg').addEventListener('click', () => openTelegram());
+  $('#sVoiceModel')?.addEventListener('change', (e) => { $('#azBox').hidden = e.target.value !== 'azure'; });
+  $('#sAzTest')?.addEventListener('click', async () => {
+    $('#sAzOut').textContent = '⏳...';
+    const r = await office.azureTest({ key: $('#sAzKey').value.trim(), region: $('#sAzRegion').value.trim() });
+    $('#sAzOut').textContent = r.ok ? '✅ شغال، دوس حفظ' : `❌ ${r.error}`;
+  });
+  $('#sAzClear')?.addEventListener('click', async () => { S = await office.saveSettings({ clearAzure: true, voiceModel: 'small' }); openSettings(); });
+  $('#conn').addEventListener('click', (e) => { const b = e.target.closest('[data-connapp]'); if (b) openPcApp(b.dataset.connapp); });
+  $('#connRef').addEventListener('click', () => { $('#conn').style.opacity = .5; refreshPc().finally(() => { const c = $('#conn'); if (c) c.style.opacity = 1; }); });
+  refreshPc();
   $('#chkUpd').addEventListener('click', async () => { UPD.manual = true; const u = await office.updateCheck().catch(() => null); if (!u || u.state === 'idle') { UPD.manual = false; toast('التحديث التلقائي بيشتغل في النسخة المتسطبة على ويندوز بس.'); } else toast('بدوّر...'); });
   $('#sResetPos').addEventListener('click', async () => { S = await office.resetPos(); renderTokens(); closeModal(); toast('رجعوا كلهم لأماكنهم ✅'); });
   $('#sClear')?.addEventListener('click', async () => { S = await office.saveSettings({ clearKey: true }); openSettings(); renderTop(); });
@@ -1972,6 +2220,7 @@ function ambientLoop() {
       }
     }
     ambientLoop();
+  bustleLoop();
   }, delay);
 }
 
@@ -1990,6 +2239,66 @@ function ambientTalk() {
   const b = pick(free.filter((c) => c.id !== a.id));
   moveTo(a.id, is3D() ? besideOf(b, posOf(b).x > 0 ? -1 : 1) : { x: b.pos.x + (b.pos.x > 50 ? -4 : 4), y: b.pos.y + 1 });
   setTimeout(() => talk(a.id, b.id, `إنت قمت رحت لـ${b.name} عند مكانه في المكتب. افتح معاه دردشة قصيرة.`, () => setTimeout(() => goHome(a.id), 1500)), 2700);
+}
+
+// ===== خلية النحل: حركة خفيفة طول الوقت (CSS بس، من غير API ولا تقل على الجهاز) =====
+const BUSTLE = {
+  up: [{ x: 60, y: 31, e: '📐', l: 'بيبص على الرسومات' }, { x: 47, y: 36, e: '📁', l: 'بيدور على ملف' }, { x: 29, y: 44, e: '💬', l: 'بيسأل بوسي' }, { x: 40, y: 40, e: '📋', l: 'بيراجع ورق' }],
+  down: [{ x: 56, y: 57, e: '☕', l: 'بيعمل قهوة' }, { x: 72, y: 62, e: '🖨️', l: 'بيطبع' }, { x: 50, y: 74, e: '🏓', l: 'بيلعب بينج بونج' }, { x: 90, y: 68, e: '📞', l: 'في مكالمة برا' }, { x: 62, y: 66, e: '💧', l: 'بيشرب مية' }, { x: 36, y: 80, e: '📦', l: 'بيستلم خامات' }],
+};
+const DOOR = { x: 44, y: 99 };
+const out = new Set(); // اللي سايبين مكانهم دلوقتي
+const floorOf = (c) => (c.pos.y < 50 && c.pos.x < 72 ? 'up' : 'down');
+function actBadge(id, emoji) {
+  const el = tokenEl(id);
+  if (!el) return;
+  let b = el.querySelector('.act');
+  if (!emoji) { b?.remove(); return; }
+  if (!b) { b = document.createElement('span'); b.className = 'act'; el.appendChild(b); }
+  b.textContent = emoji;
+}
+function freeForBustle(c) {
+  const el = tokenEl(c.id);
+  return el && !el.classList.contains('away') && !el.classList.contains('dragging') && !out.has(c.id) && !talking.has(c.id) && !busy.has(c.id)
+    && !(c.id === 'farida' && faridaBusy) && c.id !== selected && !(S.tasks || []).some((t) => t.charId === c.id && t.status === 'running');
+}
+function bustleStep() {
+  if (is3D() || !isOpen() || document.hidden || !S) return;
+  if (out.size >= 3) return;
+  const free = S.characters.filter(freeForBustle);
+  if (!free.length) return;
+  const c = pick(free);
+  const roll = Math.random();
+  const back = (ms) => setTimeout(() => { actBadge(c.id, ''); goHome(c.id); setTimeout(() => out.delete(c.id), 2600); }, ms);
+  out.add(c.id);
+  // حد يخرج من الباب ويرجع بعد شوية (الجو العام بس)
+  if (!c.real && floorOf(c) === 'down' && c.id !== 'batman' && roll < 0.15) {
+    moveTo(c.id, DOOR);
+    tick(c.id, pick(['نزل يجيب حاجة', 'خرج يقابل مورد', 'راح البنك', 'خرج يشم هوا']));
+    const el = tokenEl(c.id);
+    setTimeout(() => el?.classList.add('stepped-out'), 2600);
+    setTimeout(() => { el?.classList.remove('stepped-out'); back(400); tick(c.id, 'رجع المكتب'); }, 60000 + Math.random() * 90000);
+    return;
+  }
+  // يروح لزميل على نفس الدور
+  if (roll < 0.4) {
+    const mates = S.characters.filter((x) => x.id !== c.id && floorOf(x) === floorOf(c) && !tokenEl(x.id)?.classList.contains('away') && !out.has(x.id));
+    if (mates.length) {
+      const m = pick(mates);
+      moveTo(c.id, { x: m.pos.x + (m.pos.x > 50 ? -4 : 4), y: m.pos.y + 1.2 });
+      setTimeout(() => actBadge(c.id, pick(['💬', '📄', '👀', '🤝'])), 2600);
+      back(7000 + Math.random() * 9000);
+      return;
+    }
+  }
+  const spot = pick(BUSTLE[floorOf(c)]);
+  moveTo(c.id, { x: spot.x + (Math.random() * 4 - 2), y: spot.y + (Math.random() * 2 - 1) });
+  setTimeout(() => actBadge(c.id, spot.e), 2600);
+  if (Math.random() < 0.3) tick(c.id, spot.l);
+  back(6000 + Math.random() * 12000);
+}
+function bustleLoop() {
+  setTimeout(() => { try { bustleStep(); } catch { /* ignore */ } bustleLoop(); }, 6000 + Math.random() * 8000);
 }
 
 let lastHour = null;
@@ -2022,6 +2331,9 @@ function renderBoard() {
   const who = (id) => byId(id)?.name || id;
   const review = tasks.filter((t) => t.status === 'review' || t.status === 'error').sort((a, b) => b.updatedAt - a.updatedAt);
   const outbox = (S.outbox || []).filter((o) => ['pending', 'sending', 'error'].includes(o.status)).sort((a, b) => b.at - a.at);
+  const proposed = (S.events || []).filter((e) => e.status === 'proposed' && e.at > Date.now() - 864e5);
+  const collects = (S.collects || []).filter((c) => c.status === 'ask');
+  const todayEv = (S.events || []).filter((e) => e.status === 'ok' && dayKey(e.at) === dayKey(Date.now()));
   const running = tasks.filter((t) => t.status === 'running');
   const busyOnly = [...busy.entries()].filter(([id]) => !running.some((t) => t.charId === id));
   const dayAgo = Date.now() - 3 * 864e5;
@@ -2031,14 +2343,20 @@ function renderBoard() {
   ].sort((a, b) => b.at - a.at).slice(0, 15);
   el.innerHTML = `
     <div class="bh"><b>🏠 لوحة الشغل</b><button class="x" id="boardX" title="اقفل اللوحة">✕</button></div>
-    <section class="bs need"><h4>🔔 محتاج موافقتك <span>${review.length + outbox.length}</span></h4>
+    ${todayEv.length ? `<section class="bs today"><h4>📅 النهارده <span>${todayEv.length}</span></h4>${todayEv.map((e) => `<div class="bi" data-cal="1"><div>${new Date(e.at).toLocaleTimeString('ar-EG', { hour: 'numeric', minute: '2-digit' })} · ${esc(e.title)}</div></div>`).join('')}</section>` : ''}
+    <section class="bs need"><h4>🔔 محتاج موافقتك <span>${review.length + outbox.length + proposed.length + collects.length}</span></h4>
+      ${collects.map((c) => `<div class="bi col" data-col="${c.id}"><div>💰 <b>محمود</b>: ${esc(c.client || c.name)} عليه <b>${egp(c.amount)}</b>. أبعتله تذكير على الواتساب؟</div>
+        <small>${esc(c.reason)}${c.name && c.client ? ` · ${esc(c.name)}` : ''}</small>
+        <input class="col-to" value="${esc(c.phone || c.client || '')}" placeholder="اسم الشات في الواتساب أو الرقم" />
+        <div class="ba"><button data-c="yes">✍️ أيوه جهّز الرسالة</button><button data-c="no">لأ</button></div></div>`).join('')}
+      ${proposed.map((e) => `<div class="bi" data-pev="${e.id}"><div>📅 <b>${esc(who(e.by))}</b> اقترح: ${esc(e.title)}</div><small>${new Date(e.at).toLocaleString('ar-EG', { weekday: 'long', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}</small><div class="ba"><button data-pe="ok">✅ موافق</button><button data-pe="no">رفض</button></div></div>`).join('')}
       ${outbox.map((o) => `<div class="bi wa" data-wa="${o.id}"><div>📱 <b>${esc(who(o.charId))}</b> جهّز رسالة لـ <b>${esc(o.chat || o.phone)}</b></div>
         ${o.why ? `<small>${esc(o.why)}</small>` : ''}<textarea rows="3">${esc(o.text)}</textarea>
         ${o.status === 'error' ? `<small class="err">⚠️ ${esc(o.error || '')}</small>` : ''}
         <div class="ba">${o.status === 'sending' ? '<small>بيتبعت...</small>' : `<button data-w="send">📤 ابعت</button><button data-w="reject">إلغاء</button>`}</div></div>`).join('')}
       ${review.map((t) => `<div class="bi" data-task="${t.id}"><div><b>${esc(who(t.charId))}</b>: ${esc(t.title)}</div>
         <small>${t.status === 'error' ? '⚠️ اتعطل' : 'خلّص ومستني رأيك'} · ${ago(t.updatedAt)}</small>
-        <div class="ba">${t.status === 'review' ? '<button data-b="approve">✅ موافق</button><button data-b="open">شوف</button>' : '<button data-b="retry">إعادة</button>'}</div></div>`).join('') || (outbox.length ? '' : '<div class="be">مفيش حاجة مستنياك 👌</div>')}
+        <div class="ba">${t.status === 'review' ? '<button data-b="approve">✅ موافق</button><button data-b="open">شوف</button>' : '<button data-b="retry">إعادة</button>'}</div></div>`).join('') || (outbox.length || proposed.length || collects.length ? '' : '<div class="be">مفيش حاجة مستنياك 👌</div>')}
     </section>
     <section class="bs run"><h4>⏳ شغال دلوقتي <span>${running.length + busyOnly.length}</span></h4>
       ${running.map((t) => `<div class="bi" data-task="${t.id}"><div><b>${esc(who(t.charId))}</b>: ${esc(t.title)}</div><small>بدأ ${ago(t.createdAt)}</small></div>`).join('')}
@@ -2060,6 +2378,16 @@ function renderBoard() {
     }));
     bi.addEventListener('click', () => { const t = (S.tasks || []).find((x) => x.id === id); taskFilter = t?.status || 'all'; openTasksModal(); });
   });
+  el.querySelectorAll('.bi[data-pev]').forEach((bi) => bi.querySelectorAll('[data-pe]').forEach((b) => b.addEventListener('click', async (e) => {
+    e.stopPropagation();
+    await office.updateEvent({ id: bi.dataset.pev, status: b.dataset.pe === 'ok' ? 'ok' : 'rejected' }); await reload();
+  })));
+  el.querySelectorAll('.bi[data-col]').forEach((bi) => bi.querySelectorAll('[data-c]').forEach((b) => b.addEventListener('click', async () => {
+    const r = await office.collectAnswer({ id: bi.dataset.col, yes: b.dataset.c === 'yes', chat: bi.querySelector('.col-to').value });
+    if (r.error) { toast(r.error, 5000); return; }
+    await reload(); if (b.dataset.c === 'yes') toast('محمود جهّز الرسالة، راجعها ودوس ابعت 📤');
+  })));
+  el.querySelectorAll('.bi[data-cal]').forEach((bi) => bi.addEventListener('click', () => openCalendar()));
   el.querySelectorAll('.bi[data-wa]').forEach((bi) => {
     const id = bi.dataset.wa;
     bi.querySelectorAll('[data-w]').forEach((b) => b.addEventListener('click', async () => {
@@ -2081,22 +2409,36 @@ function toggleBoard(v) {
 // ===== أوضة الاجتماعات =====
 const MEET = { id: null, m: null, typing: new Set() };
 const meetPortrait = (id) => `../assets/avatars/${id}-face.jpg`;
+// أماكن الكراسي على صورة أوضة الاجتماعات (نسبة من العرض والطول)
+const MEET_SEATS = [{ x: 35, y: 63, h: 34 }, { x: 46, y: 61, h: 32 }, { x: 55.5, y: 59.5, h: 30 }, { x: 21.5, y: 67, h: 36 }, { x: 66, y: 58, h: 29 }, { x: 80, y: 56.5, h: 27 }, { x: 91, y: 66, h: 34 }, { x: 10, y: 72, h: 38 }];
 async function openMeetingRoom() {
   const el = $('#meeting');
   el.hidden = false;
   if (MEET.id) { const m = await office.meetingGet(MEET.id); if (m && m.status === 'open') { MEET.m = m; renderMeeting(); return; } }
   MEET.id = null; MEET.m = null;
+  const pre = MEET.preset; MEET.preset = null;
   const past = (await office.meetingList()).slice().reverse();
   const people = S.characters;
+  const pastHtml = past.map((m) => `<button class="mt-pm" data-mid="${m.id}"><div class="mt-pm-h">${m.kind === 'one' ? '🤝 ون تو ون' : '👥 اجتماع الفريق'} · <b>${esc(m.topic || 'من غير موضوع')}</b>${m.status === 'open' ? ' <span class="live">شغال دلوقتي</span>' : ''}</div>
+      <small>${new Date(m.at).toLocaleString('ar-EG', { weekday: 'long', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })} · ${m.members.map((x) => esc(byId(x)?.name || x)).join('، ')} · ${m.lines} رسالة</small>
+      ${m.minutes?.summary ? `<div class="mt-pm-sum">📝 ${esc(m.minutes.summary)}${m.minutes.tasks?.length ? ` · ${m.minutes.tasks.length} تاسك` : ''}</div>` : ''}</button>`).join('');
   el.innerHTML = `<div class="mt-setup">
     <button class="mt-x" id="mtClose">✕</button>
     <h2>🪑 أوضة الاجتماعات</h2>
-    <div class="mt-kinds"><label><input type="radio" name="mk" value="team" checked> 👥 اجتماع الفريق</label><label><input type="radio" name="mk" value="one"> 🤝 ون تو ون</label></div>
-    <div class="mt-people" id="mtPeople">${people.map((c) => `<label class="mt-p ${c.real ? 'real' : ''}"><input type="checkbox" value="${c.id}" ${['boussy', 'kiro', 'mohra', 'kareem'].includes(c.id) ? 'checked' : ''}><img src="${meetPortrait(c.id)}" alt=""><span>${esc(c.name)}</span><small>${esc(c.title.split('،')[0])}</small></label>`).join('')}</div>
-    <label class="mt-topic">الموضوع<input id="mtTopic" placeholder="مثلاً: خطة ماركتينج ديسمبر، أو متابعة مشروع نيو جيزة"></label>
+    <div id="mtPast" ${pre ? 'hidden' : ''}>
+      <div class="mt-bar"><b>الاجتماعات اللي فاتت</b><span class="sp"></span><button class="btn primary" id="mtNew">➕ اجتماع جديد</button></div>
+      ${past.length ? `<div class="mt-past">${pastHtml}</div>` : '<div class="mt-empty">لسه ما عملناش اجتماعات. دوس "اجتماع جديد".</div>'}
+    </div>
+    <div id="mtForm" ${pre ? '' : 'hidden'}>
+    ${past.length ? '<button class="btn ghost small" id="mtBackList">→ الاجتماعات اللي فاتت</button>' : ''}
+    <div class="mt-kinds"><label><input type="radio" name="mk" value="team" ${pre?.kind === 'one' ? '' : 'checked'}> 👥 اجتماع الفريق</label><label><input type="radio" name="mk" value="one" ${pre?.kind === 'one' ? 'checked' : ''}> 🤝 ون تو ون</label></div>
+    <div class="mt-people" id="mtPeople">${people.map((c) => `<label class="mt-p ${c.real ? 'real' : ''}"><input type="checkbox" value="${c.id}" ${(pre?.members?.length ? pre.members : ['boussy', 'kiro', 'mohra', 'kareem']).includes(c.id) ? 'checked' : ''}><img src="${meetPortrait(c.id)}" alt=""><span>${esc(c.name)}</span><small>${esc(c.title.split('،')[0])}</small></label>`).join('')}</div>
+    <label class="mt-topic">الموضوع<input id="mtTopic" value="${esc(pre?.topic || '')}" placeholder="مثلاً: خطة ماركتينج ديسمبر، أو متابعة مشروع نيو جيزة"></label>
     <button class="btn primary" id="mtGo">ابدأ الاجتماع</button>
-    ${past.length ? `<h3>اجتماعات فاتت</h3><div class="mt-past">${past.map((m) => `<button data-mid="${m.id}">${m.kind === 'one' ? '🤝' : '👥'} ${esc(m.topic || 'من غير موضوع')} <small>${new Date(m.at).toLocaleString('ar-EG', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })} · ${m.members.map((x) => esc(byId(x)?.name || x)).join('، ')}${m.minutes ? ' · 📝 محضر' : ''}</small></button>`).join('')}</div>` : ''}
+    </div>
   </div>`;
+  $('#mtNew')?.addEventListener('click', () => { $('#mtPast').hidden = true; $('#mtForm').hidden = false; });
+  $('#mtBackList')?.addEventListener('click', () => { $('#mtPast').hidden = false; $('#mtForm').hidden = true; });
   const kindSel = () => el.querySelector('input[name="mk"]:checked').value;
   el.querySelectorAll('input[name="mk"]').forEach((r) => r.addEventListener('change', () => {
     if (kindSel() === 'one') { const boxes = [...el.querySelectorAll('#mtPeople input')]; boxes.forEach((b) => { b.checked = false; }); boxes.find((b) => b.value === 'kiro').checked = true; }
@@ -2128,9 +2470,8 @@ function renderMeeting() {
     <header class="mt-head"><button class="mt-x" id="mtBack">✕</button>
       <div><b>${m.kind === 'one' ? '🤝 ون تو ون' : '👥 اجتماع الفريق'}</b>${m.topic ? ` · ${esc(m.topic)}` : ''}<small>${new Date(m.at).toLocaleString('ar-EG', { weekday: 'long', hour: '2-digit', minute: '2-digit' })}</small></div>
       <span class="sp"></span>${open ? '<button class="btn" id="mtEnd">📝 إنهاء الاجتماع وكتابة المحضر</button>' : ''}</header>
-    <div class="mt-table">
-      <div class="mt-seat chair"><span class="mt-av islam">إسلام</span></div>
-      ${m.members.map((id) => `<div class="mt-seat ${MEET.typing.has(id) ? 'talking' : ''}" data-seat="${id}"><img src="${meetPortrait(id)}" alt=""><span>${esc(byId(id)?.name || id)}</span></div>`).join('')}
+    <div class="mt-stage">
+      ${m.members.map((id, i) => { const st = MEET_SEATS[i % MEET_SEATS.length]; const last = [...m.log].reverse().find((x) => x.who === id); return `<div class="mt-seat ${MEET.typing.has(id) ? 'talking' : ''}" style="left:${st.x}%;top:${st.y}%;height:${st.h}%;z-index:${Math.round(st.y)}"><img src="../assets/people/${id}.png" alt=""><span class="nm">${esc(byId(id)?.name || id)}</span>${MEET.typing.has(id) ? '<span class="mt-bub">...</span>' : ''}</div>`; }).join('')}
     </div>
     <div class="mt-log" id="mtLog">${m.log.map(meetLine).join('')}${[...MEET.typing].map((w) => `<div class="mt-typing">${esc(byId(w)?.name || w)} بيتكلم...</div>`).join('')}</div>
     ${m.minutes ? minutesHtml(m) : ''}
@@ -2182,6 +2523,67 @@ function minutesHtml(m) {
     ${mn.open_questions?.length ? `<h4>أسئلة مفتوحة</h4><ul>${mn.open_questions.map((d) => `<li>${esc(d)}</li>`).join('')}</ul>` : ''}</div>`;
 }
 
+// ===== كالندر الشركة =====
+const EVK = { meeting: '🪑 اجتماع', visit: '📍 معاينة', deadline: '⏰ تسليم', call: '📞 مكالمة', post: '📣 نشر', other: '📌 حاجة تانية' };
+let calMonth = null;
+const dayKey = (t) => { const d = new Date(t); return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`; };
+function openCalendar(selDay) {
+  const now = new Date();
+  calMonth = calMonth || new Date(now.getFullYear(), now.getMonth(), 1);
+  const evs = (S.events || []).filter((e) => e.status !== 'rejected');
+  const first = new Date(calMonth); const startDow = (first.getDay() + 1) % 7; // السبت أول الأسبوع
+  const days = new Date(first.getFullYear(), first.getMonth() + 1, 0).getDate();
+  const cells = [];
+  for (let i = 0; i < startDow; i++) cells.push('<div class="cd empty"></div>');
+  for (let d = 1; d <= days; d++) {
+    const t = new Date(first.getFullYear(), first.getMonth(), d);
+    const list = evs.filter((e) => dayKey(e.at) === dayKey(t));
+    const isToday = dayKey(t) === dayKey(now);
+    cells.push(`<div class="cd ${isToday ? 'today' : ''} ${selDay && dayKey(selDay) === dayKey(t) ? 'sel' : ''}" data-day="${t.getTime()}"><b>${d}</b>${list.slice(0, 3).map((e) => `<span class="ce ${e.kind} ${e.status}">${new Date(e.at).toLocaleTimeString('ar-EG', { hour: 'numeric', minute: '2-digit' })} ${esc(e.title)}</span>`).join('')}${list.length > 3 ? `<span class="more">+${list.length - 3}</span>` : ''}</div>`);
+  }
+  const upcoming = evs.filter((e) => e.at > Date.now() - 3600e3).slice(0, 12);
+  const sd = selDay ? new Date(selDay) : null;
+  const pad = (n) => String(n).padStart(2, '0');
+  const defDate = sd ? `${sd.getFullYear()}-${pad(sd.getMonth() + 1)}-${pad(sd.getDate())}` : `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+  openModal(`<h2>📅 كالندر ابتكار</h2>
+    <div class="cal-head"><button class="btn ghost small" id="cPrev">→</button><b>${first.toLocaleDateString('ar-EG', { month: 'long', year: 'numeric' })}</b><button class="btn ghost small" id="cNext">←</button></div>
+    <div class="cal-grid">${['سبت', 'حد', 'اتنين', 'تلات', 'أربع', 'خميس', 'جمعة'].map((d) => `<div class="cdn">${d}</div>`).join('')}${cells.join('')}</div>
+    <div class="card"><h4>➕ ميعاد جديد</h4>
+      <div class="cal-form"><input id="eTitle" placeholder="العنوان، مثلاً: اجتماع ماركتينج، أو معاينة شقة أحمد"><select id="eKind">${Object.entries(EVK).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select>
+      <input id="eDate" type="date" value="${defDate}"><input id="eTime" type="time" value="11:00"></div>
+      <div class="cal-people" id="ePeople">${S.characters.map((c) => `<label><input type="checkbox" value="${c.id}">${esc(c.name)}</label>`).join('')}</div>
+      <div class="btns"><span class="hint">الاجتماع بيفكّرك قبلها بنص ساعة، وفي ميعاده يفتحلك أوضة الاجتماعات بالحاضرين.</span><span class="spacer"></span><button class="btn primary" id="eAdd">حط في الكالندر</button></div></div>
+    <h3>الجاي</h3>${upcoming.map((e) => `<div class="card ev" data-ev="${e.id}"><div><b>${EVK[e.kind] || ''}</b> ${esc(e.title)} ${e.status === 'proposed' ? '<span class="st review">مقترح</span>' : ''}<div class="meta">${new Date(e.at).toLocaleString('ar-EG', { weekday: 'long', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}${e.members.length ? ` · ${e.members.map((x) => esc(byId(x)?.name || x)).join('، ')}` : ''}${e.by !== 'islam' ? ` · اقترحه ${esc(byId(e.by)?.name || e.by)}` : ''}</div>${e.notes ? `<div class="hint">${esc(e.notes)}</div>` : ''}</div>
+      <div class="btns">${e.status === 'proposed' ? '<button class="btn ok small" data-e="ok">✅ موافق</button><button class="btn ghost small" data-e="no">رفض</button>' : ''}${e.kind === 'meeting' ? '<button class="btn small" data-e="meet">🪑 ابدأ الاجتماع</button>' : ''}<button class="btn ghost small" data-e="del">مسح</button></div></div>`).join('') || '<div class="empty">مفيش مواعيد جاية.</div>'}`);
+  const body = $('#modalBody');
+  $('#cPrev').onclick = () => { calMonth = new Date(first.getFullYear(), first.getMonth() - 1, 1); openCalendar(); };
+  $('#cNext').onclick = () => { calMonth = new Date(first.getFullYear(), first.getMonth() + 1, 1); openCalendar(); };
+  body.querySelectorAll('[data-day]').forEach((c) => c.addEventListener('click', () => openCalendar(Number(c.dataset.day))));
+  $('#eAdd').onclick = async () => {
+    const title = $('#eTitle').value.trim();
+    if (!title) { toast('اكتب عنوان للميعاد'); return; }
+    const at = `${$('#eDate').value}T${$('#eTime').value || '11:00'}`;
+    const members = [...body.querySelectorAll('#ePeople input:checked')].map((b) => b.value);
+    const r = await office.addEvent({ title, at, kind: $('#eKind').value, members, meetingKind: members.length === 1 ? 'one' : 'team' });
+    if (!r.ok) { toast(r.error); return; }
+    await reload(); openCalendar(new Date(r.ev.at).getTime()); toast('📅 اتحط في الكالندر');
+  };
+  body.querySelectorAll('[data-ev]').forEach((card) => card.querySelectorAll('[data-e]').forEach((b) => b.addEventListener('click', async () => {
+    const id = card.dataset.ev; const a = b.dataset.e;
+    if (a === 'ok') await office.updateEvent({ id, status: 'ok' });
+    if (a === 'no') await office.updateEvent({ id, status: 'rejected' });
+    if (a === 'del') await office.removeEvent(id);
+    if (a === 'meet') { const e = S.events.find((x) => x.id === id); closeModal(); startMeetingFromEvent(e); return; }
+    await reload(); openCalendar();
+  })));
+}
+function startMeetingFromEvent(e) {
+  if (!e) return;
+  MEET.preset = { kind: e.members.length === 1 ? 'one' : 'team', members: e.members.length ? e.members : ['boussy', 'kiro', 'mohra', 'kareem'], topic: e.title };
+  MEET.id = null;
+  openMeetingRoom();
+}
+
 async function reload() {
   S = await office.getState();
   // نحافظ على الشخصية المفتوحة
@@ -2221,8 +2623,15 @@ async function init() {
   $('#btnHome').addEventListener('click', () => toggleBoard());
   office.on('approvals:changed', () => reload());
   office.on('outbox:changed', () => reload());
-  $('#btnWa').addEventListener('click', () => office.waShow());
+  $('#btnWa')?.addEventListener('click', () => office.waShow());
   $('#btnMeet').addEventListener('click', openMeetingRoom);
+  $('#btnCal').addEventListener('click', () => openCalendar());
+  office.on('events:changed', () => reload());
+  office.on('event:due', ({ ev, soon }) => {
+    if (soon) { say('simo', `يا باشمهندس، ${ev.title} بعد نص ساعة ⏰`, 12000); return; }
+    if (ev.kind === 'meeting') { say('boussy', `يلا يا باشمهندس، الفريق مستني في أوضة الاجتماعات: ${ev.title} 🪑`, 15000); startMeetingFromEvent(ev); }
+    else say('simo', `دلوقتي: ${ev.title}`, 12000);
+  });
   office.on('meeting:msg', ({ id, msg }) => {
     if (MEET.id !== id || !MEET.m) return;
     if (msg.who !== 'islam') MEET.m.log.push(msg);
@@ -2237,13 +2646,25 @@ async function init() {
   $('#btnGroup').addEventListener('click', () => { $('#groupCount').hidden = true; $('#groupCount').textContent = '0'; openGroup(); });
   $('#btnReport').addEventListener('click', openReportModal);
   $('#btnFiles').addEventListener('click', openLibrary);
-  $('#btnQuotes').addEventListener('click', () => openQuotes());
+  office.on('followups:changed', async () => { await reload(); if (selected === 'mohra' && tab === 'wa') renderDrawer(); });
+  office.on('collects:changed', async () => { await reload(); });
+  office.on('projects:changed', async ({ id }) => {
+    if ($('#modal').hidden || !$('#pExtras')) return;
+    PS = await office.projectsState(); projectDetail(id);
+  });
+  office.on('quote:open', async ({ id }) => {
+    QS = await office.quotesState();
+    const q = QS.quotes.find((x) => x.id === id);
+    if (q) { qEdit = JSON.parse(JSON.stringify(q)); quoteEditor('اتعمل من حسبة الكميات. راجع البنود والأسعار ودوس PDF.'); }
+  });
   $('#btnBoq').addEventListener('click', () => office.boqOpenWindow());
   $('#btnUpdate').addEventListener('click', () => { if (UPD.state === 'ready') { toast('بيحدّث نفسه وهيفتح تاني لوحده...', 8000); office.updateInstall(); } });
   office.on('update:state', showUpdate);
   office.updateGet().then(showUpdate).catch(() => {});
   $('#btnProjects').addEventListener('click', () => openProjects());
   refreshFlags();
+  renderDock(); setTimeout(refreshPc, 6000); setInterval(refreshPc, 90 * 1000);
+  $('#dock').addEventListener('click', (e) => { const b = e.target.closest('[data-app]'); if (b) openPcApp(b.dataset.app); });
   setInterval(refreshFlags, 10 * 60 * 1000);
   $('#btnSettings').addEventListener('click', openSettings);
   $('#bannerSettings').addEventListener('click', openSettings);

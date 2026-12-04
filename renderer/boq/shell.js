@@ -14,9 +14,12 @@
     bar.innerHTML = `<b>🧮 حساب الكميات</b><span class="crumb">${proj ? `📁 ${esc(proj.name)} › ${esc(cur.name)}` : 'مفيش حسبة مفتوحة'}</span><span class="sp"></span>
       <button class="w" id="bAll">📂 كل المشاريع والحسبات</button>
       ${proj ? '<button id="bNew">➕ حسبة جديدة في نفس المشروع</button>' : ''}
+      ${proj && api.quote ? '<button class="w" id="bQuote">🧾 اعمل عرض سعر</button>' : ''}
       <button id="bPrint">🖨️ طباعة</button>`;
     document.getElementById('bAll').onclick = openList;
     document.getElementById('bPrint').onclick = () => { api.flush(); api.print(); };
+    const bq = document.getElementById('bQuote');
+    if (bq) bq.onclick = async () => { api.flush(); bq.disabled = true; bq.textContent = 'بيجهز العرض...'; const r = await api.quote(); bq.disabled = false; bq.textContent = '🧾 اعمل عرض سعر'; if (!r.ok) alert(r.error); };
     const bn = document.getElementById('bNew');
     if (bn) bn.onclick = async () => { api.flush(); const r = await api.newCalc(proj.id, ''); await api.open(r.id); };
     if (!cur) openList();

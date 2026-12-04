@@ -89,6 +89,8 @@ class Quotes {
       notes: String(q.notes || ''),
       date: q.date || Date.now(),
       pdf: q.pdf || '',
+      projectId: String(q.projectId || ''),
+      boqCalc: String(q.boqCalc || ''),
     };
     const i = list.findIndex((x) => x.id === clean.id);
     if (i >= 0) list[i] = clean; else list.push(clean);
