@@ -438,7 +438,9 @@ function cadRuntime() {
   const dir = path.join(store.dir, 'cad', 'runtime');
   fs.mkdirSync(dir, { recursive: true });
   for (const f of ['bridge.js', 'mcp-server.js', 'autocad.ps1', 'ibtkar_bridge.rb']) {
-    const src = fs.readFileSync(path.join(__dirname, 'src', 'cad', f));
+    let src = fs.readFileSync(path.join(__dirname, 'src', 'cad', f));
+    // PowerShell 5 على ويندوز بيقرا السكريبت ANSI لو مفيش BOM، والعربي بيبوظه
+    if (f.endsWith('.ps1') && src[0] !== 0xef) src = Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), src]);
     const dest = path.join(dir, f);
     let same = false;
     try { same = fs.readFileSync(dest).equals(src); } catch { /* new */ }
