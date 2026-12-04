@@ -66,9 +66,16 @@ const OFFICE_TOOLS = [
   {
     name: 'assign_task',
     only: ['boussy'],
-    description: 'Boussy only: hand a task to a working teammate (kiro = marketing, mohra = customer service, kareem = shop drawings/BOQ). They start immediately.',
-    inputSchema: { type: 'object', properties: { to: { type: 'string', enum: ['kiro', 'mohra', 'kareem'] }, title: { type: 'string' }, details: { type: 'string' } }, required: ['to', 'title', 'details'] },
+    description: 'Boussy only: hand a task to a working teammate (kiro = marketing, mohra = customer service, kareem = shop drawings/BOQ). Every task goes into the company calendar and MUST have due_at (ISO local deadline like 2026-12-07T17:00) or a recurrence (daily = every day except Friday, weekdays = Sun–Thu, weekly with days_of_week 0=Sun..6=Sat, monthly) with time "HH:MM". One-off tasks start immediately; recurring ones wait for Islam\'s approval. notify_telegram + telegram_message = at each occurrence that employee\'s own Telegram bot messages Islam (e.g. Kiro asking every morning for today\'s story videos).',
+    inputSchema: { type: 'object', properties: { to: { type: 'string', enum: ['kiro', 'mohra', 'kareem'] }, title: { type: 'string' }, details: { type: 'string' }, due_at: { type: 'string', description: 'ISO local deadline, or empty string when recurrence is set' }, recurrence: { type: 'string', enum: ['none', 'daily', 'weekdays', 'weekly', 'monthly'] }, time: { type: 'string', description: 'HH:MM for recurring tasks' }, days_of_week: { type: 'array', items: { type: 'number' } }, notify_telegram: { type: 'boolean' }, telegram_message: { type: 'string' } }, required: ['to', 'title', 'details', 'due_at'] },
     run: (a) => office('assign_task', a),
+  },
+  {
+    name: 'social_draft',
+    only: ['kiro'],
+    description: 'Kiro only: put a ready Instagram/Facebook item in the Meta queue for Islam to approve and publish by hand from Meta Business Suite. kind: post | story | reel. caption in Egyptian Arabic, hashtags list, media = absolute paths of the images/videos (from your out/ or instagram-inbox/ folders). Nothing is ever auto-published.',
+    inputSchema: { type: 'object', properties: { kind: { type: 'string', enum: ['post', 'story', 'reel'] }, caption: { type: 'string' }, hashtags: { type: 'array', items: { type: 'string' } }, media: { type: 'array', items: { type: 'string' } }, plan: { type: 'string', description: 'short publishing notes: best time, story stickers, cover frame...' } }, required: ['kind', 'caption'] },
+    run: (a) => office('social_draft', a),
   },
   {
     name: 'boq_list',
@@ -102,8 +109,8 @@ const OFFICE_TOOLS = [
   },
   {
     name: 'calendar_add',
-    description: 'PROPOSE an event in the company calendar (Islam must approve it on his board). at = ISO local date-time like 2026-12-07T11:00. kind: meeting | visit (site visit/معاينة) | deadline | call | post | other.',
-    inputSchema: { type: 'object', properties: { title: { type: 'string' }, at: { type: 'string' }, kind: { type: 'string', enum: ['meeting', 'visit', 'deadline', 'call', 'post', 'other'] }, members: { type: 'array', items: { type: 'string' } }, notes: { type: 'string' } }, required: ['title', 'at', 'kind'] },
+    description: 'PROPOSE an item in the company calendar (Islam must approve it on his board). Either an event: at = ISO local date-time like 2026-12-07T11:00, kind: meeting | visit (site visit/معاينة) | deadline | call | post | other. Or a recurring task for one employee: set assignee (kiro | mohra | kareem) + recurrence (daily | weekdays | weekly | monthly) + time "HH:MM" (+ days_of_week for weekly, 0=Sun..6=Sat; Friday is skipped unless included), optionally notify_telegram + telegram_message.',
+    inputSchema: { type: 'object', properties: { title: { type: 'string' }, at: { type: 'string' }, kind: { type: 'string', enum: ['meeting', 'visit', 'deadline', 'call', 'post', 'other'] }, members: { type: 'array', items: { type: 'string' } }, notes: { type: 'string' }, assignee: { type: 'string', enum: ['kiro', 'mohra', 'kareem'] }, recurrence: { type: 'string', enum: ['none', 'daily', 'weekdays', 'weekly', 'monthly'] }, time: { type: 'string' }, days_of_week: { type: 'array', items: { type: 'number' } }, notify_telegram: { type: 'boolean' }, telegram_message: { type: 'string' } }, required: ['title', 'kind'] },
     run: (a) => office('calendar_add', a),
   },
   {

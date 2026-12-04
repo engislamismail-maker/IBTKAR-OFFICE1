@@ -16,6 +16,9 @@ const { norm } = require('./src/scripted');
 const { Library, CATEGORIES, TEXT_EXT, EXCEL_EXT } = require('./src/library');
 const { Tts } = require('./src/tts');
 const { WhatsApp } = require('./src/whatsapp');
+const { EmbedView } = require('./src/embed');
+const recur = require('./src/recur');
+const { Social, MEDIA: SOCIAL_MEDIA } = require('./src/social');
 const pcapps = require('./src/pcapps');
 const groqStt = require('./src/groq-stt');
 const gApi = require('./src/gemini-api');
@@ -34,6 +37,8 @@ let suppliers;
 let boqWin = null;
 let tg;
 let wa;
+let meta;   // Meta Business Suite جوه البرنامج (كيرو)
+let social; // طابور السوشيال بتاع كيرو
 const tgBots = {};
 function tgAll() {
   return ['boussy', ...TG_BOTS].map((id) => { const b = tgOf(id); const st = b ? b.state() : {}; return { id, status: st.status || 'off', bot: st.bot || '', paired: !!st.paired, hasToken: !!st.hasToken }; });
@@ -465,14 +470,41 @@ function runNightQueue() {
   nightBusy = true;
   runTask(t).finally(() => { nightBusy = false; });
 }
-function newTask({ charId, title, details, files, by, from, speed }) {
+// التاسك في الكالندر: dueAt (ميعاد تسليم) و/أو recurrence (متكرر). التاسك المتكرر "قالب" ما بيشتغلش بنفسه:
+// في ميعاده بيبعت رسالة تليجرام لإسلام من بوت الموظف و/أو بينزّل نسخة تاسك تشتغل (action: remind | run | both)
+const ACTIONS = ['remind', 'run', 'both'];
+function taskFields(src = {}) {
+  const out = {};
+  if (src.dueAt !== undefined) { const d = src.dueAt ? new Date(src.dueAt) : null; out.dueAt = d && !isNaN(d) ? d.getTime() : null; }
+  if (src.recurrence !== undefined) out.recurrence = recur.clean(src.recurrence);
+  if (src.notifyTelegram !== undefined) out.notifyTelegram = !!src.notifyTelegram;
+  if (src.telegramPrompt !== undefined) out.telegramPrompt = String(src.telegramPrompt || '').slice(0, 2000);
+  if (src.action !== undefined) out.action = ACTIONS.includes(src.action) ? src.action : 'run';
+  if (src.projectId !== undefined) out.projectId = String(src.projectId || '');
+  return out;
+}
+const isTemplate = (t) => !!(t && t.recurrence && t.recurrence.type);
+function newTask({ charId, title, details, files, by, from, speed, ...extra }) {
   const task = {
     id: `t${Date.now()}${Math.random().toString(36).slice(2, 6)}`,
     charId, title, details: details || '', files: files || [], by: by || 'islam', from: from || (by === 'boussy' ? 'boussy' : 'manual'),
     speed: SPEEDS[speed] ? speed : (store.data.settings.defaultSpeed || 'mid2'),
     status: 'running', result: '', feedback: [], createdAt: Date.now(), updatedAt: Date.now(),
+    ...taskFields(extra),
   };
+  if (extra.parentId) task.parentId = extra.parentId;
   store.data.tasks.push(task);
+  if (isTemplate(task)) {
+    // متكرر: إسلام بيعمله على طول، والموظفين بيقترحوه ويستنى موافقته
+    task.action = task.action || (task.notifyTelegram ? 'remind' : 'run');
+    task.status = task.by === 'islam' ? 'scheduled' : 'proposed';
+    task.nextAt = recur.next(task.recurrence);
+    store.save();
+    store.addActivity(charId, `${task.status === 'proposed' ? 'اقترح' : 'اتجدول له'} تاسك متكرر: ${title} (${recur.label(task.recurrence)})`);
+    if (task.status === 'proposed') notify(`${charName(charId)} اقترح تاسك متكرر`, `${title} · ${recur.label(task.recurrence)}`);
+    send('tasks:changed', task);
+    return task;
+  }
   if (task.speed === 'slow' && !isNight()) {
     task.status = 'queued';
     store.save();
@@ -484,6 +516,62 @@ function newTask({ charId, title, details, files, by, from, speed }) {
   store.addActivity(charId, `بدأ في تاسك: ${title}`);
   runTask(task); // runTask بيبعت tasks:changed للواجهة
   return task;
+}
+
+// رسالة تليجرام لإسلام من بوت الموظف نفسه، ولو مالوش بوت متربط من بوت بوسي
+function tgFrom(charId, text) {
+  const own = charId && charId !== 'boussy' ? tgBots[charId] : null;
+  if (own && own.state().paired && own.state().hasToken) return own.send(text).then(() => 'own');
+  if (tg && tg.state().paired) return tg.send(charId && charId !== 'boussy' ? `${charName(charId)}: ${text}` : text).then(() => 'boussy');
+  return Promise.resolve('');
+}
+function fillPrompt(t, when = Date.now()) {
+  const d = new Date(when);
+  return String(t.telegramPrompt || '').trim()
+    .replace(/\{(اليوم|day)\}/g, d.toLocaleDateString('ar-EG', { weekday: 'long' }))
+    .replace(/\{(التاريخ|date)\}/g, d.toLocaleDateString('ar-EG', { day: 'numeric', month: 'long' }))
+    || `⏰ ${t.title}`;
+}
+// تنفيذ ميعاد تاسك متكرر
+function fireTemplate(t, when = Date.now()) {
+  t.lastFire = when;
+  t.fires = (t.fires || 0) + 1;
+  t.nextAt = recur.next(t.recurrence, when + 60000);
+  store.save();
+  const act = t.action || 'run';
+  if (t.notifyTelegram || act === 'remind' || act === 'both') {
+    const msg = fillPrompt(t, when);
+    tgFrom(t.charId, msg).then((via) => {
+      store.chat(t.charId).push({ role: 'char', text: `${msg}${via ? '\n\n_(اتبعتت على تليجرام)_' : ''}`, at: Date.now(), via: 'schedule' });
+      store.save();
+    }).catch(() => {});
+    if (!t.notifyTelegram || !tgOf(t.charId)?.state().paired) notify(`${charName(t.charId)}: ${t.title}`, msg.slice(0, 120), { telegram: false });
+    store.addActivity(t.charId, `فكّر إسلام: ${t.title}`);
+  }
+  if (act === 'run' || act === 'both') {
+    newTask({ charId: t.charId, title: `${t.title} (${new Date(when).toLocaleDateString('ar-EG', { weekday: 'short', day: 'numeric', month: 'short' })})`, details: t.details, files: t.files || [], by: t.by === 'islam' ? 'islam' : 'boussy', from: 'schedule', speed: t.speed, parentId: t.id, dueAt: when + 8 * 3600e3 });
+  }
+  send('tasks:changed', t);
+}
+function checkRecurring(now = Date.now()) {
+  for (const t of store.data.tasks) {
+    if (!isTemplate(t) || t.status !== 'scheduled' || t.paused) continue;
+    const due = recur.dueNow(t.recurrence, t.lastFire, now);
+    if (due) { try { fireTemplate(t, due); } catch (err) { store.addActivity(t.charId, `التاسك المتكرر "${t.title}" ما اشتغلش: ${friendlyError(err)}`); } }
+  }
+}
+// ميعاد التسليم: تنبيه مرة لما ييجي ومحدش وافق على التاسك
+function checkDeadlines(now = Date.now()) {
+  for (const t of store.data.tasks) {
+    if (isTemplate(t) || !t.dueAt || t.dueWarned || ['approved'].includes(t.status)) continue;
+    if (t.dueAt <= now && now - t.dueAt < 2 * 864e5) {
+      t.dueWarned = true; store.save();
+      const msg = `⏰ ميعاد تسليم "${t.title}" جه${t.status === 'review' ? ' والتاسك مستني مراجعتك' : t.status === 'error' ? ' والتاسك متعطل' : ''}.`;
+      notify(`${charName(t.charId)}: ميعاد تسليم`, t.title, { telegram: false });
+      if (t.notifyTelegram) tgFrom(t.charId, msg).catch(() => {});
+      send('tasks:changed', t);
+    }
+  }
 }
 
 async function runTask(task) {
@@ -520,9 +608,20 @@ function onToolEvent(ev) {
     store.addActivity(ev.charId, `حفظ قاعدة جديدة في دليل الشغل`);
     send('rules:changed', { charId: ev.charId });
   } else if (ev.type === 'assign') {
-    newTask({ charId: ev.to, title: ev.title, details: ev.details, by: 'boussy' });
+    newTask({ charId: ev.to, title: ev.title, details: ev.details, by: 'boussy', ...agentTaskTime(ev) });
     store.addActivity('boussy', `وزّعت تاسك على ${charName(ev.to)}: ${ev.title}`);
   }
+}
+
+// التاسك اللي بوسي بتوزعه لازم يبقى ليه ميعاد تسليم أو تكرار. لو نسيت، بنحط آخر اليوم الشغل بكرة.
+function agentTaskTime(ev) {
+  const r = recur.clean(ev.recurrence ? { ...(typeof ev.recurrence === 'object' ? ev.recurrence : { type: ev.recurrence }), time: ev.time || ev.recurrence?.time, daysOfWeek: ev.days_of_week || ev.recurrence?.daysOfWeek } : null);
+  const d = ev.due_at || ev.dueAt ? new Date(ev.due_at || ev.dueAt) : null;
+  const out = {};
+  if (r) { out.recurrence = r; out.notifyTelegram = !!ev.notify_telegram; out.telegramPrompt = ev.telegram_message || ''; out.action = ev.notify_telegram ? 'both' : 'run'; }
+  if (d && !isNaN(d)) out.dueAt = d.getTime();
+  if (!r && !out.dueAt) { const x = new Date(Date.now() + 864e5); x.setHours(store.data.settings.workEnd || 17, 0, 0, 0); out.dueAt = x.getTime(); }
+  return out;
 }
 
 // ===== التقرير اليومي من بوسي =====
@@ -547,6 +646,7 @@ async function makeDailyReport({ manual = false } = {}) {
     store.addActivity('boussy', 'التقرير اليومي جاهز 📋');
     notify('التقرير اليومي من بوسي', 'التقرير جاهز، افتحه من البرنامج.', { telegram: false });
     if (store.data.telegram?.chatId) tg?.send(`📋 التقرير اليومي\n\n${text}`);
+    store.chat('boussy').push({ role: 'char', text: `📋 **التقرير اليومي (${today})**\n\n${text}`, at: Date.now(), via: 'report' }); store.save();
     send('report:new', report);
     return report;
   } finally {
@@ -594,6 +694,7 @@ async function makeWeeklyReport({ manual = false } = {}) {
     store.addActivity('boussy', 'التقرير الأسبوعي جاهز 🗓️');
     notify('🗓️ التقرير الأسبوعي من بوسي', 'تقرير الأسبوع جاهز، افتحه من البرنامج.', { telegram: false });
     if (store.data.telegram?.chatId) tg?.send(`🗓️ التقرير الأسبوعي\n\n${text}`);
+    store.chat('boussy').push({ role: 'char', text: `🗓️ **التقرير الأسبوعي**\n\n${text}`, at: Date.now(), via: 'report' }); store.save();
     send('report:new', report);
     return report;
   } finally {
@@ -728,6 +829,15 @@ function addEvent({ title, at, kind, members, notes, by, status, meetingKind }) 
 function eventsText(from, to) {
   return (store.data.events || []).filter((e) => e.at >= from && e.at < to && e.status !== 'rejected')
     .map((e) => `- ${new Date(e.at).toLocaleString('ar-EG', { weekday: 'long', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}: ${EV_KIND[e.kind]} ${e.title}${e.members.length ? ` (${e.members.map(charName).join('، ')})` : ''}${e.status === 'proposed' ? ' [مقترح، مستني موافقة إسلام]' : ''} [id=${e.id}]`).join('\n');
+}
+// التاسكات في الكالندر للموظفين (calendar_list)
+function tasksCalText(from, to) {
+  const L = [];
+  for (const t of store.data.tasks) {
+    if (isTemplate(t)) { if (['scheduled', 'proposed'].includes(t.status) && !t.paused) L.push(`- 🔁 ${charName(t.charId)}: ${t.title} — ${recur.label(t.recurrence)}${t.status === 'proposed' ? ' [مقترح]' : ''} [id=${t.id}]`); continue; }
+    if (t.dueAt && t.dueAt >= from && t.dueAt < to && t.status !== 'approved') L.push(`- ⏰ ${new Date(t.dueAt).toLocaleString('ar-EG', { weekday: 'long', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}: ${charName(t.charId)}: ${t.title} (${{ running: 'شغال', review: 'مستني مراجعة إسلام', queued: 'بالليل', error: 'اتعطل' }[t.status] || t.status}) [id=${t.id}]`);
+  }
+  return L.join('\n');
 }
 function checkEventReminders() {
   const now = Date.now();
@@ -974,6 +1084,8 @@ function startScheduler() {
       runJob('brief', () => makeMorningBrief()).catch(() => {});
     }
     checkEventReminders();
+    try { checkRecurring(); } catch { /* ignore */ }
+    try { checkDeadlines(); } catch { /* ignore */ }
     try { runNightQueue(); } catch { /* ignore */ }
     try { checkScheduledOutbox(); } catch { /* ignore */ }
     if (now.getHours() >= workStart && now.getHours() < workEnd && now.getDay() !== 5 && store.data.wgDay !== dayStr(now)) {
@@ -1115,7 +1227,55 @@ async function boqCompute(data) {
   }
 }
 
+function boqAutoLink() { return boq.linkAll(projects.list().map((p) => ({ id: p.id, name: p.name }))); }
+// عرض سعر من حسبة (كل البنود أو المختار بس)
+async function boqQuote(calcId, pick = null) {
+  const c = boq.calc(calcId);
+  if (!c) return { ok: false, error: 'الحسبة دي مش موجودة.' };
+  const p = boq.project(c.projectId);
+  const r = await boqCompute(c.data);
+  let items = r.items.map((x, i) => ({ ...x, i })).filter((x) => x.cost > 0);
+  if (Array.isArray(pick) && pick.length) items = items.filter((x) => pick.includes(x.i));
+  items = items.map((x) => ({ description: x.name, qty: 1, unit: 'مقطوعية', unitPrice: Math.round(x.cost) }));
+  if (!items.length) return { ok: false, error: 'الحسبة لسه مفيهاش أسعار. حط الأسعار في التابات الأول.' };
+  const officeId = p?.officeProjectId || (p && projects.find(p.name)?.id) || '';
+  const op = officeId ? projects.get(officeId) : null;
+  const q = quotes.save({ client: op?.client || p?.name || '', title: `${p?.name || ''} · ${c.name}${pick?.length ? ' (بنود مختارة)' : ''}`, description: `من حسبة الكميات "${c.name}"`, items, boqCalc: c.id, projectId: officeId });
+  c.quoteId = q.id; store.save();
+  store.addActivity('mahmoud', `طلّع عرض سعر من حسبة "${c.name}"`);
+  return { ok: true, id: q.id };
+}
 function registerBoqIpc() {
+  // تاب 🧮 جوه المشروع
+  ipcMain.handle('boq:forProject', (_e, id) => {
+    boqAutoLink();
+    const calcs = boq.calcsOfOffice(id).map(({ data, ...c }) => ({ ...c, project: boq.project(c.projectId)?.name || '' })).sort((a, b) => b.updatedAt - a.updatedAt);
+    const unlinked = boq.d.projects.filter((x) => !x.officeProjectId).map((x) => ({ id: x.id, name: x.name, calcs: boq.d.calcs.filter((c) => c.projectId === x.id).length }));
+    return { calcs, unlinked };
+  });
+  ipcMain.handle('boq:newForProject', (_e, { id, name }) => {
+    const op = projects.get(id);
+    if (!op) return { ok: false, error: 'المشروع مش موجود' };
+    const bp = boq.forOffice(op, true);
+    const c = boq.newCalc(bp.id, name);
+    boq.setCurrent(c.id); openBoqWindow(); boqWin?.webContents.reload();
+    return { ok: true, id: c.id };
+  });
+  ipcMain.handle('boq:link', (_e, { boqProjectId, officeId }) => { const bp = boq.project(boqProjectId); if (!bp) return false; if (officeId) bp.officeProjectId = officeId; else delete bp.officeProjectId; store.save(); return true; });
+  ipcMain.handle('boq:openCalc', (_e, id) => { boq.setCurrent(id); openBoqWindow(); boqWin?.webContents.reload(); return true; });
+  ipcMain.handle('boq:details', async (_e, id) => {
+    const c = boq.calc(id);
+    if (!c) return { ok: false, error: 'الحسبة مش موجودة' };
+    const r = await boqCompute(c.data);
+    c.total = r.total; store.save();
+    return { ok: true, total: r.total, summary: r.summary, items: r.items.map((x, i) => ({ i, name: x.name, cost: x.cost })) };
+  });
+  ipcMain.handle('boq:quoteFrom', async (_e, { id, pick, pdf }) => {
+    const r = await boqQuote(id, pick);
+    if (!r.ok) return r;
+    if (pdf) send('quote:open', { id: r.id, pdf: true }); else send('quote:open', { id: r.id });
+    return r;
+  });
   ipcMain.handle('boq:window', () => { openBoqWindow(); return true; });
   ipcMain.on('boq:load', (e, id) => {
     if (id && boqTemp.has(id)) { e.returnValue = boqTemp.get(id); return; }
@@ -1128,17 +1288,10 @@ function registerBoqIpc() {
   ipcMain.handle('boq:list', () => boq.list());
   // عرض سعر من الحسبة: كل بند في الحسبة سطر في العرض بتكلفته
   ipcMain.handle('boq:quote', async () => {
-    const c = boq.calc(boq.d.current);
-    if (!c) return { ok: false, error: 'افتح حسبة الأول.' };
-    const p = boq.project(c.projectId);
-    const r = await boqCompute(c.data);
-    const items = r.items.filter((x) => x.cost > 0).map((x) => ({ description: x.name, qty: 1, unit: 'مقطوعية', unitPrice: Math.round(x.cost) }));
-    if (!items.length) return { ok: false, error: 'الحسبة لسه مفيهاش أسعار. حط الأسعار في التابات الأول.' };
-    const q = quotes.save({ client: p?.name || '', title: `${p?.name || ''} · ${c.name}`, description: `من حسبة الكميات "${c.name}"`, items, boqCalc: c.id, projectId: (p && projects.find(p.name)?.id) || '' });
-    c.quoteId = q.id; store.save();
-    store.addActivity('mahmoud', `طلّع عرض سعر من حسبة "${c.name}"`);
-    if (win && !win.isDestroyed()) { win.show(); win.focus(); send('quote:open', { id: q.id }); }
-    return { ok: true, id: q.id };
+    if (!boq.calc(boq.d.current)) return { ok: false, error: 'افتح حسبة الأول.' };
+    const r = await boqQuote(boq.d.current);
+    if (r.ok && win && !win.isDestroyed()) { win.show(); win.focus(); send('quote:open', { id: r.id }); }
+    return r;
   });
   ipcMain.handle('boq:open', (_e, id) => { boq.setCurrent(id); boqWin?.webContents.reload(); return true; });
   ipcMain.handle('boq:newProject', (_e, name) => boq.newProject(name));
@@ -1168,9 +1321,25 @@ async function officeTool(charId, name, input = {}) {
   }
   if (name === 'calendar_list') {
     const days = Math.max(1, Math.min(60, Number(input.days) || 14));
-    return eventsText(Date.now() - 864e5, Date.now() + days * 864e5) || 'مفيش مواعيد في الفترة دي.';
+    const from = Date.now() - 864e5; const to = Date.now() + days * 864e5;
+    const tasks = tasksCalText(from, to);
+    return [eventsText(from, to) || 'مفيش مواعيد في الفترة دي.', tasks ? `\n## التاسكات (مواعيد التسليم والمتكرر)\n${tasks}` : ''].join('');
+  }
+  if (name === 'calendar_add' && input.assignee && input.recurrence && input.recurrence !== 'none') {
+    if (!['kiro', 'mohra', 'kareem'].includes(input.assignee)) throw new Error('assignee لازم kiro أو mohra أو kareem');
+    const t = newTask({ charId: input.assignee, title: String(input.title || '').slice(0, 140), details: String(input.notes || ''), by: charId, from: charId === 'boussy' ? 'boussy' : 'schedule', ...agentTaskTime({ recurrence: input.recurrence, time: input.time, days_of_week: input.days_of_week, notify_telegram: input.notify_telegram, telegram_message: input.telegram_message }) });
+    return `اتحط في الكالندر كتاسك متكرر مقترح (${recur.label(t.recurrence)}) ومستني موافقة إسلام (id=${t.id}).`;
+  }
+  if (name === 'social_draft') {
+    if (charId !== 'kiro') throw new Error('الأداة دي لكيرو بس.');
+    const it = social.add({ kind: input.kind, caption: input.caption, hashtags: input.hashtags, media: (input.media || []).filter((f) => typeof f === 'string' && path.isAbsolute(f) && SOCIAL_MEDIA.test(f)), plan: input.plan, source: 'agent' });
+    store.addActivity('kiro', `جهّز ${{ post: 'بوست', story: 'ستوري', reel: 'ريلز' }[it.kind]} لإنستجرام ومستني موافقتك`);
+    notify('كيرو جهّز حاجة لإنستجرام', it.caption.slice(0, 90));
+    send('social:changed', {});
+    return `اتحط في طابور ميتا (id=${it.id}) ومستني موافقة إسلام. هو اللي هينشره بإيده؛ ما تقولش إنه اتنشر.`;
   }
   if (name === 'calendar_add') {
+    if (!input.at) throw new Error('لازم at (ميعاد) للميعاد العادي، أو assignee + recurrence للتاسك المتكرر.');
     const ev = addEvent({ ...input, by: charId, status: 'proposed' });
     store.addActivity(charId, `اقترح ميعاد في الكالندر: ${ev.title}`);
     notify(`${charName(charId)} اقترح ميعاد`, `${ev.title} · ${new Date(ev.at).toLocaleString('ar-EG')}`);
@@ -1356,7 +1525,8 @@ function publicState() {
     version: app.getVersion(),
     models: MODELS,
     spentToday: store.spentToday(),
-    tasks: store.data.tasks.slice(-200),
+    tasks: [...store.data.tasks.filter((t) => isTemplate(t) && t.status !== 'rejected').map((t) => ({ ...t, recLabel: recur.label(t.recurrence) })), ...store.data.tasks.filter((t) => !isTemplate(t)).slice(-250)],
+    social: social ? social.publicList() : [],
     approvals: (store.data.approvals || []).slice(-100),
     outbox: (store.data.outbox || []).slice(-100),
     followups: (store.data.followups || []).slice(-200),
@@ -1377,8 +1547,127 @@ function copyIn(filePaths) {
   });
 }
 
+// ===== الشاشة المقسومة: واتساب أو Meta Business Suite (ثلثين) + لوحة الموظف (ثلث) =====
+const pageOf = (kind) => (kind === 'meta' ? meta : wa.page);
+let wsKind = null;
+function openWorkspace(kind) {
+  if (!win || win.isDestroyed()) return;
+  if (win.isMinimized()) win.restore();
+  win.show(); win.focus();
+  send('ws:open', { kind });
+}
+function registerWorkspaceIpc() {
+  ipcMain.handle('ws:attach', (_e, { kind, bounds }) => {
+    const k = kind === 'meta' ? 'meta' : 'wa';
+    if (k === 'wa') { store.data.settings.waOn = true; store.save(); }
+    for (const other of ['wa', 'meta']) if (other !== k) pageOf(other)?.detach();
+    pageOf(k).attach(win, bounds);
+    wsKind = k;
+    return { ok: true };
+  });
+  ipcMain.on('ws:bounds', (_e, { kind, bounds }) => { if (kind === wsKind) pageOf(kind)?.setBounds(bounds); });
+  ipcMain.on('ws:visible', (_e, { kind, visible }) => { if (kind === wsKind) pageOf(kind)?.setVisible(visible); });
+  ipcMain.handle('ws:detach', (_e, kind) => { pageOf(kind)?.detach(); if (wsKind === kind) wsKind = null; return true; });
+  ipcMain.handle('ws:reload', (_e, kind) => { pageOf(kind)?.reload(); return true; });
+  ipcMain.handle('ws:popout', (_e, kind) => { pageOf(kind)?.popout(); if (wsKind === kind) wsKind = null; return true; });
+  ipcMain.handle('ws:home', (_e, kind) => { const p = pageOf(kind); if (p) p.loadURL(p.url, p.ua ? { userAgent: p.ua } : undefined); return true; });
+  // سحب ملف من لوحة كيرو وإفلاته جوه Meta Business Suite
+  ipcMain.on('ws:drag', (e, file) => {
+    if (typeof file !== 'string' || !fs.existsSync(file) || !SOCIAL_MEDIA.test(file)) return;
+    const { nativeImage } = require('electron');
+    let icon = /\.(jpe?g|png|webp)$/i.test(file) ? nativeImage.createFromPath(file) : null;
+    if (!icon || icon.isEmpty()) icon = nativeImage.createFromPath(path.join(__dirname, 'assets', 'icon.png'));
+    e.sender.startDrag({ file, icon: icon.resize({ width: 64 }) });
+  });
+
+  // مساعد الواتساب: الشات المفتوح + الموظف يكتب الرد + ابعت أو جدول
+  ipcMain.handle('wa:peek', async () => { try { return { ok: true, ...(await wa.peek(20)) }; } catch (err) { return { ok: false, error: friendlyError(err) }; } });
+  ipcMain.handle('wa:assist', async (_e, { charId, chat, messages, instruction, previous }) => {
+    const who = ['mohra', 'kiro'].includes(charId) ? charId : 'mohra';
+    try {
+      const tone = toneOf(who) || toneOf('mohra');
+      const convo = (messages || []).slice(-15).map((m) => `${m.from || '؟'}${m.at ? ` (${m.at})` : ''}: ${m.text || (m.image ? '[صورة]' : '')}`).join('\n');
+      const prompt = [
+        `إسلام فاتح شات الواتساب "${chat || 'شات'}" وعايزك تكتبي/تكتب الرد.`,
+        convo ? `## آخر الكلام في الشات\n${convo}` : '',
+        `## تعليمات إسلام\n${instruction}`,
+        previous ? `## الصيغة اللي فاتت (إسلام عايز صيغة تانية)\n${previous}` : '',
+        '', '## أسلوبك في الواتساب (التزم بيه)', tone,
+        '', 'اكتب الرد جاهز يتبعت زي ما هو، بالمصري، بأسلوبك وشخصيتك ومن غير توقيع (التوقيع بيتحط لوحده). من غير ملاحظات ولا أقواس ولا أسعار أو مواعيد إسلام ما قالهاش.',
+      ].filter(Boolean).join('\n');
+      const r = await brain.structured(who, prompt, { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] }, { effort: 'low', timeoutMs: 3 * 60 * 1000 });
+      return { ok: true, text: String(r.text || '').trim(), sign: waSign(who) };
+    } catch (err) { return { ok: false, error: friendlyError(err) }; }
+  });
+  ipcMain.handle('wa:schedule', (_e, { charId, to, text, sendAt }) => {
+    const d = new Date(sendAt);
+    if (!to || !String(text || '').trim() || isNaN(d)) return { ok: false, error: 'لازم الشات والرسالة والميعاد' };
+    const o = queueOutbox({ charId, chat: to, text, why: '🕒 جدولتها من شاشة الواتساب' });
+    o.sendAt = d.getTime(); o.status = 'scheduled'; store.save(); send('outbox:changed', o);
+    return { ok: true, id: o.id };
+  });
+
+  // طابور ميتا بتاع كيرو
+  ipcMain.handle('social:list', () => social.publicList());
+  ipcMain.handle('social:update', (_e, { id, patch }) => { const it = social.update(id, patch || {}); send('social:changed', {}); if (it && patch?.status === 'published') store.addActivity('kiro', `إسلام نشر ${it.kind === 'story' ? 'الستوري' : it.kind === 'reel' ? 'الريلز' : 'البوست'} ✅`); return !!it; });
+  ipcMain.handle('social:remove', (_e, id) => { social.remove(id); send('social:changed', {}); return true; });
+  ipcMain.handle('social:folder', (_e, id) => { const it = social.get(id); if (!it) return false; const dir = social.folder(it); if (!process.env.IBTKAR_NO_OPEN) shell.openPath(dir); return dir; });
+  ipcMain.handle('social:inbox', () => { fs.mkdirSync(social.inbox, { recursive: true }); if (!process.env.IBTKAR_NO_OPEN) shell.openPath(social.inbox); return social.inbox; });
+  ipcMain.handle('social:redraft', async (_e, id) => { const it = social.get(id); if (!it) return { ok: false }; try { await kiroCaption(it); return { ok: true }; } catch (err) { return { ok: false, error: friendlyError(err) }; } });
+  ipcMain.handle('social:add', async () => {
+    const r = await dialog.showOpenDialog(win, { title: 'صور أو فيديوهات لإنستجرام', properties: ['openFile', 'multiSelections'], filters: [{ name: 'ميديا', extensions: ['jpg', 'jpeg', 'png', 'webp', 'mp4', 'mov', 'm4v', 'webm'] }] });
+    if (r.canceled || !r.filePaths.length) return { ok: false };
+    const it = social.add({ media: r.filePaths.map((f) => social.keep(f)), source: 'manual', note: 'ضافها إسلام من البرنامج' });
+    send('social:changed', {});
+    kiroCaption(it).catch(() => {});
+    return { ok: true, id: it.id };
+  });
+}
+
+// كيرو يكتب الكابشن والخطة لميديا وصلت (من غير ما ينشر حاجة)
+async function kiroCaption(it, islamNote = '') {
+  send('char:busy', { charId: 'kiro', busy: true, label: 'بيكتب كابشن لإنستجرام' });
+  try {
+    const imgs = it.media.filter((f) => /\.(jpe?g|png|webp)$/i.test(f)).slice(0, 4);
+    const vids = it.media.filter((f) => !imgs.includes(f));
+    const prompt = [
+      'إسلام بعتلك ميديا علشان تتنشر على إنستجرام/فيسبوك (هو اللي هينشر بإيده من Meta Business Suite).',
+      imgs.length ? `صور (افتحها وشوفها): ${imgs.join(' ، ')}` : '',
+      vids.length ? `فيديوهات (مش هتقدر تشوفها، اعتمد على كلام إسلام وأسماء الملفات): ${vids.map((f) => path.basename(f)).join('، ')}` : '',
+      islamNote || it.note ? `كلام إسلام معاها: ${islamNote || it.note}` : '',
+      'قرر هي ستوري ولا ريلز ولا بوست (الفيديو القصير غالبًا ستوري أو ريلز)، واكتب كابشن بالمصري بأسلوب ابتكار، وهاشتاجات مناسبة (٥-١٢)، وخطة نشر قصيرة (أحسن وقت، ستيكرز للستوري، الكافر للريلز).',
+    ].filter(Boolean).join('\n');
+    const r = await brain.structured('kiro', prompt, { type: 'object', properties: { kind: { type: 'string', enum: ['post', 'story', 'reel'] }, caption: { type: 'string' }, hashtags: { type: 'array', items: { type: 'string' } }, plan: { type: 'string' } }, required: ['kind', 'caption'] }, { effort: 'low', files: imgs.map((p) => ({ path: p, name: path.basename(p) })), timeoutMs: 4 * 60 * 1000 });
+    social.update(it.id, { kind: r.kind, caption: r.caption, hashtags: r.hashtags || [], plan: r.plan || '' });
+    store.addActivity('kiro', 'كتب كابشن لميديا إنستجرام ومستني موافقتك');
+    return it;
+  } finally {
+    send('char:busy', { charId: 'kiro', busy: false });
+    send('social:changed', {});
+  }
+}
+// ميديا من بوت كيرو على تليجرام: الألبوم بيتجمع في كارت واحد
+const kiroBatches = new Map();
+function kiroMediaIn(file, caption, group) {
+  const kept = social.keep(file);
+  const key = group || `one-${Date.now()}`;
+  const b = kiroBatches.get(key) || { files: [], caption: '' };
+  b.files.push(kept); if (caption) b.caption = caption;
+  clearTimeout(b.timer);
+  b.timer = setTimeout(() => {
+    kiroBatches.delete(key);
+    const it = social.add({ media: b.files, note: b.caption, source: 'telegram' });
+    store.addActivity('kiro', `استلم ${b.files.length} ملف من تليجرام لإنستجرام`);
+    send('social:changed', {});
+    notify('📲 ميديا جديدة لإنستجرام', `كيرو استلم ${b.files.length} ملف وبيكتب الكابشن`, { telegram: false });
+    kiroCaption(it, b.caption).then(() => tgBots.kiro?.send(`✍️ جهزت الكابشن. هتلاقيه في لوحة الشغل وشاشة ميتا مستني موافقتك.`)).catch((err) => tgBots.kiro?.send(`الملفات اتحفظت، بس الكابشن ما اتكتبش دلوقتي: ${friendlyError(err)}`));
+  }, group ? 5000 : 1500);
+  kiroBatches.set(key, b);
+}
+
 function registerIpc() {
   registerBoqIpc();
+  registerWorkspaceIpc();
   ipcMain.handle('state:get', () => publicState());
   ipcMain.handle('update:get', () => updateInfo);
 
@@ -2008,6 +2297,46 @@ function registerIpc() {
   });
 
   ipcMain.handle('task:create', (_e, payload) => newTask({ ...payload, by: 'islam' }));
+  // تعديل تاسك من الكالندر (العنوان، الموظف، ميعاد التسليم، التكرار، تليجرام)
+  ipcMain.handle('task:update', (_e, { id, ...patch }) => {
+    const t = store.data.tasks.find((x) => x.id === id);
+    if (!t) return { ok: false, error: 'التاسك مش موجود' };
+    const wasTpl = isTemplate(t);
+    if (patch.title !== undefined && String(patch.title).trim()) t.title = String(patch.title).trim().slice(0, 140);
+    if (patch.details !== undefined) t.details = String(patch.details);
+    if (patch.charId && CHARACTERS.some((c) => c.id === patch.charId)) t.charId = patch.charId;
+    if (patch.speed && SPEEDS[patch.speed]) t.speed = patch.speed;
+    if (patch.paused !== undefined) t.paused = !!patch.paused;
+    Object.assign(t, taskFields(patch));
+    if (isTemplate(t)) {
+      if (!wasTpl) t.status = 'scheduled';
+      t.action = t.action || 'run';
+      t.nextAt = recur.next(t.recurrence);
+    } else if (wasTpl) { t.status = 'approved'; t.nextAt = null; }
+    if (patch.dueAt !== undefined) t.dueWarned = false;
+    t.updatedAt = Date.now();
+    store.save(); send('tasks:changed', t);
+    return { ok: true, task: t };
+  });
+  // موافقة على تاسك متكرر اقترحه حد من الفريق
+  ipcMain.handle('task:schedule', (_e, { id, ok }) => {
+    const t = store.data.tasks.find((x) => x.id === id);
+    if (!t || !isTemplate(t)) return { ok: false };
+    t.status = ok ? 'scheduled' : 'rejected'; t.nextAt = ok ? recur.next(t.recurrence) : null; t.updatedAt = Date.now();
+    store.save(); send('tasks:changed', t);
+    store.addActivity(t.charId, ok ? `إسلام وافق على التاسك المتكرر "${t.title}"` : `إسلام رفض التاسك المتكرر "${t.title}"`);
+    return { ok: true };
+  });
+  ipcMain.handle('task:fireNow', (_e, id) => { const t = store.data.tasks.find((x) => x.id === id); if (!t || !isTemplate(t)) return { ok: false }; fireTemplate(t, Date.now()); return { ok: true }; });
+  // مواعيد التاسكات المتكررة في فترة (للكالندر)
+  ipcMain.handle('cal:range', (_e, { from, to }) => {
+    const out = [];
+    for (const t of store.data.tasks) {
+      if (!isTemplate(t) || !['scheduled', 'proposed'].includes(t.status) || t.paused) continue;
+      for (const at of recur.between(t.recurrence, Math.max(from, t.createdAt - 864e5), to)) out.push({ taskId: t.id, at });
+    }
+    return out;
+  });
   ipcMain.handle('task:runNow', (_e, id) => { const t = store.data.tasks.find((x) => x.id === id); if (t && t.status === 'queued') { t.speed = 'mid2'; runTask(t); } return true; });
   // زرار "تاسك" جنب نقطة في رد الموظف
   ipcMain.handle('task:fromLine', (_e, { charId, line, context }) => {
@@ -2178,11 +2507,12 @@ function registerIpc() {
       skp: skpSt.open ? L('on', `متوصل${skpSt.title ? ` · ${skpSt.title}` : ''}`) : skpRun ? L('warn', skpInstalled().length ? 'مفتوح بس الإضافة مش شغالة (افتحه من جديد)' : 'مفتوح بس إضافة مكتب ابتكار مش متركبة') : L('off', skpInstalled().length ? 'مقفول' : 'مقفول · الإضافة مش متركبة'),
       wa: waSt === 'ready' ? L('on', 'متوصل') : waSt === 'qr' ? L('warn', 'محتاج سكان من الموبايل') : waSt === 'loading' ? L('warn', 'بيحمّل...') : L('off', 'مش مفتوح'),
       tg: tgAll().map((b) => ({ id: b.id, ...(b.status === 'on' && b.paired ? L('on', `@${b.bot}`) : b.status === 'on' ? L('warn', `@${b.bot} · مستني الربط`) : b.hasToken ? L('err', 'التوكن مش شغال') : L('off', 'لسه ما اتعملش')) })),
-      ig: L('off', 'لسه ما اتوصلش (جاي قريب)'),
+      ig: (() => { const n = (store.data.social || []).filter((x) => x.status === 'pending' || x.status === 'approved').length; return meta?.alive ? L('on', `Meta Business Suite مفتوح جوه البرنامج${n ? ` · ${n} في طابور كيرو` : ''}`) : L('warn', `دوس تفتح Meta Business Suite وتسجل دخولك مرة${n ? ` · ${n} في طابور كيرو` : ''}`); })(),
     };
   });
   ipcMain.handle('pc:open', async (_e, id) => {
     if (id === 'wa') { store.data.settings.waOn = true; store.save(); wa.show(); return { ok: true }; }
+    if (id === 'ig') { openWorkspace('meta'); return { ok: true }; }
     if (process.env.IBTKAR_NO_OPEN) return { ok: true, action: 'test' };
     return pcapps.open(id);
   });
@@ -2249,13 +2579,13 @@ function registerIpc() {
     if (!t) return null;
     t.feedback.push({ text, at: Date.now() });
     store.save();
-    runTask(t);
+    if (!isTemplate(t)) runTask(t);
     return t;
   });
 
   ipcMain.handle('task:retry', (_e, id) => {
     const t = store.data.tasks.find((x) => x.id === id);
-    if (t) runTask(t);
+    if (t && !isTemplate(t)) runTask(t);
     return t;
   });
 
@@ -2574,7 +2904,12 @@ app.whenReady().then(() => {
       log: (t) => store.addActivity(id, t),
       onText: (text) => telegramText(text, id),
       onVoice: async (buf) => (await stt(buf, 'audio/ogg')).text,
-      onFile: async (p, name, caption) => {
+      onFile: async (p, name, caption, info = {}) => {
+        // كيرو: الصور والفيديوهات بتروح صندوق ميديا إنستجرام (مش ملفات الشركة)
+        if (id === 'kiro' && SOCIAL_MEDIA.test(p) && !/#ملف/.test(caption || '')) {
+          kiroMediaIn(p, caption, info.group);
+          return info.first === false ? '' : '📥 استلمت، وحطيتها في صندوق ميديا إنستجرام. هكتب الكابشن وأبعتلك أول ما يخلص ✍️';
+        }
         library.add(p, { category: 'other', note: caption || `اتبعت لـ${c?.name || id} من تليجرام` });
         send('library:changed', {});
         return charTelegram(id, `بعتلك ملف "${name}" في ملفات الشركة${caption ? `: ${caption}` : ''}. بص عليه.`);
@@ -2583,8 +2918,16 @@ app.whenReady().then(() => {
     tgBots[id].start();
   }
   wa = new WhatsApp({ icon: path.join(__dirname, 'assets', 'icon.png') });
+  wa.onShow = () => openWorkspace('wa');
+  meta = new EmbedView({
+    url: process.env.IBTKAR_META_URL || 'https://business.facebook.com/', partition: 'persist:meta-suite', title: 'Meta Business Suite · مكتب ابتكار', icon: path.join(__dirname, 'assets', 'icon.png'),
+    ua: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36',
+    allowPopup: (u) => { try { return /(^|\.)(facebook|instagram|fb|meta)\.com$/i.test(new URL(u).hostname); } catch { return false; } },
+  });
   if (store.data.settings.waOn) setTimeout(() => wa.ensure(false), 4000); // نفتح الجلسة في الخلفية علشان تفضل شغالة
   brain = new Brain({ store, getApiKey, getClaudeCli, characters: CHARACTERS, onToolEvent, library, projects, accounts, boq, suppliers });
+  social = new Social(store, path.join(store.dir, 'workspace', 'kiro', 'instagram-inbox'));
+  try { boqAutoLink(); } catch { /* ignore */ }
   startOfficeApi();
   // أي تاسك كان شغال والبرنامج اتقفل، نرجّعه "اتعطل" علشان إسلام يعيده
   for (const t of store.data.tasks) if (t.status === 'running') { t.status = 'error'; t.error = 'البرنامج اتقفل والتاسك شغال، دوس "إعادة".'; }
@@ -2616,5 +2959,5 @@ app.whenReady().then(() => {
   setupUpdates();
 });
 
-app.on('before-quit', () => { try { wa?.quit(); } catch { /* ignore */ } try { store?.saveNow(); } catch { /* ignore */ } });
+app.on('before-quit', () => { try { wa?.quit(); } catch { /* ignore */ } try { meta?.quit(); } catch { /* ignore */ } try { store?.saveNow(); } catch { /* ignore */ } });
 app.on('window-all-closed', () => { if (!process.env.IBTKAR_SELFTEST) app.quit(); });

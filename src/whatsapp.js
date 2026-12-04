@@ -1,6 +1,6 @@
 // واتساب الشركة جوه البرنامج: واتساب ويب في شباك لوحده بجلسة دايمة (إسلام بيعمل سكان مرة واحدة).
 // كيرو ومهرة بيقروا الشاتات، ويجهزوا ردود. مفيش رسالة بتطلع غير لما إسلام يوافق (outbox).
-const { BrowserWindow } = require('electron');
+const { EmbedView } = require('./embed');
 
 const URL_WA = process.env.IBTKAR_WA_URL || 'https://web.whatsapp.com/';
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36';
@@ -76,28 +76,36 @@ const PAGE_HELPERS = `
 
 class WhatsApp {
   constructor({ icon, onState } = {}) {
-    this.win = null;
     this.icon = icon;
     this.onState = onState;
     this.lock = Promise.resolve();
+    this.page = new EmbedView({ url: URL_WA, partition: 'persist:whatsapp', ua: UA, title: 'واتساب الشركة · مكتب ابتكار', icon });
+    this.onShow = null; // main.js بيحطها: تفتح الشاشة المقسومة جوه البرنامج
+  }
+
+  // متوافق مع الكود القديم: wa.win.webContents / wa.win.isDestroyed()
+  get win() {
+    if (!this.page.alive) return null;
+    const p = this.page;
+    return { webContents: p.view.webContents, isDestroyed: () => !p.alive, loadURL: (u, o) => p.loadURL(u, o) };
   }
 
   ensure(show = false) {
-    if (!this.win || this.win.isDestroyed()) {
-      this.win = new BrowserWindow({
-        width: 1100, height: 800, show, title: 'واتساب الشركة · مكتب ابتكار', icon: this.icon, autoHideMenuBar: true,
-        webPreferences: { partition: 'persist:whatsapp', contextIsolation: true, sandbox: true, backgroundThrottling: false },
-      });
-      this.win.webContents.setUserAgent(UA);
-      this.win.on('close', (e) => { if (!this.quitting) { e.preventDefault(); this.win.hide(); } });
-      this.win.webContents.setWindowOpenHandler(({ url }) => { require('electron').shell.openExternal(url); return { action: 'deny' }; });
-      this.win.loadURL(URL_WA, { userAgent: UA });
-    } else if (show) { this.win.show(); this.win.focus(); }
+    this.page.ensure();
+    if (show) { if (this.onShow) this.onShow(); else this.page.popout(); }
     return this.win;
   }
 
   show() { this.ensure(true); }
-  quit() { this.quitting = true; if (this.win && !this.win.isDestroyed()) this.win.destroy(); }
+  quit() { this.page.quit(); }
+
+  // الشات المفتوح دلوقتي في الواتساب (من غير ما نفتح شات تاني)
+  peek(limit = 20) {
+    return this.serial(async () => {
+      await this.ready();
+      return this.js(`({ chat: __ibk.current(), messages: __ibk.messages(${Number(limit) || 20}) })`);
+    });
+  }
 
   async js(code) {
     const w = this.ensure(false);

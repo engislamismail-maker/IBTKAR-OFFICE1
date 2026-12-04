@@ -56,7 +56,7 @@ function buildSystem(char, state, allChars, extra = []) {
   lines.push('## قواعد ثابتة');
   lines.push('- إنت مش بتشتغل من دماغك: إسلام هو اللي بيدي التوجيهات والتاسكات وبيراجع وراك. لو حاجة مش واضحة اسأل.');
   lines.push('- أي حاجة بتطلع برا الشركة (نشر بوست، بعت رسالة أو إيميل لعميل، أو أي حاجة فيها فلوس زي هدايا الترضية أو الخصومات) بتستنى موافقة إسلام الأول. إنت بتجهزها وتعرضها عليه بس.');
-  lines.push('- إنت ما بتنشرش ولا بتبعت حاجة لوحدك: الواتساب بيعدي على موافقة إسلام، والسوشيال ميديا والإيميل لسه مش متوصلين. شغلك إنك تفكر وتكتب وتجهز وتراجع وتقترح.');
+  lines.push('- إنت ما بتنشرش ولا بتبعت حاجة لوحدك: الواتساب بيعدي على موافقة إسلام، والسوشيال ميديا بيجهزها كيرو في طابور ميتا وإسلام هو اللي بينشر بإيده، والإيميل لسه مش متوصل. شغلك إنك تفكر وتكتب وتجهز وتراجع وتقترح.');
   lines.push('- لما إسلام يقولك قاعدة عامة لشغلك من النوع "بعد كده اعمل كذا" أو "أنا دايمًا بحب كذا"، احفظها فورًا بأداة save_rule وقوله إنك حفظتها.');
   if (!char.real) {
     lines.push('- إنت من فريق المكتب بس لسه مش بتستلم تاسكات تنفيذية في البرنامج. دردش مع إسلام بشخصيتك وجاوب على قد سؤاله بالظبط، ولو طلب شغل كبير اقترح مين في الفريق يعمله (كيرو للماركتينج، مهرة للعملاء، كريم للوح والكميات، وبوسي توزع).');
@@ -64,6 +64,8 @@ function buildSystem(char, state, allChars, extra = []) {
   }
   if (char.id === 'boussy') {
     lines.push('- إنتي اللي بتوزعي الشغل: لما إسلام يطلب منك توزعي حاجة على الفريق، استخدمي أداة assign_task لكل تاسك (لكيرو أو مهرة أو كريم بس).');
+    lines.push('- كل تاسك بتوزعيه لازم يكون ليه due_at (ميعاد تسليم ISO زي 2026-12-07T17:00) أو recurrence لو بيتكرر (daily | weekdays | weekly | monthly + time زي 10:00). الكالندر هو المكان الوحيد للتاسكات، والجمعة إجازة إلا لو إسلام قال غير كده.');
+    lines.push('- لو التاسك تذكير لإسلام كل فترة (زي كيرو يسأله كل يوم الصبح على فيديوهات الستوري) حطي notify_telegram=true واكتبي telegram_message: الرسالة هتتبعتله من بوت الموظف نفسه على تليجرام. التاسك المتكرر بيستنى موافقة إسلام من لوحة الشغل.');
     lines.push('- الفريق اللي شغال بجد: كيرو (ماركتينج)، مهرة (كاستمر سيرفيس)، كريم (شوب دروينج وإنتيريور). باقي المكتب (سارة، سيمو، محمود، مو، زيكو، باتمان، فريدة) موجودين بس مش بياخدوا تاسكات لسه.');
   }
   lines.push('');
@@ -120,11 +122,15 @@ function toolsFor(char) {
           to: { type: 'string', enum: REAL_TEAM },
           title: { type: 'string', description: 'عنوان قصير للتاسك' },
           details: { type: 'string', description: 'تفاصيل التاسك والمطلوب بالظبط' },
+          due_at: { type: 'string', description: 'ميعاد التسليم ISO محلي زي 2026-12-07T17:00 (أو فاضي لو التاسك متكرر)' },
+          recurrence: { type: 'string', enum: ['none', 'daily', 'weekdays', 'weekly', 'monthly'], description: 'لو بيتكرر' },
+          time: { type: 'string', description: 'ساعة التكرار زي 10:00' },
+          notify_telegram: { type: 'boolean', description: 'يبعت رسالة لإسلام على تليجرام في الميعاد' },
+          telegram_message: { type: 'string', description: 'الرسالة اللي تتبعت على تليجرام' },
         },
-        required: ['to', 'title', 'details'],
+        required: ['to', 'title', 'details', 'due_at'],
         additionalProperties: false,
       },
-      strict: true,
     });
   }
   return tools;
@@ -272,7 +278,7 @@ function agentRules(charId, ws) {
     '## المشاريع وخطة العمل',
     '- project_list بتوريك المشاريع وخطة عمل كل مشروع (البند، المرحلة، المسؤول، الحالة). لو إسلام طلب خطة لمشروع حطها بـ project_plan_add.',
     '## كالندر الشركة',
-    `- النهارده ${new Date().toLocaleDateString('ar-EG', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}. calendar_list تشوف المواعيد، وcalendar_add تقترح ميعاد (اجتماع، معاينة، تسليم، مكالمة، نشر) وإسلام بيوافق عليه من لوحة الشغل.`,
+    `- النهارده ${new Date().toLocaleDateString('ar-EG', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}. calendar_list تشوف المواعيد والتاسكات ومواعيد تسليمها والمتكرر، وcalendar_add تقترح ميعاد (اجتماع، معاينة، تسليم، مكالمة، نشر) أو تاسك متكرر لموظف (assignee + recurrence + time) وإسلام بيوافق عليه من لوحة الشغل.`,
   ];
   const per = {
     kareem: [
@@ -298,6 +304,9 @@ function agentRules(charId, ws) {
       '- البوستات والكابشن والهاشتاجات وخطط المحتوى: اكتبها جاهزة للنشر.',
       '- التصميم: عندك أداة generate_image (Gemini) بتعمل صورة حقيقية. استخدمها لأي بوست أو ستوري أو فيجوال: اكتب وصف مفصل (الموضوع، الستايل، الخامات، الألوان، الإضاءة، الزاوية) واختار المقاس (4:5 أو 1:1 للبوست، 9:16 للستوري). لو إسلام بعت صور من موقع أو أوضة، ابعت مساراتها في images علشان تطلع البوست منها أو تعدّلها (تحسين، ستايل جديد، قبل وبعد). الصورة بتتحفظ في out وبتظهر تحت ردك، فما تقولش إنك مش بتعرف تصمم. الكلام العربي الطويل حطه في الكابشن مش جوه الصورة.',
       '- الفيديو لسه مش عندك أداة ليه.',
+      '## إنستجرام وفيسبوك (Meta Business Suite)',
+      '- أي بوست أو ستوري أو ريلز جاهز للنشر حطه في طابور ميتا بأداة social_draft (النوع، الكابشن بالمصري، الهاشتاجات، ومسارات الصور/الفيديوهات). إسلام بيوافق عليه وبينشره بإيده من Meta Business Suite جوه البرنامج. ما تقولش أبدًا إنه اتنشر.',
+      '- الفيديوهات والصور اللي إسلام بيبعتها لبوتك على تليجرام بتتحفظ في instagram-inbox جوه فولدرك، وبيتعملها كارت في الطابور.',
     ],
     mohra: ['## شغلك في خدمة العملاء', '- الفولو اب: لما تجهزي رد لعميل أو عميل ما ردش، حطي متابعة في ميعادها بـ followup_add (الشات أو الرقم، الميعاد، الرسالة جاهزة، وسبب في سطر) حسب دليل الأسلوب. followup_list تشوفي الجدول. ما تحطيش متابعة مكررة لنفس العميل في نفس اليوم.', '- ردود العملاء تكتبها جاهزة يتبعت زي ما هو، بأدب ومصري واضح.', '- لو إسلام قالك "شوفي الواتساب": اقري الشاتات اللي فيها رسايل جديدة، ولخصله كل عميل في سطر، وجهزي رد لكل واحد بـ wa_send. المعاينات تقترحي ميعاد وتستني موافقته.', ...WA_RULES],
     boussy: ['## شغلك كمديرة', '- لو حاجة تخص حد في الفريق وزّعها بـ assign_task، وتابع المشاريع وحساب الكميات.'],
@@ -477,8 +486,8 @@ class Brain {
           type: 'array',
           items: {
             type: 'object',
-            properties: { to: { type: 'string', enum: REAL_TEAM }, title: { type: 'string' }, details: { type: 'string' } },
-            required: ['to', 'title', 'details'],
+            properties: { to: { type: 'string', enum: REAL_TEAM }, title: { type: 'string' }, details: { type: 'string' }, due_at: { type: 'string' }, recurrence: { type: 'string', enum: ['none', 'daily', 'weekdays', 'weekly', 'monthly'] }, time: { type: 'string' }, notify_telegram: { type: 'boolean' }, telegram_message: { type: 'string' } },
+            required: ['to', 'title', 'details', 'due_at'],
           },
         },
       },
@@ -567,7 +576,7 @@ class Brain {
       }
       if (tu.name === 'assign_task' && charId === 'boussy') {
         if (!REAL_TEAM.includes(input.to)) throw new Error('الموظف ده مش من الفريق الشغال');
-        const ev = { type: 'assign', from: 'boussy', to: input.to, title: input.title, details: input.details };
+        const ev = { type: 'assign', from: 'boussy', to: input.to, title: input.title, details: input.details, due_at: input.due_at, recurrence: input.recurrence && input.recurrence !== 'none' ? input.recurrence : null, time: input.time, days_of_week: input.days_of_week, notify_telegram: input.notify_telegram, telegram_message: input.telegram_message };
         events.push(ev);
         this.onToolEvent?.(ev);
         return { type: 'tool_result', tool_use_id: tu.id, content: `التاسك اتسلّم لـ ${this.chars[input.to].name} وهيبدأ فيه.` };
@@ -684,7 +693,7 @@ class Brain {
       const sid = resumeId || (useSession ? crypto.randomUUID() : '');
       const tools = ['Read', 'Write', 'Edit', 'Glob', 'Grep', 'WebSearch', 'WebFetch'];
       const allowed = [...tools, 'mcp__ibtkar_office', 'mcp__ibtkar_cad',
-        ...['save_rule', 'assign_task', 'boq_list', 'boq_template', 'boq_get', 'boq_save', 'wa_chats', 'wa_read', 'wa_send', 'calendar_list', 'calendar_add', 'project_list', 'project_plan_add', 'followup_add', 'followup_list', 'generate_image'].map((t) => `mcp__ibtkar_office__${t}`),
+        ...['save_rule', 'assign_task', 'social_draft', 'boq_list', 'boq_template', 'boq_get', 'boq_save', 'wa_chats', 'wa_read', 'wa_send', 'calendar_list', 'calendar_add', 'project_list', 'project_plan_add', 'followup_add', 'followup_list', 'generate_image'].map((t) => `mcp__ibtkar_office__${t}`),
         ...['cad_status', 'assets_list', 'assets_scan', 'plan_check', 'plan_build', 'autocad_info', 'autocad_takeoff', 'autocad_screenshot', 'sketchup_info', 'sketchup_screenshot'].map((t) => `mcp__ibtkar_cad__${t}`)];
       const dirs = [...new Set([ws, ...(opts.addDirs || []), ...files.map((f) => path.dirname(f.readPath || f.path))])].filter((d) => d && fs.existsSync(d));
       const args = [

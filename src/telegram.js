@@ -160,7 +160,7 @@ class Telegram {
       await this.send(await this.onText(heard));
       return;
     }
-    const doc = m.document || (m.photo ? m.photo[m.photo.length - 1] : null);
+    const doc = m.document || m.video || m.animation || m.video_note || (m.photo ? m.photo[m.photo.length - 1] : null);
     if (doc) {
       // ألبوم صور: الكابشن بييجي مع أول صورة بس، فبنفتكره لباقي الألبوم
       let cap = text;
@@ -169,11 +169,26 @@ class Telegram {
         if (cap) this.groupCaps[m.media_group_id] = cap;
         else cap = this.groupCaps[m.media_group_id] || '';
       }
-      const f = await this.download(doc.file_id, dir);
-      await this.send(await this.onFile(f.path, m.document?.file_name || path.basename(f.path), cap));
+      // البوتات بتنزّل لحد 20MB بس (حد تليجرام نفسه)
+      if (doc.file_size && doc.file_size > 20 * 1024 * 1024) { await this.send('الملف ده أكبر من 20MB وتليجرام مش بيسمح للبوت ينزّله 😕 ابعته مضغوط شوية، أو حطه في فولدر instagram-inbox على الكمبيوتر.'); return; }
+      let f;
+      try { f = await this.download(doc.file_id, dir); } catch (err) {
+        await this.send(/too big/i.test(err.message) ? 'الملف أكبر من 20MB وتليجرام مش بيسمح للبوت ينزّله 😕' : `ما قدرتش أنزّل الملف: ${err.message}`);
+        return;
+      }
+      const name = m.document?.file_name || m.video?.file_name || path.basename(f.path);
+      await this.send(await this.onFile(f.path, name, cap, { group: m.media_group_id || '', first: !m.media_group_id || !this._seenGroup(m.media_group_id), video: !!(m.video || m.animation || m.video_note) }));
       return;
     }
     if (text) await this.send(await this.onText(text));
+  }
+
+  _seenGroup(id) {
+    this.groups = this.groups || new Set();
+    if (this.groups.has(id)) return true;
+    this.groups.add(id);
+    if (this.groups.size > 50) this.groups = new Set([...this.groups].slice(-20));
+    return false;
   }
 
   state() {

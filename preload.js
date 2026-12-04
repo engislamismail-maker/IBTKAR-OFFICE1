@@ -149,8 +149,39 @@ contextBridge.exposeInMainWorld('office', {
   assetsScan: invoke('assets:scan'),
   assetsOpenIndex: invoke('assets:openIndex'),
   addActivity: invoke('activity:add'),
+  // 0.25: الكالندر الموحد
+  updateTask: invoke('task:update'),
+  scheduleTask: invoke('task:schedule'),
+  fireTaskNow: invoke('task:fireNow'),
+  calRange: invoke('cal:range'),
+  // 0.25: الشاشة المقسومة (واتساب / ميتا)
+  wsAttach: invoke('ws:attach'),
+  wsBounds: (kind, bounds) => ipcRenderer.send('ws:bounds', { kind, bounds }),
+  wsVisible: (kind, visible) => ipcRenderer.send('ws:visible', { kind, visible }),
+  wsDetach: invoke('ws:detach'),
+  wsReload: invoke('ws:reload'),
+  wsPopout: invoke('ws:popout'),
+  wsHome: invoke('ws:home'),
+  wsDrag: (file) => ipcRenderer.send('ws:drag', file),
+  waPeek: invoke('wa:peek'),
+  waAssist: invoke('wa:assist'),
+  waSchedule: invoke('wa:schedule'),
+  socialList: invoke('social:list'),
+  socialUpdate: invoke('social:update'),
+  socialRemove: invoke('social:remove'),
+  socialFolder: invoke('social:folder'),
+  socialInbox: invoke('social:inbox'),
+  socialRedraft: invoke('social:redraft'),
+  socialAdd: invoke('social:add'),
+  // 0.25: حساب الكميات جوه المشروع
+  boqForProject: invoke('boq:forProject'),
+  boqNewForProject: invoke('boq:newForProject'),
+  boqLink: invoke('boq:link'),
+  boqOpenCalc: invoke('boq:openCalc'),
+  boqDetails: invoke('boq:details'),
+  boqQuoteFrom: invoke('boq:quoteFrom'),
   on: (channel, fn) => {
-    const allowed = ['tasks:changed', 'char:busy', 'rules:changed', 'report:new', 'voice:progress', 'group:msg', 'group:typing', 'library:changed', 'chat:delta', 'reviews:changed', 'moods:changed', 'cad:event', 'chat:step', 'update:state', 'approvals:changed', 'outbox:changed', 'meeting:msg', 'meeting:typing', 'events:changed', 'event:due', 'quote:open', 'projects:changed', 'followups:changed', 'collects:changed', 'suppliers:changed', 'live:event'];
+    const allowed = ['tasks:changed', 'char:busy', 'rules:changed', 'report:new', 'voice:progress', 'group:msg', 'group:typing', 'library:changed', 'chat:delta', 'reviews:changed', 'moods:changed', 'cad:event', 'chat:step', 'update:state', 'approvals:changed', 'outbox:changed', 'meeting:msg', 'meeting:typing', 'events:changed', 'event:due', 'quote:open', 'projects:changed', 'followups:changed', 'collects:changed', 'suppliers:changed', 'live:event', 'ws:open', 'social:changed'];
     if (!allowed.includes(channel)) return;
     ipcRenderer.on(channel, (_e, payload) => fn(payload));
   },

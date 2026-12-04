@@ -22,24 +22,20 @@
     </div>
     <nav class="actions">
       <button id="btnUpdate" class="btn update" hidden></button>
-      <button id="btnWa" class="btn" title="واتساب الشركة">📱 واتساب</button>
-      <button id="btnWaNew" class="btn" title="رسالة واتساب جديدة بأسلوب الموظف">✉️ رسالة</button>
-      <button id="btnHome" class="btn" title="لوحة الشغل: محتاج موافقتك، شغال، خلص">🏠 الشغل</button>
-      <button id="btnCal" class="btn" title="كالندر الشركة">📅 الكالندر</button>
-      <button id="btnMeet" class="btn" title="أوضة الاجتماعات: اجتماع الفريق أو ون تو ون">🪑 اجتماع</button>
-      <button id="btnGroup" class="btn">💬 جروب ابتكار <span id="groupCount" class="count" hidden>0</span></button>
-      <button id="btnFiles" class="btn">📁 الملفات</button>
-      <button id="btnProjects" class="btn">🏗️ المشاريع <span id="flagCount" class="count" hidden>0</span></button>
-      <button id="btnSup" class="btn" title="كتالوج الموردين: صور بوستاتهم وبحث بالكلام">📇 الموردين</button>
-      <button id="btnBoq" class="btn">🧮 حساب الكميات</button>
-      <button id="btnTasks" class="btn">📋 التاسكات <span id="reviewCount" class="count" hidden>0</span></button>
-      <button id="btnReport" class="btn">🗂️ تقرير بوسي</button>
-      <button id="btnSettings" class="btn icon" title="الإعدادات">⚙️</button>
+      <button id="btnWa" class="btn" title="واتساب الشركة على الشاشة ومعاه مهرة أو كيرو"><i>📱</i><span>واتساب</span></button>
+      <button id="btnCal" class="btn" title="الكالندر: المواعيد والتاسكات والمتكرر"><i>📅</i><span>الكالندر</span><b id="calCount" class="count" hidden>0</b></button>
+      <button id="btnProjects" class="btn" title="المشاريع وحساب الكميات"><i>🏗️</i><span>المشاريع</span><b id="flagCount" class="count" hidden>0</b></button>
+      <button id="btnSup" class="btn" title="كتالوج الموردين: صور بوستاتهم وبحث بالكلام"><i>📇</i><span>الموردين</span></button>
+      <button id="btnFiles" class="btn" title="ملفات الشركة"><i>📁</i><span>الملفات</span></button>
+      <button id="btnGroup" class="btn" title="جروب ابتكار"><i>💬</i><span>جروب ابتكار</span><b id="groupCount" class="count" hidden>0</b></button>
+      <button id="btnMeet" class="btn" title="أوضة الاجتماعات: اجتماع الفريق أو ون تو ون"><i>🪑</i><span>الاجتماعات</span></button>
+      <button id="btnSettings" class="btn" title="الإعدادات"><i>⚙️</i><span>الإعدادات</span></button>
     </nav>
   </header>
 
   <main class="layout">
-    <aside id="board" class="board" hidden></aside>
+    <aside id="board" class="board"></aside>
+    <section id="ws" class="ws" hidden></section>
     <section class="stage-wrap">
       <div id="stage" class="stage">
         <img id="officeImg" src="../assets/office.jpg" alt="مكتب ابتكار" draggable="false" />
@@ -72,6 +68,10 @@
 
   <div id="meeting" class="meeting" hidden></div>
   <div id="toast" class="toast" hidden></div>
+  <script src="views/dock.js"></script>
+  <script src="views/calendar.js"></script>
+  <script src="views/workspace.js"></script>
+  <script src="views/project-boq.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

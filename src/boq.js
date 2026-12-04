@@ -81,6 +81,32 @@ class Boq {
     return { wasCurrent };
   }
 
+  // ربط مشاريع الحاسبة بمشاريع 🏗️ المشاريع بالاسم (officeProjectId). اللي إسلام ربطه بإيده ما بيتغيرش.
+  linkAll(officeProjects) {
+    const norm = (x) => String(x || '').trim().replace(/\s+/g, ' ').toLowerCase();
+    let changed = 0;
+    for (const bp of this.d.projects) {
+      if (bp.officeProjectId && officeProjects.some((o) => o.id === bp.officeProjectId)) continue;
+      const n = norm(bp.name);
+      const hit = officeProjects.find((o) => norm(o.name) === n) || officeProjects.find((o) => norm(o.name).length > 2 && (n.includes(norm(o.name)) || norm(o.name).includes(n)));
+      if (hit) { bp.officeProjectId = hit.id; changed++; } else if (bp.officeProjectId) { delete bp.officeProjectId; changed++; }
+    }
+    if (changed) this.store.save();
+    return changed;
+  }
+
+  // مشروع الحاسبة المربوط بمشروع المكتب (ولو مش موجود يتعمل بنفس الاسم)
+  forOffice(op, create = false) {
+    let bp = this.d.projects.find((x) => x.officeProjectId === op.id);
+    if (!bp && create) { bp = this.newProject(op.name); bp.officeProjectId = op.id; this.store.save(); }
+    return bp || null;
+  }
+
+  calcsOfOffice(opId) {
+    const ids = new Set(this.d.projects.filter((x) => x.officeProjectId === opId).map((x) => x.id));
+    return this.d.calcs.filter((c) => ids.has(c.projectId));
+  }
+
   // سطرين للموظفين علشان يعرفوا فيه إيه
   contextLines() {
     if (!this.d.projects.length) return [];
