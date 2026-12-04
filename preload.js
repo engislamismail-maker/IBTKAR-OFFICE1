@@ -64,6 +64,14 @@ contextBridge.exposeInMainWorld('office', {
   wgPrepNow: invoke('wg:prepNow'),
   wgWeekly: invoke('wg:weekly'),
   wgPhotos: invoke('wg:photos'),
+  supList: invoke('sup:list'),
+  supPickImages: invoke('sup:pickImages'),
+  supAddImage: invoke('sup:addImage'),
+  supAddPhoto: invoke('sup:addPhoto'),
+  supUpdate: invoke('sup:update'),
+  supDelete: invoke('sup:delete'),
+  supSearch: invoke('sup:search'),
+  supOpen: invoke('sup:open'),
   groqTest: invoke('groq:test'),
   openDataDir: invoke('app:openData'),
   waChats: invoke('wa:chats'),
@@ -138,7 +146,7 @@ contextBridge.exposeInMainWorld('office', {
   assetsOpenIndex: invoke('assets:openIndex'),
   addActivity: invoke('activity:add'),
   on: (channel, fn) => {
-    const allowed = ['tasks:changed', 'char:busy', 'rules:changed', 'report:new', 'voice:progress', 'group:msg', 'group:typing', 'library:changed', 'chat:delta', 'reviews:changed', 'moods:changed', 'cad:event', 'chat:step', 'update:state', 'approvals:changed', 'outbox:changed', 'meeting:msg', 'meeting:typing', 'events:changed', 'event:due', 'quote:open', 'projects:changed', 'followups:changed', 'collects:changed'];
+    const allowed = ['tasks:changed', 'char:busy', 'rules:changed', 'report:new', 'voice:progress', 'group:msg', 'group:typing', 'library:changed', 'chat:delta', 'reviews:changed', 'moods:changed', 'cad:event', 'chat:step', 'update:state', 'approvals:changed', 'outbox:changed', 'meeting:msg', 'meeting:typing', 'events:changed', 'event:due', 'quote:open', 'projects:changed', 'followups:changed', 'collects:changed', 'suppliers:changed'];
     if (!allowed.includes(channel)) return;
     ipcRenderer.on(channel, (_e, payload) => fn(payload));
   },

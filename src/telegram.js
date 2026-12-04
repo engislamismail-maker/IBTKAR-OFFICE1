@@ -70,6 +70,24 @@ class Telegram {
     for (const c of chunks) await this.call('sendMessage', { chat_id: this.cfg.chatId, text: c }).catch((e) => this.log(`تليجرام: ${e.message}`));
   }
 
+  // صورة من الجهاز + كابشن (للكتالوج)
+  async sendPhoto(file, caption = '') {
+    if (!this.cfg.chatId || !this.getToken()) return;
+    const { net } = require('electron');
+    try {
+      const fd = new FormData();
+      fd.append('chat_id', String(this.cfg.chatId));
+      if (caption) fd.append('caption', String(caption).slice(0, 1000));
+      fd.append('photo', new Blob([fs.readFileSync(file)]), path.basename(file));
+      const res = await net.fetch(`${API}/bot${this.getToken()}/sendPhoto`, { method: 'POST', body: fd });
+      const j = await res.json().catch(() => ({}));
+      if (!j.ok) throw new Error(j.description || `Telegram ${res.status}`);
+    } catch (e) {
+      this.log(`تليجرام: ${e.message}`);
+      if (caption) await this.send(caption);
+    }
+  }
+
   async start() {
     if (this.running || !this.getToken()) return;
     this.running = true;
@@ -144,8 +162,15 @@ class Telegram {
     }
     const doc = m.document || (m.photo ? m.photo[m.photo.length - 1] : null);
     if (doc) {
+      // ألبوم صور: الكابشن بييجي مع أول صورة بس، فبنفتكره لباقي الألبوم
+      let cap = text;
+      if (m.media_group_id) {
+        this.groupCaps = this.groupCaps || {};
+        if (cap) this.groupCaps[m.media_group_id] = cap;
+        else cap = this.groupCaps[m.media_group_id] || '';
+      }
       const f = await this.download(doc.file_id, dir);
-      await this.send(await this.onFile(f.path, m.document?.file_name || path.basename(f.path), text));
+      await this.send(await this.onFile(f.path, m.document?.file_name || path.basename(f.path), cap));
       return;
     }
     if (text) await this.send(await this.onText(text));

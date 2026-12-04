@@ -18,6 +18,7 @@ const { Tts } = require('./src/tts');
 const { WhatsApp } = require('./src/whatsapp');
 const pcapps = require('./src/pcapps');
 const groqStt = require('./src/groq-stt');
+const { Suppliers, CATEGORIES: SUP_CATS, IMG_EXT: SUP_IMG } = require('./src/suppliers');
 const tts = new Tts();
 
 let library;
@@ -25,6 +26,7 @@ let quotes;
 let projects;
 let accounts;
 let boq;
+let suppliers;
 let boqWin = null;
 let tg;
 let wa;
@@ -552,9 +554,63 @@ async function makeWeeklyReport({ manual = false } = {}) {
 }
 
 // رسالة من تليجرام: بتروح لبوسي، إلا لو بدأت باسم حد من الفريق
+// ===== كتالوج الموردين =====
+const isSupCaption = (c) => /#مورد|#supplier/i.test(String(c || ''));
+const supPublic = (s) => ({ ...s, images: (s.images || []).map((i) => ({ ...i, url: `file:///${i.file.replace(/\\/g, '/')}` })) });
+
+// صورة بوست مورد → بوسي تقراها → كارت جديد أو تدمجه مع مورد موجود
+async function supplierFromImage(p, caption = '', via = 'app') {
+  send('char:busy', { charId: 'boussy', busy: true, label: 'بتقرا بوست مورد' });
+  try {
+    const info = await suppliers.extract(brain, p, caption);
+    if (!info.isSupplier && !String(caption).replace(/#مورد/g, '').trim()) {
+      const f = library.add(p, { category: 'other', note: caption || 'صورة مش لمورد' });
+      send('library:changed', {});
+      return `📷 الصورة دي مش باينة إنها لمورد، حطيتها في ملفات الشركة. لو هي لمورد ابعتها تاني واكتب معاها اسمه أو بيبيع إيه.`;
+    }
+    const { s, merged } = suppliers.upsert(info, p, { caption });
+    send('suppliers:changed', {});
+    store.addActivity('boussy', `${merged ? 'حدّثت' : 'ضافت'} المورد "${s.name}" في الكتالوج`);
+    const lines = [
+      `${merged ? '🔁 المورد ده عندنا، ضفت الصورة والبيانات الجديدة على كارته' : '📇 ضفت مورد جديد للكتالوج'}:`,
+      `• ${s.name} — ${s.category}`,
+      s.products?.length ? `• بيبيع: ${s.products.slice(0, 8).join('، ')}` : '',
+      s.location ? `• المكان: ${s.location}` : '',
+      s.phones?.length ? `• تليفون: ${s.phones.join(' / ')}` : '',
+      info.question ? `\n❓ ${info.question}` : '',
+    ].filter(Boolean);
+    return lines.join('\n');
+  } catch (err) {
+    return `معلش يا باشمهندس، ما قدرتش أقرا الصورة دي: ${friendlyError(err)}`;
+  } finally {
+    send('char:busy', { charId: 'boussy', busy: false });
+  }
+}
+
+async function supplierSearchTelegram(q) {
+  if (!q) return `ابعت "#مورد" وبعدها اللي بتدور عليه، زي: #مورد حد بيبيع معادن\nولو عايز تضيف مورد: ابعت صورة البوست واكتب في الكابشن #مورد\nعندنا دلوقتي ${suppliers.list().length} مورد.`;
+  try {
+    const r = await suppliers.search(brain, q);
+    if (!r.results.length) return `🔎 ${r.note || 'مفيش مورد في الكتالوج مناسب للطلب ده.'}`;
+    await tg.send(`🔎 أقرب موردين لـ «${q}»:${r.note ? `\n${r.note}` : ''}`);
+    for (const [i, x] of r.results.entries()) {
+      const s = x.s;
+      const cap = [`${i + 1}. ${s.name} — ${s.category}${s.rating ? ` ${'★'.repeat(s.rating)}` : ''}`, `ليه: ${x.reason}`, s.phones?.length ? `📞 ${s.phones.join(' / ')}` : '', s.location ? `📍 ${s.location}` : '', s.links?.[0] || ''].filter(Boolean).join('\n');
+      const img = (s.images || []).slice(-1)[0];
+      if (img && fs.existsSync(img.file)) await tg.sendPhoto(img.file, cap);
+      else await tg.send(cap);
+    }
+    return '';
+  } catch (err) {
+    return `معلش يا باشمهندس، ${friendlyError(err)}`;
+  }
+}
+
 async function telegramText(text, forceId) {
   const t = text.replace(/^\/start\s*/, '').trim();
   if (forceId) return charTelegram(forceId, t);
+  const sq = t.match(/^(?:#مورد|\/مورد|\/supplier|مورد:)\s*(.*)$/s);
+  if (sq) return supplierSearchTelegram(sq[1].trim());
   if (/^\/(help|مساعدة)/.test(t)) return 'اكتبلي أي حاجة وأنا أرد. ولو عايز حد معين ابدأ باسمه: كيرو، مهرة، كريم، محمود، سارة...\n/report تقرير النهارده\n/projects تنبيهات المشاريع';
   if (/^\/report/.test(t)) { const r = await makeDailyReport({ manual: true }); return r ? '' : 'مفيش تقرير'; }
   if (/^\/projects/.test(t)) { const f = projects.allFlags(); return f.length ? f.map((x) => `⚠️ ${x.project}: ${x.text}`).join('\n') : 'كل المشاريع ماشية تمام 👌'; }
@@ -1852,6 +1908,31 @@ function registerIpc() {
   ipcMain.handle('event:remove', (_e, id) => { store.data.events = (store.data.events || []).filter((x) => x.id !== id); store.save(); send('events:changed', {}); return true; });
   ipcMain.handle('wa:show', () => { store.data.settings.waOn = true; store.save(); wa.show(); return true; });
   ipcMain.handle('wa:state', () => wa.state());
+  // كتالوج الموردين
+  ipcMain.handle('sup:list', () => ({ list: suppliers.list().map(supPublic), cats: SUP_CATS }));
+  ipcMain.handle('sup:pickImages', async () => {
+    const r = await dialog.showOpenDialog(win, { title: 'صور بوستات الموردين', properties: ['openFile', 'multiSelections'], filters: [{ name: 'صور', extensions: SUP_IMG.map((e) => e.slice(1)) }] });
+    return r.canceled ? [] : r.filePaths;
+  });
+  ipcMain.handle('sup:addImage', async (_e, { path: p, caption }) => {
+    if (!p || !fs.existsSync(p)) return { ok: false, error: 'الصورة مش موجودة' };
+    const text = await supplierFromImage(p, caption || '#مورد', 'app');
+    return { ok: !/^معلش/.test(text), text };
+  });
+  ipcMain.handle('sup:addPhoto', (_e, { id, path: p }) => { const s = suppliers.addImage(id, p); send('suppliers:changed', {}); return s ? supPublic(s) : null; });
+  ipcMain.handle('sup:update', (_e, { id, patch }) => { const s = suppliers.update(id, patch || {}); send('suppliers:changed', {}); return s ? supPublic(s) : null; });
+  ipcMain.handle('sup:delete', (_e, id) => { const ok = suppliers.remove(id); send('suppliers:changed', {}); return ok; });
+  ipcMain.handle('sup:search', async (_e, q) => {
+    try {
+      const r = await suppliers.search(brain, String(q || ''));
+      return { ok: true, note: r.note, results: r.results.map((x) => ({ reason: x.reason, s: supPublic(x.s) })) };
+    } catch (err) {
+      // لو Claude مش متاح نرجع بحث الكلمات العادي
+      const quick = suppliers.quick(q).slice(0, 5);
+      return { ok: quick.length > 0, error: friendlyError(err), note: quick.length ? 'ده بحث بالكلمات بس (بوسي مش متاحة دلوقتي)' : '', results: quick.map((s) => ({ reason: '', s: supPublic(s) })) };
+    }
+  });
+  ipcMain.handle('sup:open', (_e, file) => { if (file && file.startsWith(suppliers.dir)) shell.openPath(file); return true; });
   ipcMain.handle('wg:list', () => ({ groups: wgList(), types: WG_TYPES, projects: projects.list().map((p) => ({ id: p.id, name: p.name })) }));
   ipcMain.handle('wg:chats', async (_e, q) => {
     try { return { ok: true, chats: q ? await wa.search(String(q)) : await wa.chats(80) }; } catch (err) { return { ok: false, chats: [], error: friendlyError(err) }; }
@@ -2254,6 +2335,7 @@ app.whenReady().then(() => {
   projects = new Projects(store);
   accounts = new Accounts(store);
   boq = new Boq(store);
+  suppliers = new Suppliers(store);
   tg = new Telegram({
     store,
     getToken: getTgToken,
@@ -2261,6 +2343,7 @@ app.whenReady().then(() => {
     onText: (text) => telegramText(text),
     onVoice: async (buf) => (await stt(buf, 'audio/ogg', 'voice.ogg')).text,
     onFile: async (p, name, caption) => {
+      if (isSupCaption(caption)) return supplierFromImage(p, caption, 'telegram');
       const f = library.add(p, { category: 'other', note: caption || 'اتبعت من تليجرام' });
       send('library:changed', {});
       try {
@@ -2294,7 +2377,7 @@ app.whenReady().then(() => {
   }
   wa = new WhatsApp({ icon: path.join(__dirname, 'assets', 'icon.png') });
   if (store.data.settings.waOn) setTimeout(() => wa.ensure(false), 4000); // نفتح الجلسة في الخلفية علشان تفضل شغالة
-  brain = new Brain({ store, getApiKey, getClaudeCli, characters: CHARACTERS, onToolEvent, library, projects, accounts, boq });
+  brain = new Brain({ store, getApiKey, getClaudeCli, characters: CHARACTERS, onToolEvent, library, projects, accounts, boq, suppliers });
   startOfficeApi();
   // أي تاسك كان شغال والبرنامج اتقفل، نرجّعه "اتعطل" علشان إسلام يعيده
   for (const t of store.data.tasks) if (t.status === 'running') { t.status = 'error'; t.error = 'البرنامج اتقفل والتاسك شغال، دوس "إعادة".'; }

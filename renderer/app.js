@@ -2354,8 +2354,115 @@ document.addEventListener('click', (e) => {
   speak(b.dataset.who, text).finally(() => setTimeout(() => b.classList.remove('on'), 500));
 });
 
+// ===== 📇 كتالوج الموردين =====
+const sup = { list: [], cats: [], cat: '', results: null, note: '', open: false };
+async function openSuppliers() {
+  const r = await office.supList();
+  sup.list = r.list; sup.cats = r.cats; sup.open = true;
+  renderSuppliers();
+}
+function supCard(s, reason) {
+  const img = (s.images || []).slice(-1)[0];
+  return `<div class="sup-card" data-id="${esc(s.id)}">
+    ${img ? `<img src="${fileUrl(img.file)}" data-zoom="${esc(img.file)}" alt="" />` : '<div class="sup-noimg">📇</div>'}
+    <div class="sup-info"><b>${esc(s.name)}</b> <span class="chip">${esc(s.category)}</span>${s.images?.length > 1 ? ` <span class="muted">· ${s.images.length} صور</span>` : ''}
+      <div class="sup-stars">${[1, 2, 3, 4, 5].map((n) => `<span data-star="${n}" class="${n <= (s.rating || 0) ? 'on' : ''}">★</span>`).join('')}</div>
+      ${reason ? `<div class="sup-why">💡 ${esc(reason)}</div>` : ''}
+      ${s.products?.length ? `<div>🛒 ${esc(s.products.slice(0, 8).join('، '))}</div>` : ''}
+      ${s.summary ? `<div class="muted">${esc(s.summary)}</div>` : ''}
+      ${s.location ? `<div>📍 ${esc(s.location)}</div>` : ''}
+      ${s.phones?.length ? `<div>📞 ${esc(s.phones.join(' / '))}</div>` : ''}
+      ${s.notes ? `<div>📝 ${esc(s.notes)}</div>` : ''}
+      <div class="btns"><button class="btn ghost small" data-act="edit">✏️ تعديل</button><button class="btn ghost small" data-act="photo">📷 صورة</button></div>
+    </div></div>`;
+}
+function renderSuppliers() {
+  const counts = {};
+  for (const s of sup.list) counts[s.category] = (counts[s.category] || 0) + 1;
+  const shown = sup.results
+    ? sup.results.map((x) => supCard(x.s, x.reason)).join('')
+    : sup.list.filter((s) => !sup.cat || s.category === sup.cat).slice().reverse().map((s) => supCard(s)).join('');
+  openModal(`<h2>📇 كتالوج الموردين <span class="muted">(${sup.list.length})</span></h2>
+    <p class="hint">ابعت صورة بوست أو إعلان مورد، وبوسي هتقراها وتعمله كارت. ومن تليجرام: ابعت الصورة لبوسي واكتب في الكابشن <b>#مورد</b>، وللبحث اكتب: <b>#مورد حد بيبيع معادن</b>.</p>
+    <div class="btns"><button class="btn" id="supAdd">➕ ضيف صور موردين</button>
+      <input id="supQ" placeholder="بتدور على إيه؟ مثلًا: عايز حد بيبيع معادن" style="flex:1" />
+      <button class="btn ghost small" id="supMic">🎤 اتكلم</button><button class="btn small" id="supFind">🔎 دوّر</button></div>
+    <div id="supMsg"></div>
+    ${sup.results ? `<p class="hint">🔎 نتيجة البحث${sup.note ? `: ${esc(sup.note)}` : ''} <button class="btn ghost small" id="supClear">✖ رجوع للكتالوج</button></p>` : `<div class="sup-cats"><button class="chip ${!sup.cat ? 'on' : ''}" data-cat="">الكل</button>${Object.entries(counts).map(([c, n]) => `<button class="chip ${sup.cat === c ? 'on' : ''}" data-cat="${esc(c)}">${esc(c)} (${n})</button>`).join('')}</div>`}
+    <div class="sup-grid">${shown || '<p class="muted">لسه مفيش موردين هنا. دوس "➕ ضيف صور موردين".</p>'}</div>`);
+  const msg = (t, err) => { const b = $('#supMsg'); if (b) b.innerHTML = t ? `<p class="msg ${err ? 'err' : ''}">${esc(t).replace(/\n/g, '<br>')}</p>` : ''; };
+  $('#supAdd').addEventListener('click', async () => {
+    const files = await office.supPickImages();
+    if (!files.length) return;
+    const note = $('#supQ').value.trim();
+    const out = [];
+    for (const [i, f] of files.entries()) {
+      msg(`⏳ بوسي بتقرا الصورة ${i + 1} من ${files.length}...`);
+      const r = await office.supAddImage({ path: f, caption: `#مورد ${note}` });
+      out.push(r.text);
+    }
+    const r = await office.supList(); sup.list = r.list; sup.results = null;
+    renderSuppliers(); msg(out.join('\n\n'));
+  });
+  const find = async () => {
+    const q = $('#supQ').value.trim();
+    if (!q) return;
+    msg('⏳ بوسي بتدوّر في الكتالوج...');
+    const r = await office.supSearch(q);
+    if (!r.ok && !r.results?.length) { msg(r.error || 'مفيش نتايج', true); return; }
+    sup.results = r.results; sup.note = r.note || (r.results.length ? '' : 'مفيش مورد مناسب'); renderSuppliers();
+    $('#supQ').value = q;
+  };
+  $('#supFind').addEventListener('click', find);
+  $('#supQ').addEventListener('keydown', (e) => { if (e.key === 'Enter') find(); });
+  $('#supMic').addEventListener('click', () => toggleMic($('#supMic'), $('#supQ')));
+  $('#supClear')?.addEventListener('click', () => { sup.results = null; renderSuppliers(); });
+  document.querySelectorAll('.sup-cats [data-cat]').forEach((b) => b.addEventListener('click', () => { sup.cat = b.dataset.cat; renderSuppliers(); }));
+  document.querySelectorAll('.sup-card').forEach((card) => {
+    const id = card.dataset.id;
+    const s = sup.list.find((x) => x.id === id) || sup.results?.find((x) => x.s.id === id)?.s;
+    card.querySelector('[data-zoom]')?.addEventListener('click', (e) => office.supOpen(e.target.dataset.zoom));
+    card.querySelectorAll('[data-star]').forEach((st) => st.addEventListener('click', async () => {
+      const n = Number(st.dataset.star);
+      const u = await office.supUpdate({ id, patch: { rating: n === s.rating ? 0 : n } });
+      if (u) { Object.assign(s, u); renderSuppliers(); }
+    }));
+    card.querySelector('[data-act="photo"]').addEventListener('click', async () => {
+      const files = await office.supPickImages();
+      for (const f of files) { const u = await office.supAddPhoto({ id, path: f }); if (u) Object.assign(s, u); }
+      renderSuppliers();
+    });
+    card.querySelector('[data-act="edit"]').addEventListener('click', () => openSupEditor(s));
+  });
+}
+function openSupEditor(s) {
+  const list = (a) => esc((a || []).join('، '));
+  openModal(`<h2>✏️ ${esc(s.name)}</h2>
+    <label class="field"><span>الاسم</span><input id="seName" value="${esc(s.name)}" /></label>
+    <label class="field"><span>التصنيف</span><select id="seCat">${sup.cats.map((c) => `<option ${c === s.category ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select></label>
+    <label class="field"><span>بيبيع إيه (افصل بـ ،)</span><input id="seProd" value="${list(s.products)}" /></label>
+    <label class="field"><span>المكان</span><input id="seLoc" value="${esc(s.location || '')}" /></label>
+    <label class="field"><span>التليفونات (افصل بـ ،)</span><input id="sePh" value="${list(s.phones)}" /></label>
+    <label class="field"><span>لينكات</span><input id="seLinks" value="${list(s.links)}" /></label>
+    <label class="field"><span>كلمات بحث</span><input id="seTags" value="${list(s.tags)}" /></label>
+    <label class="field"><span>ملاحظاتك (أسعاره، تعاملنا معاه، إلخ)</span><textarea id="seNotes" rows="3">${esc(s.notes || '')}</textarea></label>
+    <div class="btns"><button class="btn" id="seSave">💾 حفظ</button><button class="btn ghost" id="seBack">رجوع</button><button class="btn ghost" id="seDel">🗑️ امسح المورد</button></div>`);
+  const arr = (v) => v.split(/[،,\n]/).map((x) => x.trim()).filter(Boolean);
+  $('#seBack').addEventListener('click', () => renderSuppliers());
+  $('#seSave').addEventListener('click', async () => {
+    const u = await office.supUpdate({ id: s.id, patch: { name: $('#seName').value, category: $('#seCat').value, products: arr($('#seProd').value), location: $('#seLoc').value, phones: arr($('#sePh').value), links: arr($('#seLinks').value), tags: arr($('#seTags').value), notes: $('#seNotes').value } });
+    if (u) Object.assign(s, u);
+    const r = await office.supList(); sup.list = r.list; renderSuppliers();
+  });
+  $('#seDel').addEventListener('click', async () => {
+    if (!$('#seDel').dataset.sure) { $('#seDel').dataset.sure = '1'; $('#seDel').textContent = '⚠️ متأكد؟ دوس تاني'; return; }
+    await office.supDelete(s.id);
+    const r = await office.supList(); sup.list = r.list; sup.results = sup.results?.filter((x) => x.s.id !== s.id) || null; renderSuppliers();
+  });
+}
+
 function openModal(html) { $('#modalBody').innerHTML = html; $('#modal').hidden = false; }
-function closeModal() { $('#modal').hidden = true; }
+function closeModal() { $('#modal').hidden = true; sup.open = false; }
 
 // ===== الشريط العلوي والتيكر =====
 function renderTop() {
@@ -2819,6 +2926,8 @@ async function init() {
   office.on('outbox:changed', () => reload());
   $('#btnWa')?.addEventListener('click', () => office.waShow());
   $('#btnWaNew')?.addEventListener('click', () => openWaCompose());
+  $('#btnSup')?.addEventListener('click', () => openSuppliers());
+  office.on('suppliers:changed', async () => { if (!$('#modal').hidden && $('.sup-grid') && !sup.results) { const r = await office.supList(); sup.list = r.list; renderSuppliers(); } });
   $('#btnMeet').addEventListener('click', openMeetingRoom);
   $('#btnCal').addEventListener('click', () => openCalendar());
   office.on('events:changed', () => reload());

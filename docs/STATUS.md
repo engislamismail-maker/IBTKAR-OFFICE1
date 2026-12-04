@@ -84,7 +84,13 @@ An Electron 38 Windows app: a virtual office of AI employees on his always-on PC
 
 ## 0.20 (Dec 4): Mohra's week for client groups + WhatsApp signature (see map). Not tested on real WhatsApp: group search and image sending.
 
-## Approved next: 0.21 (was "0.19", plan sent Dec 4)
+## 0.21 (Dec 4): Supplier catalog
+- `src/suppliers.js` (store.data.suppliers, images in DATA/suppliers/). Boussy vision-extracts name/category/products/location/phones/links/tags from a post screenshot; merges with same supplier (same phone or name, or model's sameAs). Search = Boussy ranks the catalog by meaning (top 5 + reason); fallback keyword search.
+- App: header 📇 الموردين (cards w/ image, categories, stars, notes, edit, add photo, text/mic search). Telegram (Boussy bot): photo with caption #مورد → catalog (albums keep caption); text "#مورد <need>" → results with photos (sendPhoto).
+- `_shared/suppliers.md` is rewritten on every change; Kareem/Sarah/Boussy/Mahmoud/Mo get a context line pointing to it.
+- Not tested with real Telegram/real screenshots yet.
+
+## Approved next: 0.22 (was "0.21")
 9. Supplier sites list in Settings + daily morning price update by Boussy & Mahmoud into a growing materials DB (start from /mnt/project-files/boq-methods/supplier-prices.json; bnaia API best).
 10. Calendar notes/deadlines with date+time for a specific person.
 11. BOQ: new project/calc saved; quote includes material specs (ceramic type, pipes...) built together with Islam.

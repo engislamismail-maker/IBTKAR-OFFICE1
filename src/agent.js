@@ -308,9 +308,10 @@ function changed(dir, before) {
 }
 
 class Brain {
-  constructor({ store, getApiKey, getClaudeCli, characters, onToolEvent, library, projects, accounts, boq }) {
+  constructor({ store, getApiKey, getClaudeCli, characters, onToolEvent, library, projects, accounts, boq, suppliers }) {
     this.store = store;
     this.boq = boq;
+    this.suppliers = suppliers;
     this.accounts = accounts;
     this.library = library;
     this.projects = projects;
@@ -323,7 +324,8 @@ class Brain {
   ctxLines(charId) {
     const money = ['mahmoud', 'boussy'].includes(charId) ? this.accounts?.contextLines() || [] : [];
     const qty = ['kareem', 'boussy', 'mahmoud'].includes(charId) ? this.boq?.contextLines() || [] : [];
-    return [...(this.library?.contextLines() || []), ...(this.projects?.contextLines() || []), ...money, ...qty];
+    const sup = ['kareem', 'sarah', 'boussy', 'mahmoud', 'mo'].includes(charId) ? this.suppliers?.contextLines() || [] : [];
+    return [...(this.library?.contextLines() || []), ...(this.projects?.contextLines() || []), ...money, ...qty, ...sup];
   }
 
   client() {
