@@ -153,6 +153,13 @@ const OFFICE_TOOLS = [
     inputSchema: { type: 'object', properties: { chat: { type: 'string' }, phone: { type: 'string', description: 'Egyptian mobile like 01xxxxxxxxx, only for a new contact' }, text: { type: 'string' }, why: { type: 'string', description: 'one line for Islam: why this message' } }, required: ['text'] },
     run: (a) => office('wa_send', a),
   },
+  {
+    name: 'generate_image',
+    only: ['kiro', 'sarah'],
+    description: 'Make a real image with Gemini (Nano Banana): social media posts/visuals, interior concept renders, mood boards, or EDIT/RESTYLE existing photos (room photos, site photos). prompt = detailed English or Arabic description (subject, style, materials, colors, lighting, camera angle, composition; for posts say the format). images = full local paths of reference photos to edit or use as the base (from files Islam sent). The PNG is saved in your out/ folder and shown to Islam under your reply.',
+    inputSchema: { type: 'object', properties: { prompt: { type: 'string' }, images: { type: 'array', items: { type: 'string' }, description: 'optional local paths of 1-6 reference images' }, name: { type: 'string', description: 'short file name, e.g. بوست-ريسبشن' }, aspect_ratio: { type: 'string', enum: ['1:1', '4:5', '3:4', '4:3', '9:16', '16:9'], description: 'Instagram post 4:5 or 1:1, story 9:16, render 16:9' } }, required: ['prompt'] },
+    run: (a) => office('generate_image', a),
+  },
 ];
 
 function imgPart(file, label) {

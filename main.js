@@ -2,7 +2,7 @@ const { app, BrowserWindow, ipcMain, dialog, safeStorage, Notification, powerSav
 const fs = require('fs');
 const path = require('path');
 const { Store } = require('./src/store');
-const { Brain, MODELS, runCli, cliError, TONE_DEFAULT } = require('./src/agent');
+const { Brain, MODELS, runCli, cliError, TONE_DEFAULT, buildVoiceSystem } = require('./src/agent');
 const { CHARACTERS } = require('./src/characters');
 const { scriptedReply, suggestionsFor } = require('./src/scripted');
 const { CV } = require('./src/cv');
@@ -18,6 +18,10 @@ const { Tts } = require('./src/tts');
 const { WhatsApp } = require('./src/whatsapp');
 const pcapps = require('./src/pcapps');
 const groqStt = require('./src/groq-stt');
+const gApi = require('./src/gemini-api');
+const geminiStt = require('./src/gemini-stt');
+const geminiImage = require('./src/gemini-image');
+const geminiLive = require('./src/gemini-live');
 const { Suppliers, CATEGORIES: SUP_CATS, IMG_EXT: SUP_IMG } = require('./src/suppliers');
 const tts = new Tts();
 
@@ -92,8 +96,50 @@ function setGroqKey(k) {
 const OLD_STT_PROMPT = 'أوتوكاد، سكتش أب، شوب دروينج، مقايسة، حصر كميات، جيبسون بورد، محارة، سيراميك، بلان، كاد، موديلينج، AutoCAD, SketchUp, BOQ, 3D, render, layout';
 // لو المحفوظ هو القاموس القديم بالظبط، نستخدم الجديد الأكبر
 const groqPrompt = () => { const p = String(store.data.settings.sttPrompt || '').trim(); return p && p !== OLD_STT_PROMPT ? p : groqStt.PROMPT; };
+// ===== Gemini: المفتاح متشفر في الإعدادات، أو GEMINI_API_KEY في .env =====
+function getGeminiKey() {
+  const s = store?.data.settings || {};
+  if (s.geminiKeyEnc) { try { return safeStorage.decryptString(Buffer.from(s.geminiKeyEnc, 'base64')); } catch { /* ignore */ } }
+  if (s.geminiKeyPlain) return s.geminiKeyPlain;
+  if (process.env.GEMINI_API_KEY) return process.env.GEMINI_API_KEY;
+  for (const dir of [app.getPath('userData'), path.dirname(process.execPath), app.getAppPath()]) {
+    const k = groqStt.readEnv(path.join(dir, '.env')).GEMINI_API_KEY;
+    if (k) return k;
+  }
+  return null;
+}
+function setGeminiKey(k) {
+  const s = store.data.settings;
+  s.geminiKeyEnc = null; s.geminiKeyPlain = null;
+  if (!k) return;
+  if (safeStorage.isEncryptionAvailable()) s.geminiKeyEnc = safeStorage.encryptString(k).toString('base64'); else s.geminiKeyPlain = k;
+}
+const gModel = (kind) => String(store.data.settings.geminiModels?.[kind] || '').trim() || gApi.MODELS[kind];
+// الحد اليومي للصرف بيتطبق على Gemini كمان
+function geminiGuard() {
+  const key = getGeminiKey();
+  if (!key) throw Object.assign(new Error('مفتاح Gemini مش متحط. حطه في الإعدادات ⚙️.'), { code: 'NO_KEY' });
+  const cap = Number(store.data.settings.dailyCapUsd) || 0;
+  if (store.spentToday() >= cap) throw Object.assign(new Error(`وصلنا للحد الأقصى للصرف النهارده (${cap}$). تقدر ترفعه من الإعدادات ⚙️.`), { code: 'CAP' });
+  return key;
+}
+const sttProvider = () => (store.data.settings.sttProvider === 'groq' ? 'groq' : 'gemini');
+
+// المايك وفويسات تليجرام: Gemini لو متختار وفيه مفتاح، وإلا (أو لو حصل خطأ) Groq
 async function stt(buf, mime = 'audio/webm') {
-  return groqStt.transcribe(buf, { key: getGroqKey(), mime, prompt: groqPrompt() });
+  const groq = () => groqStt.transcribe(buf, { key: getGroqKey(), mime, prompt: groqPrompt() }).then((r) => ({ ...r, device: 'groq' }));
+  if (sttProvider() === 'gemini' && getGeminiKey()) {
+    let gErr;
+    try {
+      const key = geminiGuard();
+      const r = await geminiStt.transcribe(buf, { key, model: gModel('stt'), mime });
+      store.addGemini('stt', r.usd);
+      return { text: r.text, ms: r.ms, device: 'gemini' };
+    } catch (e) { gErr = e; }
+    if (getGroqKey()) { const r = await groq(); return { ...r, note: `Gemini: ${gErr.message} (اشتغلت بـ Groq)` }; }
+    throw gErr;
+  }
+  return groq();
 }
 
 
@@ -1200,7 +1246,21 @@ async function officeTool(charId, name, input = {}) {
     store.addActivity(charId, `عمل حسبة كميات "${c.name}" في ${p.name}`);
     return `اتحفظت حسبة جديدة: calc_id=${c.id}، المشروع ${p.name}، الاسم ${c.name}. إسلام يقدر يفتحها من زرار 🧮.\n\nsummary:\n${r.summary}`;
   }
+  if (name === 'generate_image') {
+    if (!['kiro', 'sarah'].includes(charId)) throw new Error('الأداة دي لكيرو وسارة بس.');
+    const r = await makeImage(charId, { prompt: input.prompt, images: input.images || input.reference_images || [], name: input.name, aspect: input.aspect_ratio || input.aspect });
+    return `${r.files.map((f) => `صورة: ${f}`).join('\n')}\nالصورة اتحفظت في out وهتظهر لإسلام تحت ردك.${r.text ? `\nملاحظة الموديل: ${r.text.slice(0, 300)}` : ''}`;
+  }
   throw new Error(`أداة مش معروفة: ${name}`);
+}
+// صورة بـ Gemini في فولدر out بتاع الموظف (كيرو وسارة)
+async function makeImage(charId, { prompt, images = [], name = '', aspect = '' }) {
+  const key = geminiGuard();
+  const outDir = path.join(brain.workspace(charId), 'out');
+  const r = await geminiImage.generate({ key, model: gModel('image'), prompt, images: (Array.isArray(images) ? images : [images]).filter(Boolean), outDir, name, aspect });
+  store.addGemini('image', r.usd);
+  store.addActivity(charId, `عمل صورة بـ Gemini: ${String(prompt).slice(0, 60)}`);
+  return r;
 }
 function startOfficeApi() {
   const http = require('http');
@@ -1291,7 +1351,7 @@ function publicState() {
   const s = store.data.settings;
   return {
     characters: CHARACTERS.map((c) => ({ ...c, home: c.pos, pos: { ...c.pos, ...(store.data.positions?.[c.id] || {}) }, pos3: store.data.positions3d?.[c.id] || null, suggest: suggestionsFor(c.id), state: store.charState(c.id, c) })),
-    settings: { model: s.model, dailyCapUsd: s.dailyCapUsd, workStart: s.workStart, workEnd: s.workEnd, autoStart: s.autoStart !== false, hasKey: !!getApiKey(), engine: s.engine === 'api' ? 'api' : 'subscription', claudePath: s.claudePath || '', cliFound: getClaudeCli()?.path || '', notifications: s.notifications !== false, morningBrief: s.morningBrief !== false, dailyPost: s.dailyPost !== false, monthlyPlan: s.monthlyPlan !== false, voiceReplies: s.voiceReplies !== false, waSigns: Object.fromEntries(Object.keys(WA_SIGN_DEFAULT).map((k) => [k, (s.waSigns || {})[k] ?? WA_SIGN_DEFAULT[k]])), waSignOn: s.waSignOn !== false, hasGroq: !!getGroqKey(), groqInSettings: !!(s.groqKeyEnc || s.groqKeyPlain), sttPrompt: groqPrompt(), defaultSpeed: s.defaultSpeed || 'mid2', nightStart: s.nightStart ?? 1, nightEnd: s.nightEnd ?? 7, },
+    settings: { model: s.model, dailyCapUsd: s.dailyCapUsd, workStart: s.workStart, workEnd: s.workEnd, autoStart: s.autoStart !== false, hasKey: !!getApiKey(), engine: s.engine === 'api' ? 'api' : 'subscription', claudePath: s.claudePath || '', cliFound: getClaudeCli()?.path || '', notifications: s.notifications !== false, morningBrief: s.morningBrief !== false, dailyPost: s.dailyPost !== false, monthlyPlan: s.monthlyPlan !== false, voiceReplies: s.voiceReplies !== false, waSigns: Object.fromEntries(Object.keys(WA_SIGN_DEFAULT).map((k) => [k, (s.waSigns || {})[k] ?? WA_SIGN_DEFAULT[k]])), waSignOn: s.waSignOn !== false, hasGroq: !!getGroqKey(), groqInSettings: !!(s.groqKeyEnc || s.groqKeyPlain), sttPrompt: groqPrompt(), hasGemini: !!getGeminiKey(), geminiInSettings: !!(s.geminiKeyEnc || s.geminiKeyPlain), sttProvider: sttProvider(), callMode: s.callMode === 'classic' ? 'classic' : 'live', geminiModels: { stt: gModel('stt'), live: gModel('live'), image: gModel('image') }, geminiDefaults: gApi.MODELS, geminiToday: store.geminiToday(), defaultSpeed: s.defaultSpeed || 'mid2', nightStart: s.nightStart ?? 1, nightEnd: s.nightEnd ?? 7, },
     cv: Object.fromEntries(CHARACTERS.map((c) => [c.id, { ...(CV[c.id] || {}), ...(store.data.cv?.[c.id] || {}) }])),
     version: app.getVersion(),
     models: MODELS,
@@ -1425,6 +1485,22 @@ function registerIpc() {
       return { ok: true, reply, acts, spentToday: store.spentToday() };
     }
     if (acts.length) text = `${text}\n\n(البرنامج سجّل لوحده: ${acts.map((a) => a.text).join('، ')}. التاسك هتشتغل لوحدها في التاسكات، فما تنفذهاش هنا في الشات. رد على باقي الكلام بس.)`;
+
+    // سارة: "اعمليلي صورة/ريندر/تخيلي الأوضة دي..." تتعمل صورة بـ Gemini على طول (سارة مش وكيل Claude Code)
+    const imgFiles = (files || []).filter((f) => f?.path && geminiImage.isImage(f.path) && fs.existsSync(f.path));
+    if (charId === 'sarah' && getGeminiKey() && !useAgent(charId) && (/(صور[ةه]|صوره|ريندر|رندر|تخيّ?لي|اعمليلي شكل|صمميلي|غيّ?ري ستايل|مود ?بورد|render|image|photo)/i.test(text || '') || (imgFiles.length && /(عدّ?لي|غيّ?ري|خلّ?يها|اعملي|حوّ?لي|ستايل)/.test(text || '')))) {
+      send('char:busy', { charId, busy: true, label: 'بتعمل صورة...' });
+      try {
+        const r = await makeImage('sarah', { prompt: stripTags(text || ''), images: imgFiles.map((f) => f.path), name: 'سارة' });
+        const outs = r.files.map((f) => ({ name: path.basename(f), path: f }));
+        const reply = `اتفضل يا باشمهندس 🎨 ${imgFiles.length ? 'دي الأوضة بعد التعديل اللي طلبته.' : 'دي الصورة اللي طلبتها.'} لو عايز أغير حاجة (ألوان، خامات، إضاءة) قولي وأعدلها.`;
+        log.push({ role: 'char', text: reply, at: Date.now(), files: outs });
+        store.save();
+        return { ok: true, reply, files: outs, spentToday: store.spentToday() };
+      } catch (err) {
+        if (err.code !== 'CAP' && err.code !== 'NO_KEY') return { ok: false, error: `ما قدرتش أعمل الصورة: ${err.message}` };
+      } finally { send('char:busy', { charId, busy: false }); }
+    }
 
     // كريم: "ارسم على الأوتوكاد/السكتش اب" تروح لوضع الكمبيوتر على طول بدل الشات
     if (charId === 'kareem' && /(ارسم|إرسم|ارسملي|رسم|عدّ?ل|نفّ?ذ|اعمل)/.test(text || '') && /(اوتو ?كاد|أوتو ?كاد|الكاد|كاد|autocad|cad|سكتش|سكيتش|sketch ?up)/i.test(text || '')) {
@@ -1637,7 +1713,25 @@ function registerIpc() {
       'الخامات تكون متاحة في مصر (HPL، أكريليك، قشرة طبيعي، بورسلين، رخام، كوارتز، جبس بورد، ورق حائط...). الألوان hex حقيقية ومتناسقة (٥ ألوان). كل الكلام بالعربي المصري المهني.',
     ].filter(Boolean).join('\n');
     brain.structured('sarah', prompt, MOOD_SCHEMA, { effort: 'medium', files: m.files, timeoutMs: 10 * 60 * 1000 })
-      .then((result) => { m.result = result; m.status = 'done'; store.addActivity('sarah', `عملت مود بورد: ${result.concept}`); notify('🎨 سارة جهزت المود بورد', `${r.space}: ${result.concept}`); })
+      .then(async (result) => {
+        m.result = result;
+        // صور حقيقية للمود بورد بـ Gemini (لو فيه مفتاح): كونسبت للمساحة + لوحة خامات
+        if (getGeminiKey()) {
+          send('char:busy', { charId: 'sarah', busy: true, label: 'بترسم صور المود بورد' });
+          const pal = (result.palette || []).map((c) => `${c.name} ${c.hex}`).join(', ');
+          const mats = (result.materials || []).map((x) => `${x.element}: ${x.material} ${x.finish}`).join('; ');
+          const base = `Interior design concept "${result.concept}" for: ${r.space}${r.size ? ` (${r.size})` : ''}. Style: ${r.style || 'designer choice'}. Mood: ${(result.mood || []).join(', ')}. Color palette: ${pal}. Materials: ${mats}. Lighting: ${(result.lighting || []).join('; ')}. Egyptian upscale apartment context, materials available in Egypt.`;
+          const shots = [
+            { name: 'كونسبت', prompt: `${base}\nPhotorealistic interior render of the space, eye-level wide angle, natural daylight plus the described lighting.`, images: (m.files || []).map((f) => f.path || f) },
+            { name: 'مود-بورد', prompt: `${base}\nA clean flat-lay interior mood board on a neutral background: material samples, fabric swatches, color chips of the palette, a small furniture cutout and a lighting fixture. No text.`, images: [] },
+          ];
+          m.images = [];
+          for (const sh of shots) {
+            try { const g = await makeImage('sarah', { ...sh, aspect: '4:3' }); m.images.push(...g.files); } catch (e) { m.imageError = e.message; if (e.code === 'CAP' || e.code === 'NO_KEY' || e.code === 'AUTH') break; }
+          }
+        }
+        m.status = 'done'; store.addActivity('sarah', `عملت مود بورد: ${result.concept}`); notify('🎨 سارة جهزت المود بورد', `${r.space}: ${result.concept}`);
+      })
       .catch((err) => { m.status = 'error'; m.error = friendlyError(err); })
       .finally(() => { store.save(); send('char:busy', { charId: 'sarah', busy: false }); send('moods:changed', m.id); });
     return moodsList();
@@ -1745,6 +1839,94 @@ function registerIpc() {
     return publicState();
   });
   ipcMain.handle('cv:reset', (_e, id) => { if (store.data.cv) delete store.data.cv[id]; store.save(); return publicState(); });
+
+  // ===== مكالمة Gemini Live: صوت مباشر في الاتجاهين + أدوات المكتب =====
+  let live = null; // { s: LiveSession, charId, inBuf, outBuf, startedAt, billed }
+  const liveEvent = (o) => send('live:event', o);
+  const liveFlush = () => {
+    if (!live) return;
+    const log = store.chat(live.charId);
+    const a = live.inBuf.trim(); const b = live.outBuf.trim();
+    if (a) log.push({ role: 'islam', text: a, at: Date.now(), voice: true, live: true });
+    if (b) log.push({ role: 'char', text: b, at: Date.now(), voice: true, live: true });
+    if (a || b) store.save();
+    live.inBuf = ''; live.outBuf = '';
+  };
+  const liveBill = () => {
+    if (!live) return;
+    const usd = live.s.usd();
+    const d = usd - live.billed;
+    if (d > 0) { live.billed = usd; store.addSpend(d); }
+  };
+  const liveEnd = (why) => {
+    if (!live) return;
+    const L = live;
+    liveFlush(); liveBill();
+    const g = store.data.spend[`gemini:${store.today()}`];
+    if (g && typeof g === 'object') { g.usd = Math.round((g.usd + L.billed) * 1e6) / 1e6; store.save(); }
+    live = null;
+    try { L.s.close(); } catch { /* ignore */ }
+    clearInterval(L.timer);
+    liveEvent({ type: 'end', why: why || '' });
+  };
+  ipcMain.handle('live:start', async (_e, { charId } = {}) => {
+    const char = CHARACTERS.find((c) => c.id === charId);
+    if (!char) return { ok: false, error: 'الشخصية دي مش موجودة.' };
+    let key;
+    try { key = geminiGuard(); } catch (e) { return { ok: false, error: e.message, code: e.code }; }
+    if (live) liveEnd('new');
+    const state = store.charState(charId, char);
+    const hist = store.chat(charId).filter((m) => m.text && (m.role === 'islam' || m.role === 'char')).slice(-10);
+    const system = [
+      buildVoiceSystem(char, state, geminiLive.LIVE_RULES, 10),
+      hist.length ? `\n## آخر كلام بينك وبين إسلام (للسياق بس)\n${hist.map((m) => `${m.role === 'islam' ? 'إسلام' : char.name}: ${String(m.text).slice(0, 400)}`).join('\n')}` : '',
+      `\nالنهارده ${new Date().toLocaleDateString('ar-EG', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}، والساعة ${new Date().toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' })}.`,
+    ].join('\n');
+    const s = new geminiLive.LiveSession({ key, model: gModel('live'), voice: geminiLive.voiceOf(charId), system, tools: geminiLive.toolsFor(charId) });
+    live = { s, charId, inBuf: '', outBuf: '', startedAt: Date.now(), billed: 0 };
+    const L = live;
+    store.addGemini('live', 0);
+    s.on('audio', (a) => { if (live === L) liveEvent({ type: 'audio', data: a.data, rate: a.rate }); });
+    s.on('inText', (t) => { if (live !== L) return; if (L.outBuf.trim()) liveFlush(); L.inBuf += t; liveEvent({ type: 'inText', text: t }); });
+    s.on('outText', (t) => { if (live !== L) return; L.outBuf += t; liveEvent({ type: 'outText', text: t }); });
+    s.on('interrupted', () => { if (live !== L) return; liveFlush(); liveEvent({ type: 'interrupted' }); });
+    s.on('turnComplete', () => { if (live !== L) return; liveFlush(); liveBill(); liveEvent({ type: 'turnComplete', spentToday: store.spentToday() }); });
+    s.on('goAway', () => liveEvent({ type: 'note', text: 'المكالمة هتقفل خلال لحظات (حد Gemini للمكالمة الواحدة). افتحها تاني لو محتاج.' }));
+    s.on('toolCall', async (calls) => {
+      const out = [];
+      for (const fc of calls) {
+        liveEvent({ type: 'tool', name: fc.name });
+        try { out.push({ id: fc.id, name: fc.name, result: await officeTool(charId, fc.name, fc.args || {}) }); }
+        catch (e) { out.push({ id: fc.id, name: fc.name, error: e.message }); }
+      }
+      if (live === L) s.sendToolResponses(out);
+    });
+    s.on('error', (e) => { if (live === L) liveEvent({ type: 'error', error: e.message }); });
+    s.on('close', ({ code, reason, byUs }) => {
+      if (live !== L || byUs) return;
+      const msg = code === 1008 || /key|auth|permission/i.test(reason) ? `Gemini رفض المكالمة: ${reason || 'المفتاح أو الموديل'}` : reason ? `المكالمة قفلت: ${reason}` : 'المكالمة قفلت.';
+      liveEnd(msg);
+    });
+    const ok = await new Promise((resolve) => {
+      const t = setTimeout(() => resolve({ ok: false, error: 'Gemini Live ما ردش. اتأكد من النت والموديل في الإعدادات.' }), 15000);
+      s.once('ready', () => { clearTimeout(t); resolve({ ok: true }); });
+      s.once('close', ({ reason }) => { clearTimeout(t); resolve({ ok: false, error: reason ? `Gemini: ${reason}` : 'Gemini قفل الاتصال. اتأكد من المفتاح والموديل.' }); });
+      try { s.start(); } catch (e) { clearTimeout(t); resolve({ ok: false, error: e.message }); }
+    });
+    if (!ok.ok) { if (live === L) { live = null; try { s.close(); } catch { /* ignore */ } } return ok; }
+    // الحد اليومي بيتراجع كل ١٥ ثانية أثناء المكالمة
+    L.timer = setInterval(() => {
+      if (live !== L) return;
+      liveBill();
+      if (store.spentToday() >= (Number(store.data.settings.dailyCapUsd) || 0)) liveEnd('وصلنا للحد الأقصى للصرف النهارده، فقفلت المكالمة.');
+    }, 15000);
+    return { ok: true, voice: geminiLive.voiceOf(charId), model: gModel('live') };
+  });
+  ipcMain.on('live:audio', (_e, buf) => {
+    if (!live?.s.ready || !buf) return;
+    live.s.sendAudio(Buffer.from(buf).toString('base64'));
+  });
+  ipcMain.handle('live:stop', () => { liveEnd(''); return true; });
 
   // المكالمة: الرد بيوصل حتة حتة علشان الصوت يبدأ على طول
   ipcMain.handle('chat:voice', async (_e, { charId, text, reqId }) => {
@@ -2138,6 +2320,14 @@ function registerIpc() {
     if (s.waSigns && typeof s.waSigns === 'object') cur.waSigns = Object.fromEntries(Object.entries(s.waSigns).map(([k, v]) => [k, String(v).slice(0, 60)]));
     if (s.waSignOn !== undefined) cur.waSignOn = !!s.waSignOn;
     if (s.groqKey) setGroqKey(String(s.groqKey).trim());
+    if (s.geminiKey) setGeminiKey(String(s.geminiKey).trim());
+    if (s.clearGemini) setGeminiKey('');
+    if (s.sttProvider) cur.sttProvider = s.sttProvider === 'groq' ? 'groq' : 'gemini';
+    if (s.callMode) cur.callMode = s.callMode === 'classic' ? 'classic' : 'live';
+    if (s.geminiModels && typeof s.geminiModels === 'object') {
+      cur.geminiModels = {};
+      for (const k of ['stt', 'live', 'image']) { const v = String(s.geminiModels[k] || '').trim(); if (v && v !== gApi.MODELS[k]) cur.geminiModels[k] = v.replace(/^models\//, ''); }
+    }
     if (s.clearGroq) setGroqKey('');
     if (s.sttPrompt !== undefined) cur.sttPrompt = String(s.sttPrompt).trim().slice(0, 1200);
     if (['slow', 'mid1', 'mid2', 'fast'].includes(s.defaultSpeed)) cur.defaultSpeed = s.defaultSpeed;
@@ -2220,11 +2410,20 @@ function registerIpc() {
       const buf = Buffer.from(audio?.data || audio || []);
       if (buf.length < 1500) return { ok: false, error: 'التسجيل قصير قوي، اتكلم تاني.' };
       const r = await stt(buf, audio?.mime || 'audio/webm');
-      return { ok: true, text: r.text, ms: r.ms, device: 'groq' };
+      return { ok: true, text: r.text, ms: r.ms, device: r.device, note: r.note || '' };
     } catch (err) {
-      const net = /fetch failed|ENOTFOUND|ECONN|network|getaddrinfo|ERR_INTERNET/i.test(String(err.message));
-      return { ok: false, error: net ? 'المايك محتاج إنترنت (Groq). اتأكد إن النت شغال وجرب تاني.' : err.message };
+      const net = err.code === 'NET' || /fetch failed|ENOTFOUND|ECONN|network|getaddrinfo|ERR_INTERNET/i.test(String(err.message));
+      return { ok: false, error: net ? 'المايك محتاج إنترنت. اتأكد إن النت شغال وجرب تاني.' : err.message };
     }
+  });
+  ipcMain.handle('gemini:test', async (_e, { key } = {}) => {
+    const k = String(key || getGeminiKey() || '').trim();
+    if (!k) return { ok: false, error: 'حط المفتاح الأول.' };
+    try {
+      const { json, ms } = await gApi.generate({ key: k, model: gModel('stt'), body: { contents: [{ role: 'user', parts: [{ text: 'رد بكلمة واحدة: تمام' }] }], generationConfig: { temperature: 0, maxOutputTokens: 20 } }, timeoutMs: 30000 });
+      store.addGemini('test', gApi.costOf('stt', json.usageMetadata));
+      return { ok: true, ms, model: gModel('stt') };
+    } catch (e) { return { ok: false, error: e.message }; }
   });
   ipcMain.handle('app:openData', () => { const f = path.join(app.getPath('userData'), '.env'); if (!fs.existsSync(f)) fs.writeFileSync(f, '# حط مفتاح Groq هنا\nGROQ_API_KEY=\n'); shell.showItemInFolder(f); return true; });
   ipcMain.handle('groq:test', async (_e, { key } = {}) => {

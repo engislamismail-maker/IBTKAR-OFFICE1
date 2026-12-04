@@ -493,7 +493,7 @@ async function paneChat(c, pane) {
   $('#suggest').querySelectorAll('.sq').forEach((b) => b.addEventListener('click', () => { input.value = b.textContent; sendChat(c); }));
   $('#micBtn').addEventListener('click', () => toggleMic($('#micBtn'), input));
   $('#callBtn').addEventListener('click', () => startCall(c));
-  $('#callBar').addEventListener('click', () => { if (call.on && speakingId) stopSpeaking(); });
+  $('#callBar').addEventListener('click', () => { if (live.on) liveInterrupt(); else if (call.on && speakingId) stopSpeaking(); });
   $('#attach')?.addEventListener('click', async () => { pendingFiles.push(...await office.pickFiles()); renderChips(); });
   $('#clearChat').addEventListener('click', async () => { await office.clearChat(c.id); renderDrawer(); });
   $('#hashTags')?.querySelectorAll('[data-h]').forEach((b) => b.addEventListener('click', () => {
@@ -566,7 +566,7 @@ async function listenOnce({ onLevel, onTick, vad = true, silenceMs = 2200, maxMs
 
 const fmtSec = (ms) => { const t = Math.floor(ms / 1000); return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`; };
 
-// زرار 🎤 (إملاء): دوسة تبدأ، ودوسة تانية توقف وتبعت لـ Groq. لحد ٣ دقايق.
+// زرار 🎤 (إملاء): دوسة تبدأ، ودوسة تانية توقف وتبعت (Gemini أو Groq). لحد ٣ دقايق.
 async function toggleMic(btn, input) {
   if (mic.busy) return;
   if (mic.h) { mic.h.stop(); return; }
@@ -591,7 +591,7 @@ async function toggleMic(btn, input) {
   btn.textContent = '⏳ بكتب كلامك...';
   try {
     const r = await office.transcribe(audio);
-    if (r?.ok) toast(`⏱ ${r.ms} ms · Groq`, 2500);
+    if (r?.ok) toast(r.note ? `⚠️ ${r.note}` : `⏱ ${r.ms} ms · ${r.device === 'gemini' ? 'Gemini' : 'Groq'}`, r.note ? 5000 : 2500);
     if (r.ok && r.text) {
       input.value = (input.value ? `${input.value.trimEnd()} ` : '') + r.text;
       input.focus();
@@ -622,6 +622,10 @@ function setCallState(state, level) {
 }
 async function startCall(c) {
   if (call.on) { endCall(); return; }
+  if (S.settings?.callMode !== 'classic' && S.settings?.hasGemini) {
+    const r = await startLiveCall(c);
+    if (r) return;
+  }
   call.on = true;
   call.id = c.id;
   $('#callBtn').classList.add('on');
@@ -642,7 +646,7 @@ async function startCall(c) {
       if (!audio) continue;
       setCallState('writing');
       const r = await office.transcribe(audio);
-      if (r?.ok) toast(`⏱ ${r.ms} ms · Groq`, 2000);
+      if (r?.ok) toast(`⏱ ${r.ms} ms · ${r.device === 'gemini' ? 'Gemini' : 'Groq'}`, 2000);
       if (!call.on) break;
       if (!r.ok) { toast(r.error, 6000); if (/إنترنت|مش شغال/.test(r.error || '')) break; continue; }
       if (!r.text) continue;
@@ -688,7 +692,131 @@ async function voiceTurn(c, text) {
   } else if (selected === c.id && tab === 'chat') addMsg('err', r.error);
   return r;
 }
+// ===== مكالمة Gemini Live: المايك بيتبعت PCM 16kHz أول بأول، والرد صوت 24kHz بيتشغل على طول =====
+// لو إسلام اتكلم أو داس على الشريط، الصوت اللي بيتقال بيتمسح فورًا (barge-in).
+const live = { on: false, cap: null, play: null, sources: new Set(), nextT: 0, mute: false, inB: null, outB: null, inT: '', outT: '', loud: 0, noise: 0.004 };
+function liveStopPlayback() {
+  for (const src of live.sources) { try { src.stop(); } catch { /* ignore */ } }
+  live.sources.clear();
+  live.nextT = 0;
+}
+function livePlay(b64, rate) {
+  if (!live.play || live.mute) return;
+  const bin = atob(b64);
+  const n = bin.length >> 1;
+  if (!n) return;
+  const f = new Float32Array(n);
+  for (let i = 0; i < n; i++) { let v = bin.charCodeAt(2 * i) | (bin.charCodeAt(2 * i + 1) << 8); if (v >= 32768) v -= 65536; f[i] = v / 32768; }
+  const ab = live.play.createBuffer(1, n, rate || 24000);
+  ab.copyToChannel(f, 0);
+  const src = live.play.createBufferSource();
+  src.buffer = ab;
+  src.connect(live.play.destination);
+  const now = live.play.currentTime;
+  if (live.nextT < now + 0.03) live.nextT = now + 0.06;
+  src.start(live.nextT);
+  live.nextT += ab.duration;
+  live.sources.add(src);
+  src.onended = () => { live.sources.delete(src); if (!live.sources.size && live.on) setCallState('listening'); };
+  setCallState('speaking');
+}
+function liveBubble(role, text) {
+  if (selected !== call.id || tab !== 'chat') return null;
+  const key = role === 'islam' ? 'inB' : 'outB';
+  const tkey = role === 'islam' ? 'inT' : 'outT';
+  live[tkey] += text;
+  const b = live[key];
+  if (!b || !b.isConnected) { live[key] = addMsg(role, live[tkey]); return live[key]; }
+  if (role === 'char') b.innerHTML = `<button class="spk" data-who="${esc(call.id)}" title="اسمع الرد بصوته">🔊</button>${md(live[tkey])}`;
+  else b.textContent = live[tkey];
+  $('#msgs').scrollTop = $('#msgs').scrollHeight;
+  return b;
+}
+function liveTurnEnd() { live.inB = null; live.outB = null; live.inT = ''; live.outT = ''; }
+function onLiveEvent(ev) {
+  if (!live.on) return;
+  if (ev.type === 'audio') livePlay(ev.data, ev.rate);
+  else if (ev.type === 'inText') { if (live.outT) liveTurnEnd(); live.mute = false; liveBubble('islam', ev.text); }
+  else if (ev.type === 'outText') liveBubble('char', ev.text);
+  else if (ev.type === 'interrupted') { liveStopPlayback(); liveTurnEnd(); setCallState('listening'); }
+  else if (ev.type === 'turnComplete') { live.mute = false; liveTurnEnd(); if (ev.spentToday !== undefined) { S.spentToday = ev.spentToday; renderTop(); } }
+  else if (ev.type === 'tool') toast(`🛠️ ${TOOL_LABEL[ev.name] || STEP_LABEL[ev.name] || ev.name}`, 2500);
+  else if (ev.type === 'note') toast(ev.text, 6000);
+  else if (ev.type === 'error') toast(`Gemini Live: ${ev.error}`, 6000);
+  else if (ev.type === 'end') { if (ev.why) toast(ev.why, 7000); endCall(); }
+}
+// إسلام داس على الشريط أو بدأ يتكلم: نسكّت الصوت فورًا، والباقي من نفس الرد ما يتشغلش
+function liveInterrupt() {
+  if (!live.on || !live.sources.size) return;
+  liveStopPlayback();
+  live.mute = true;
+  setCallState('listening');
+}
+async function startLiveCall(c) {
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+  } catch {
+    toast('مش قادر أوصل للمايك. اتأكد إن فيه مايك متوصل وإن الويندوز سامح للبرامج تستخدمه.', 6000);
+    return true;
+  }
+  call.on = true; call.id = c.id; live.on = true;
+  $('#callBtn').classList.add('on');
+  $('#callBtn').textContent = '⏳ بتصل...';
+  setCallState('thinking');
+  const r = await office.liveStart({ charId: c.id });
+  if (!r?.ok) {
+    stream.getTracks().forEach((t) => t.stop());
+    live.on = false; call.on = false;
+    $('#callBtn').classList.remove('on'); $('#callBtn').textContent = '📞 مكالمة';
+    $('#callBar').hidden = true;
+    toast(`${r?.error || 'Gemini Live ما اشتغلش'}، هكمل بالمكالمة العادية.`, 6000);
+    return false; // المكالمة العادية تشتغل بدلها
+  }
+  $('#callBtn').textContent = '⏹️ اقفل المكالمة';
+  try {
+    live.play = new AudioContext({ sampleRate: 24000 });
+    const ctx = new AudioContext({ sampleRate: 16000 });
+    await ctx.audioWorklet.addModule('pcm-worklet.js');
+    const src = ctx.createMediaStreamSource(stream);
+    const node = new AudioWorkletNode(ctx, 'pcm16', { processorOptions: { chunk: 1600 } });
+    node.port.onmessage = (e) => {
+      if (!live.on) return;
+      const { pcm, rms } = e.data;
+      office.liveAudio(pcm);
+      // أرضية الدوشة المتحركة: لو صوت إسلام عالي بوضوح وهي بتتكلم، نقطعها على طول
+      live.noise = rms < live.noise ? rms : live.noise * 1.004 + 0.00002;
+      const thr = Math.max(0.05, live.noise * 6);
+      live.loud = rms > thr ? live.loud + 1 : 0;
+      if (live.loud >= 3) liveInterrupt();
+      if (!live.sources.size) setCallState('listening', Math.min(1, rms / 0.08));
+    };
+    src.connect(node);
+    live.cap = { stream, ctx, node };
+    setCallState('listening', 0);
+    toast(`📞 ${c.name} معاك على Gemini Live`, 2500);
+  } catch (err) {
+    stream.getTracks().forEach((t) => t.stop());
+    toast(`مشكلة في الصوت: ${err.message}`, 6000);
+    endCall();
+  }
+  return true;
+}
+function endLive() {
+  if (!live.on && !live.cap) return;
+  live.on = false;
+  office.liveStop?.();
+  liveStopPlayback();
+  try { live.cap?.node.disconnect(); } catch { /* ignore */ }
+  live.cap?.stream.getTracks().forEach((t) => t.stop());
+  live.cap?.ctx.close().catch(() => {});
+  live.play?.close().catch(() => {});
+  live.cap = null; live.play = null; live.mute = false;
+  liveTurnEnd();
+}
+
 function endCall() {
+  endLive();
   call.on = false;
   call.h?.cancel();
   call.h = null;
@@ -710,6 +838,7 @@ const STEP_LABEL = {
   Read: '📖 بيقرا', Write: '💾 بيعمل ملف', Edit: '✏️ بيعدّل ملف', Glob: '🔎 بيدوّر في الملفات', Grep: '🔎 بيدوّر في الملفات',
   WebSearch: '🌐 بيدوّر في النت', WebFetch: '🌐 بيفتح صفحة', save_rule: '📌 بيحفظ قاعدة', assign_task: '📋 بيوزّع تاسك',
   boq_list: '🧮 بيشوف حسبات الكميات', boq_template: '🧮 بيجهّز حاسبة الكميات', boq_get: '🧮 بيقرا حسبة', boq_save: '🧮 بيعمل حسبة كميات',
+  generate_image: '🎨 بيعمل صورة', calendar_list: '📅 بيشوف الكالندر', calendar_add: '📅 بيحط ميعاد', project_list: '🏗️ بيشوف المشاريع', followup_add: '🔁 بيحط فولو اب', wa_chats: '💬 بيشوف الواتساب',
 };
 function stepLine(st) {
   if (st.kind === 'result') {
@@ -1173,6 +1302,7 @@ function boardHtml(m, big = false) {
   return `<div class="board ${big ? 'big' : ''}">
     <div class="board-head"><div><div class="cv-co">ابتكار · مود بورد</div><h3>${esc(x.concept || '')}</h3><div class="muted">${esc(m.req.space)}${m.req.size ? ` · ${esc(m.req.size)}` : ''}${m.req.style ? ` · ${esc(m.req.style)}` : ''}</div></div></div>
     <div class="swatches">${(x.palette || []).map((c) => `<div class="sw"><span style="background:${safeHex(c.hex)}"></span><b>${esc(c.name)}</b><small dir="ltr">${esc(c.hex)}</small><small>${esc(c.use)}</small></div>`).join('')}</div>
+    ${(m.images || []).length ? `<div class="outs mood-imgs">${m.images.map((p) => `<button class="out img" data-out="${esc(p)}"><img src="${fileUrl(p)}" alt="" loading="lazy" /></button>`).join('')}</div>` : ''}
     <p>${esc(x.story || '')}</p>
     <div class="moodw">${(x.mood || []).map((w) => `<span>${esc(w)}</span>`).join('')}</div>
     <h4>الخامات</h4>
@@ -1186,7 +1316,7 @@ async function paneMood(_c, pane) {
   const list = await office.moodsList();
   pane.innerHTML = `
     <div class="card">
-      <p class="hint">قول لسارة المساحة والستايل، وهي تطلعلك كونسبت، ألوان، خامات، إضاءة وأفكار تعرضها على العميل.</p>
+      <p class="hint">قول لسارة المساحة والستايل، وهي تطلعلك كونسبت، ألوان، خامات، إضاءة وأفكار تعرضها على العميل${S.settings?.hasGemini ? '، ومعاها صورة كونسبت ولوحة خامات حقيقية (Gemini). لو بعت صور المساحة، صورة الكونسبت بتطلع منها' : ''}.</p>
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
         <label class="field"><span>المساحة</span><input id="mdSpace" placeholder="مثلاً: ريسبشن وسفرة" /></label>
         <label class="field"><span>المقاس (اختياري)</span><input id="mdSize" placeholder="مثلاً: ٦×٤ متر" /></label>
@@ -1212,6 +1342,7 @@ async function paneMood(_c, pane) {
     paneMood(_c, pane);
   });
   pane.querySelectorAll('[data-mddel]').forEach((b) => b.addEventListener('click', async () => { await office.moodsDelete(b.dataset.mddel); paneMood(_c, pane); }));
+  bindOuts(pane);
   pane.querySelectorAll('[data-mdopen]').forEach((b) => b.addEventListener('click', () => {
     const m = list.find((x) => x.id === b.dataset.mdopen);
     openModal(`${boardHtml(m, true)}<div class="btns noprint"><span class="spacer"></span><button class="btn primary" id="mdPrint">🖨️ طباعة / PDF</button></div>`);
@@ -2077,7 +2208,24 @@ function openSettings() {
       <label class="chip"><input type="checkbox" id="sSignOn" ${s.waSignOn ? 'checked' : ''}/> شغّال</label>
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px">${Object.entries(s.waSigns || {}).map(([k, v]) => `<label class="field"><span>${esc(byId(k)?.name || k)}</span><input data-sign="${k}" value="${esc(v)}" /></label>`).join('')}</div>
     </div>
-    <div class="card"><b>🎤 المايك (Groq · whisper-large-v3-turbo)</b>
+    <div class="card"><b>✨ Gemini (المايك، المكالمة الفورية، الصور)</b>
+      <p class="hint">اعمل مفتاح من aistudio.google.com ← Get API key، والصقه هنا (أو <code dir="ltr">GEMINI_API_KEY=...</code> في ملف .env). من غيره البرنامج بيرجع لـ Groq والمكالمة العادية لوحده. صرف Gemini بيتحسب في الحد اليومي.</p>
+      <label class="field"><span>مفتاح Gemini ${s.geminiInSettings ? '(محفوظ ✅)' : s.hasGemini ? '(متاخد من .env ✅)' : ''}</span><input id="sGemKey" type="password" dir="ltr" placeholder="${s.hasGemini ? '••••••••' : 'AIza...'}" /></label>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+        <label class="field"><span>فهم الكلام (المايك وفويسات تليجرام)</span><select id="sSttProv"><option value="gemini" ${s.sttProvider !== 'groq' ? 'selected' : ''}>Gemini (موصى به)</option><option value="groq" ${s.sttProvider === 'groq' ? 'selected' : ''}>Groq</option></select></label>
+        <label class="field"><span>نوع المكالمة 📞</span><select id="sCallMode"><option value="live" ${s.callMode !== 'classic' ? 'selected' : ''}>Gemini Live (فوري)</option><option value="classic" ${s.callMode === 'classic' ? 'selected' : ''}>Classic (العادية)</option></select></label>
+      </div>
+      <details><summary class="hint">الموديلات (سيبها زي ما هي إلا لو جوجل غيرت الأسماء)</summary>
+        <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px">
+          <label class="field"><span>فهم الكلام</span><input id="sGmStt" dir="ltr" value="${esc(s.geminiModels?.stt || '')}" placeholder="${esc(s.geminiDefaults?.stt || '')}" /></label>
+          <label class="field"><span>المكالمة Live</span><input id="sGmLive" dir="ltr" value="${esc(s.geminiModels?.live || '')}" placeholder="${esc(s.geminiDefaults?.live || '')}" /></label>
+          <label class="field"><span>الصور</span><input id="sGmImg" dir="ltr" value="${esc(s.geminiModels?.image || '')}" placeholder="${esc(s.geminiDefaults?.image || '')}" /></label>
+        </div>
+      </details>
+      <div class="btns"><button class="btn small ghost" id="sGemTest">جرّب</button><span id="sGemOut" class="hint"></span>${s.geminiInSettings ? '<span class="spacer"></span><button class="btn small ghost" id="sGemClear">مسح المفتاح</button>' : ''}</div>
+      <p class="hint">Gemini النهارده: ${s.geminiToday?.requests || 0} طلب · حوالي ${(s.geminiToday?.usd || 0).toFixed(3)}$</p>
+    </div>
+    <div class="card"><b>🎤 المايك الاحتياطي (Groq · whisper-large-v3-turbo)</b>
       <p class="hint">اعمل حساب ببلاش على console.groq.com (بجوجل، من غير فيزا) ← API Keys ← Create API Key، والصقه هنا. أو حطه في ملف <code>.env</code> جوه فولدر بيانات البرنامج بالشكل ده: <code dir="ltr">GROQ_API_KEY=gsk_...</code></p>
       <label class="field"><span>مفتاح Groq ${s.groqInSettings ? '(محفوظ ✅)' : s.hasGroq ? '(متاخد من .env ✅)' : ''}</span><input id="sGroqKey" type="password" dir="ltr" placeholder="${s.hasGroq ? '••••••••' : 'gsk_...'}" /></label>
       <label class="field"><span>مصطلحات الشغل (بتساعده يفهمها صح)</span><textarea id="sSttPrompt" rows="2">${esc(s.sttPrompt || '')}</textarea></label>
@@ -2110,6 +2258,8 @@ function openSettings() {
       notifications: $('#sNotif').checked, morningBrief: $('#sBrief').checked, dailyPost: $('#sPost').checked, monthlyPlan: $('#sPlan').checked, voiceReplies: $('#sVoice').checked,
       waSignOn: $('#sSignOn')?.checked, waSigns: Object.fromEntries([...document.querySelectorAll('[data-sign]')].map((i) => [i.dataset.sign, i.value])),
       groqKey: $('#sGroqKey')?.value || undefined, sttPrompt: $('#sSttPrompt')?.value,
+      geminiKey: $('#sGemKey')?.value.trim() || undefined, sttProvider: $('#sSttProv')?.value, callMode: $('#sCallMode')?.value,
+      geminiModels: { stt: $('#sGmStt')?.value, live: $('#sGmLive')?.value, image: $('#sGmImg')?.value },
       defaultSpeed: $('#sSpeed')?.value, nightStart: $('#sNightS')?.value, nightEnd: $('#sNightE')?.value,
     });
     closeModal(); renderTop(); toast('اتحفظ ✅');
@@ -2121,6 +2271,12 @@ function openSettings() {
     $('#sGroqOut').textContent = r.ok ? `✅ شغال (${r.ms} ms)، دوس حفظ` : `❌ ${r.error}`;
   });
   $('#sGroqClear')?.addEventListener('click', async () => { S = await office.saveSettings({ clearGroq: true }); openSettings(); });
+  $('#sGemTest')?.addEventListener('click', async () => {
+    $('#sGemOut').textContent = '⏳...';
+    const r = await office.geminiTest({ key: $('#sGemKey').value.trim() });
+    $('#sGemOut').textContent = r.ok ? `✅ شغال (${r.ms} ms · ${r.model})، دوس حفظ` : `❌ ${r.error}`;
+  });
+  $('#sGemClear')?.addEventListener('click', async () => { S = await office.saveSettings({ clearGemini: true }); openSettings(); });
   $('#sEnvOpen')?.addEventListener('click', () => office.openDataDir());
   $('#conn').addEventListener('click', (e) => { const b = e.target.closest('[data-connapp]'); if (b) openPcApp(b.dataset.connapp); });
   $('#connRef').addEventListener('click', () => { $('#conn').style.opacity = .5; refreshPc().finally(() => { const c = $('#conn'); if (c) c.style.opacity = 1; }); });
@@ -3024,6 +3180,7 @@ async function init() {
       $('#groupCount').textContent = String(Number($('#groupCount').textContent || 0) + 1);
     }
   });
+  office.on('live:event', onLiveEvent);
   office.on('moods:changed', () => { if (selected === 'sarah' && tab === 'mood') renderDrawer(); });
   office.on('cad:event', onCadEvent);
   office.on('chat:step', onChatStep);

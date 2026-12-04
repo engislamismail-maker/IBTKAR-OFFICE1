@@ -73,6 +73,10 @@ contextBridge.exposeInMainWorld('office', {
   supSearch: invoke('sup:search'),
   supOpen: invoke('sup:open'),
   groqTest: invoke('groq:test'),
+  geminiTest: invoke('gemini:test'),
+  liveStart: invoke('live:start'),
+  liveStop: invoke('live:stop'),
+  liveAudio: (buf) => ipcRenderer.send('live:audio', buf),
   openDataDir: invoke('app:openData'),
   waChats: invoke('wa:chats'),
   waCompose: invoke('wa:compose'),
@@ -146,7 +150,7 @@ contextBridge.exposeInMainWorld('office', {
   assetsOpenIndex: invoke('assets:openIndex'),
   addActivity: invoke('activity:add'),
   on: (channel, fn) => {
-    const allowed = ['tasks:changed', 'char:busy', 'rules:changed', 'report:new', 'voice:progress', 'group:msg', 'group:typing', 'library:changed', 'chat:delta', 'reviews:changed', 'moods:changed', 'cad:event', 'chat:step', 'update:state', 'approvals:changed', 'outbox:changed', 'meeting:msg', 'meeting:typing', 'events:changed', 'event:due', 'quote:open', 'projects:changed', 'followups:changed', 'collects:changed', 'suppliers:changed'];
+    const allowed = ['tasks:changed', 'char:busy', 'rules:changed', 'report:new', 'voice:progress', 'group:msg', 'group:typing', 'library:changed', 'chat:delta', 'reviews:changed', 'moods:changed', 'cad:event', 'chat:step', 'update:state', 'approvals:changed', 'outbox:changed', 'meeting:msg', 'meeting:typing', 'events:changed', 'event:due', 'quote:open', 'projects:changed', 'followups:changed', 'collects:changed', 'suppliers:changed', 'live:event'];
     if (!allowed.includes(channel)) return;
     ipcRenderer.on(channel, (_e, payload) => fn(payload));
   },

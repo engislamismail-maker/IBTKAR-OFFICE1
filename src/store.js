@@ -20,6 +20,11 @@ const DEFAULTS = {
     morningBrief: true,  // صباح الخير من بوسي أول ما المكتب يفتح
     dailyPost: true,     // كيرو يجهز بوست كل يوم الصبح
     monthlyPlan: true,   // كيرو يعمل استراتيجية أول كل شهر
+    geminiKeyEnc: null,  // مفتاح Gemini متشفر
+    geminiKeyPlain: null,
+    sttProvider: 'gemini', // gemini (لو فيه مفتاح) أو groq
+    callMode: 'live',      // live = Gemini Live (لو فيه مفتاح)، classic = المكالمة القديمة
+    geminiModels: {},      // { stt, live, image } لو عايز تغير الموديلات الافتراضية
   },
   chars: {},     // id -> { rules: [], skills: {}, emotion }
   chats: {},     // id -> [ { role, text, at, files } ]
@@ -155,6 +160,23 @@ class Store {
     const k = this.today();
     this.data.spend[k] = (this.data.spend[k] || 0) + usd;
     this.save();
+  }
+
+  // Gemini: بيتحسب في نفس مصروف اليوم (علشان الحد اليومي)، ومعاه عداد طلبات لكل نوع
+  // spend['gemini:YYYY-MM-DD'] = { requests, usd, stt, live, image }
+  addGemini(kind, usd = 0) {
+    const day = this.today();
+    const k = `gemini:${day}`;
+    const g = this.data.spend[k] && typeof this.data.spend[k] === 'object' ? this.data.spend[k] : { requests: 0, usd: 0 };
+    g.requests += 1;
+    g.usd = Math.round((g.usd + (Number(usd) || 0)) * 1e6) / 1e6;
+    g[kind] = (g[kind] || 0) + 1;
+    this.data.spend[k] = g;
+    this.addSpend(Number(usd) || 0);
+  }
+
+  geminiToday() {
+    return this.data.spend[`gemini:${this.today()}`] || { requests: 0, usd: 0 };
   }
 }
 

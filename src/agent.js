@@ -295,7 +295,9 @@ function agentRules(charId, ws) {
       ...WA_RULES,
       '## شغلك في الماركتنج',
       '- لو إسلام بعت صور: افتحها وشوفها كويس قبل ما تكتب أو تصمم.',
-      '- البوستات والكابشن والهاشتاجات وخطط المحتوى: اكتبها جاهزة للنشر. التصميم والفيديو هيبقى عندك أدوات ليهم قريب.',
+      '- البوستات والكابشن والهاشتاجات وخطط المحتوى: اكتبها جاهزة للنشر.',
+      '- التصميم: عندك أداة generate_image (Gemini) بتعمل صورة حقيقية. استخدمها لأي بوست أو ستوري أو فيجوال: اكتب وصف مفصل (الموضوع، الستايل، الخامات، الألوان، الإضاءة، الزاوية) واختار المقاس (4:5 أو 1:1 للبوست، 9:16 للستوري). لو إسلام بعت صور من موقع أو أوضة، ابعت مساراتها في images علشان تطلع البوست منها أو تعدّلها (تحسين، ستايل جديد، قبل وبعد). الصورة بتتحفظ في out وبتظهر تحت ردك، فما تقولش إنك مش بتعرف تصمم. الكلام العربي الطويل حطه في الكابشن مش جوه الصورة.',
+      '- الفيديو لسه مش عندك أداة ليه.',
     ],
     mohra: ['## شغلك في خدمة العملاء', '- الفولو اب: لما تجهزي رد لعميل أو عميل ما ردش، حطي متابعة في ميعادها بـ followup_add (الشات أو الرقم، الميعاد، الرسالة جاهزة، وسبب في سطر) حسب دليل الأسلوب. followup_list تشوفي الجدول. ما تحطيش متابعة مكررة لنفس العميل في نفس اليوم.', '- ردود العملاء تكتبها جاهزة يتبعت زي ما هو، بأدب ومصري واضح.', '- لو إسلام قالك "شوفي الواتساب": اقري الشاتات اللي فيها رسايل جديدة، ولخصله كل عميل في سطر، وجهزي رد لكل واحد بـ wa_send. المعاينات تقترحي ميعاد وتستني موافقته.', ...WA_RULES],
     boussy: ['## شغلك كمديرة', '- لو حاجة تخص حد في الفريق وزّعها بـ assign_task، وتابع المشاريع وحساب الكميات.'],
@@ -343,7 +345,8 @@ class Brain {
     const money = ['mahmoud', 'boussy'].includes(charId) ? this.accounts?.contextLines() || [] : [];
     const qty = ['kareem', 'boussy', 'mahmoud'].includes(charId) ? this.boq?.contextLines() || [] : [];
     const sup = ['kareem', 'sarah', 'boussy', 'mahmoud', 'mo'].includes(charId) ? this.suppliers?.contextLines() || [] : [];
-    return [...(this.library?.contextLines() || []), ...(this.projects?.contextLines() || []), ...money, ...qty, ...sup];
+    const img = charId === 'sarah' ? ['- الصور: البرنامج بيعمل صور حقيقية بـ Gemini لما إسلام يطلب "صورة" أو "ريندر" أو يبعت صورة أوضة ويقول "غيّري ستايلها". لو طلب صورة في كلام عادي، قوليله يكتبها كده (مثلًا: اعمليلي صورة ريسبشن مودرن بألوان بيج). ما تقوليش إنك مش بتعرفي تعملي صور.'] : [];
+    return [...(this.library?.contextLines() || []), ...(this.projects?.contextLines() || []), ...money, ...qty, ...sup, ...img];
   }
 
   client() {
@@ -681,7 +684,7 @@ class Brain {
       const sid = resumeId || (useSession ? crypto.randomUUID() : '');
       const tools = ['Read', 'Write', 'Edit', 'Glob', 'Grep', 'WebSearch', 'WebFetch'];
       const allowed = [...tools, 'mcp__ibtkar_office', 'mcp__ibtkar_cad',
-        ...['save_rule', 'assign_task', 'boq_list', 'boq_template', 'boq_get', 'boq_save', 'wa_chats', 'wa_read', 'wa_send', 'calendar_list', 'calendar_add', 'project_list', 'project_plan_add', 'followup_add', 'followup_list'].map((t) => `mcp__ibtkar_office__${t}`),
+        ...['save_rule', 'assign_task', 'boq_list', 'boq_template', 'boq_get', 'boq_save', 'wa_chats', 'wa_read', 'wa_send', 'calendar_list', 'calendar_add', 'project_list', 'project_plan_add', 'followup_add', 'followup_list', 'generate_image'].map((t) => `mcp__ibtkar_office__${t}`),
         ...['cad_status', 'assets_list', 'assets_scan', 'plan_check', 'plan_build', 'autocad_info', 'autocad_takeoff', 'autocad_screenshot', 'sketchup_info', 'sketchup_screenshot'].map((t) => `mcp__ibtkar_cad__${t}`)];
       const dirs = [...new Set([ws, ...(opts.addDirs || []), ...files.map((f) => path.dirname(f.readPath || f.path))])].filter((d) => d && fs.existsSync(d));
       const args = [
