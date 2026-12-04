@@ -1,4 +1,4 @@
-# Ibtkar Office: status and handoff (v0.19.0, Dec 4 2026)
+# Ibtkar Office: status and handoff (v0.20.0, Dec 4 2026)
 
 Read this first. It's enough for small fixes, so you don't need to re-read the whole codebase.
 
@@ -36,6 +36,8 @@ An Electron 38 Windows app: a virtual office of AI employees on his always-on PC
 | Quotes / PDF | `src/quotes.js`, `quoteEditor()` in renderer |
 | Projects + action plan | `src/projects.js` (`plan[]`, `addPlan`, `flagsFor`), main.js `projectExtras`, `planToTask`, renderer `projectDetail`, `planHtml` |
 | WhatsApp (in-app WhatsApp Web) | `src/whatsapp.js` (DOM selectors, `send`). Every send goes to `store.data.outbox` and waits for approval on the board |
+| Mohra week (0.20): client WhatsApp groups | main.js `WG_TYPES`, `wgTodayItems`, `wgPrepare` (one brain.structured call per group → outbox items with `sendAt`, `groupId`, `itemId`, `files`), `wgMorning` (scheduler, once a day in work hours, not Friday), `wgWeekly` (Thursday summary to the company group), `sendOutbox` (text or images), `checkScheduledOutbox` (status `scheduled`). Approving an item with a future `sendAt` schedules it. Data `waGroups[{chat, projectId, note, active, days{weekday:[{type,time,idea,files,auto}]}, must{weekday}, payments[{amount,date,note,done}]}]`. IPC `wg:*`, `outbox:now`. Renderer `paneWeek` (Mohra tab 🗓️), `openWgPicker` (chat list or search), `openWgEditor`. whatsapp.js `search`, `sendImages` (clipboard paste + caption; unverified on real WhatsApp) |
+| WhatsApp signature | main.js `WA_SIGN_DEFAULT`, `waSign`, `signed()`: every send starts with "emoji name | ابتكار" per employee; settings `waSigns`, `waSignOn` |
 | Mohra tone + follow-ups | main.js `addFollowup`, `checkFollowups`; renderer `paneWa`; data `followups`, `waTone` |
 | Mahmoud collections | main.js `checkCollections`, `COLLECT_MSG`, IPC `collect:*`; data `collects`; source `src/accounts.js` (Firebase read-only or JSON import) |
 | Calendar | main.js `addEvent`, `checkEventReminders`, `autoMarketing` (daily post and monthly plan); renderer `openCalendar` |
@@ -80,7 +82,9 @@ An Electron 38 Windows app: a virtual office of AI employees on his always-on PC
 - Groq mic replaced everything (see map). Deterministic CAD pipeline (see map). Kareem's prompt in agent.js `cadWork` describes the 6-step flow.
 - Not verified on real AutoCAD/SketchUp yet: LISP tested only for syntax + fake ACAD; Ruby tested against a stub. Waiting on Islam's block folder + a real plan image.
 
-## Approved next: 0.20 (was "0.19", plan sent Dec 4)
+## 0.20 (Dec 4): Mohra's week for client groups + WhatsApp signature (see map). Not tested on real WhatsApp: group search and image sending.
+
+## Approved next: 0.21 (was "0.19", plan sent Dec 4)
 9. Supplier sites list in Settings + daily morning price update by Boussy & Mahmoud into a growing materials DB (start from /mnt/project-files/boq-methods/supplier-prices.json; bnaia API best).
 10. Calendar notes/deadlines with date+time for a specific person.
 11. BOQ: new project/calc saved; quote includes material specs (ceramic type, pipes...) built together with Islam.

@@ -686,3 +686,9 @@ h3.sec { font-size: 14px; color: var(--red); margin: 14px 0 6px; }
 .speed-pick{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:6px 0}
 .speed-pick .chip{cursor:pointer;display:inline-flex;gap:4px;align-items:center}
 .st.queued{background:#3b3f73;color:#fff}
+.wg-week{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:8px;margin:8px 0}
+.wg-day{border:1px solid var(--line,#e6d7dd);border-radius:10px;padding:8px;display:flex;flex-direction:column;gap:6px}
+.wg-day.today{border-color:#c2185b;box-shadow:0 0 0 2px #f3c1d3}
+.wg-day textarea{width:100%}
+.wg-it{display:flex;flex-wrap:wrap;gap:4px;align-items:center;background:rgba(0,0,0,.03);padding:6px;border-radius:8px}
+.wg-it textarea{flex:1 1 100%}

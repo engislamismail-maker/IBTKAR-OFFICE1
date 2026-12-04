@@ -66,6 +66,10 @@ const PAGE_HELPERS = `
     focusSearch() { const s = q(S.search); if (!s) return false; s.focus(); fire(s); return true; },
     firstResult() { const r = qa(S.rows)[0]; if (!r) return false; fire(q('[role="gridcell"]||div[tabindex]', r) || r); return true; },
     composeText() { const c = q(S.compose); return c ? c.innerText.trim() : null; },
+    // شباك معاينة الصورة بعد اللصق: خانة الكابشن
+    captionBox() { const c = q('div[contenteditable="true"][data-tab="10"]||div[role="dialog"] div[contenteditable="true"]||span[data-icon="send"]'); if (!c) return false; if (c.isContentEditable) c.focus(); return true; },
+    mediaSend() { const b = q('span[data-icon="send"]||div[role="button"][aria-label="Send"]||div[role="button"][aria-label="إرسال"]'); if (!b) return false; fire(b.closest('div[role="button"]') || b); return true; },
+    clearSearch() { const s = q(S.search); if (!s) return; s.focus(); document.execCommand('selectAll'); document.execCommand('delete'); },
   };
 })();
 `;
@@ -133,6 +137,56 @@ class WhatsApp {
     const ok = await this.js(`__ibk.open(${JSON.stringify(name)}) || __ibk.firstResult()`);
     await sleep(900);
     return ok;
+  }
+
+  // بحث باسم الجروب: بيرجع الأسماء اللي ظهرت
+  search(name) {
+    return this.serial(async () => {
+      await this.ready();
+      if (!(await this.js('__ibk.focusSearch()'))) return [];
+      await sleep(200);
+      this.win.webContents.insertText(String(name));
+      await sleep(1500);
+      const list = await this.js('__ibk.chats(20)');
+      await this.js('__ibk.clearSearch()');
+      return list;
+    });
+  }
+
+  // صور + كلام: الصورة بتتلصق من الكليببورد، والكلام بيتكتب كابشن على أول صورة
+  sendImages({ chat, files, caption }) {
+    return this.serial(async () => {
+      const { clipboard, nativeImage } = require('electron');
+      await this.ready();
+      if (!(await this._open(chat))) throw new Error(`مش لاقي شات باسم "${chat}" في الواتساب.`);
+      const target = await this.js('__ibk.current()');
+      if (target && !target.includes(chat) && !String(chat).includes(target)) throw new Error(`الشات اللي اتفتح "${target}" مش هو "${chat}"، فما بعتش.`);
+      const w = this.win;
+      let i = 0;
+      for (const f of files) {
+        const img = nativeImage.createFromPath(f);
+        if (img.isEmpty()) throw new Error(`الصورة مش بتفتح: ${f}`);
+        if (!(await this.js('__ibk.focusCompose()'))) throw new Error('مش لاقي خانة الكتابة في الشات.');
+        clipboard.writeImage(img);
+        w.webContents.paste();
+        let ok = false;
+        for (let k = 0; k < 20 && !(ok = await this.js('__ibk.captionBox()')); k++) await sleep(300);
+        if (!ok) throw new Error('شباك الصورة ما فتحش في الواتساب.');
+        if (i === 0 && caption) {
+          const lines = String(caption).split('\n');
+          for (let j = 0; j < lines.length; j++) {
+            if (lines[j]) w.webContents.insertText(lines[j]);
+            if (j < lines.length - 1) { w.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Enter', modifiers: ['shift'] }); w.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Enter', modifiers: ['shift'] }); }
+            await sleep(40);
+          }
+        }
+        await sleep(400);
+        if (!(await this.js('__ibk.mediaSend()'))) { w.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Enter' }); w.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Enter' }); }
+        await sleep(2500);
+        i++;
+      }
+      return { ok: true, chat: target || chat, images: i };
+    });
   }
 
   read(name, limit = 30) {

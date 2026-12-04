@@ -689,6 +689,126 @@ function queueOutbox({ charId, chat, phone, text, why, followupId, collectId }) 
   send('outbox:changed', o);
   return o;
 }
+// ===== أسبوع مهرة: جروبات العملاء وجدول كل جروب =====
+const WG_TYPES = { msg: '💬 رسالة', photo: '📷 صورة', report: '📊 تقرير', followup: '🔁 فولو اب', payment: '💰 دفعة', visit: '📅 معاد' };
+const dayStr = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const atTime = (date, hhmm) => { const [h, m] = String(hhmm || '11:00').split(':').map(Number); const d = new Date(date); d.setHours(h || 11, m || 0, 0, 0); return d.getTime(); };
+function wgList() { return store.data.waGroups || (store.data.waGroups = []); }
+// بنود النهارده لجروب: بنود اليوم في الجدول + "لازم تتبعت النهارده" + تذكير الدفعات (قبلها بيوم ويومها)
+function wgTodayItems(g, date = new Date()) {
+  const wd = date.getDay();
+  const items = (g.days?.[wd] || []).map((it) => ({ ...it }));
+  const must = String(g.must?.[wd] || '').trim();
+  if (must) items.unshift({ id: `must-${wd}`, type: 'msg', time: '10:00', idea: must, must: true });
+  const today = dayStr(date); const tmr = dayStr(new Date(date.getTime() + 864e5));
+  for (const p of g.payments || []) {
+    if (p.done) continue;
+    if (p.date === tmr) items.push({ id: `pay-${p.id}-b`, type: 'payment', time: '12:00', idea: `تذكير لطيف إن الدفعة ${p.note ? `(${p.note}) ` : ''}بمبلغ ${p.amount} جنيه معادها بكرة ${p.date}` });
+    if (p.date === today) items.push({ id: `pay-${p.id}-d`, type: 'payment', time: '11:00', idea: `تذكير لطيف إن النهارده معاد الدفعة ${p.note ? `(${p.note}) ` : ''}بمبلغ ${p.amount} جنيه` });
+  }
+  return items.sort((a, b) => String(a.time).localeCompare(String(b.time)));
+}
+async function wgPrepare(g, { date = new Date(), force = false } = {}) {
+  const today = dayStr(date);
+  if (!force && g.lastPrep === today) return { ok: true, skipped: true, count: 0 };
+  const items = wgTodayItems(g, date);
+  if (!items.length) { g.lastPrep = today; store.save(); return { ok: true, count: 0 }; }
+  const p = g.projectId ? projects.get(g.projectId) : null;
+  const plan = (p?.plan || []).map((x) => `- ${x.title || x.text || ''}: ${x.status || ''}${x.due ? ` (${x.due})` : ''}`).join('\n');
+  const recent = (store.data.outbox || []).filter((o) => o.groupId === g.id && o.status === 'sent').slice(-5).map((o) => `- ${new Date(o.sentAt || o.at).toLocaleDateString('ar-EG')}: ${o.text.slice(0, 200)}`).join('\n');
+  const prompt = [
+    `إنتي بتكلمي جروب واتساب العميل "${g.chat}"${p ? ` (مشروع ${p.name}${p.client ? `، العميل ${p.client}` : ''})` : ''}.`,
+    p ? `حالة المشروع:\nالمرحلة: ${p.stage || ''}\n${plan || '(مفيش خطة مكتوبة)'}${p.notes ? `\nملاحظات: ${p.notes}` : ''}` : '',
+    recent ? `آخر رسايل اتبعتت للجروب ده (ما تكرريهاش):\n${recent}` : '',
+    g.note ? `ملاحظات إسلام عن الجروب ده: ${g.note}` : '',
+    '', '## المطلوب تبعتيه النهارده (من جدول إسلام):',
+    ...items.map((it) => `- [${it.id}] ${WG_TYPES[it.type] || it.type} الساعة ${it.time}${it.must ? ' (لازم تتبعت النهارده)' : ''}: ${it.idea || ''}${it.type === 'photo' ? ` (هيتبعت معاها ${(it.files || []).length} صورة، اكتبي الكلام اللي تحتها)` : ''}${it.type === 'report' ? ' (اكتبي تقرير قصير من حالة المشروع: اتعمل إيه والخطوة الجاية)' : ''}`),
+    '', '## أسلوبك في الواتساب', toneOf('mohra'),
+    '', 'اكتبي رسالة جاهزة لكل بند بنفس الـ id. جروب فيه العميل، فالكلام محترم وقصير. ما تكتبيش أسعار أو مواعيد أو مبالغ غير اللي مكتوبة فوق بالظبط. لو بندين ينفع يتجمعوا في رسالة واحدة سيبيهم منفصلين برضه.',
+  ].filter(Boolean).join('\n');
+  const r = await brain.structured('mohra', prompt, { type: 'object', properties: { messages: { type: 'array', items: { type: 'object', properties: { id: { type: 'string' }, text: { type: 'string' } }, required: ['id', 'text'] } } }, required: ['messages'] }, { effort: 'low', timeoutMs: 5 * 60 * 1000 });
+  let n = 0;
+  for (const it of items) {
+    const m = (r.messages || []).find((x) => x.id === it.id);
+    if (!m || !String(m.text || '').trim()) continue;
+    const o = queueOutbox({ charId: 'mohra', chat: g.chat, text: m.text.trim(), why: `🗓️ جدول ${g.chat}: ${WG_TYPES[it.type] || ''} ${it.time}${it.must ? ' · لازم النهارده' : ''}` });
+    o.groupId = g.id; o.itemId = it.id; o.sendAt = atTime(date, it.time);
+    if (it.type === 'photo') o.files = (it.files || []).filter((f) => fs.existsSync(f));
+    if (it.auto && !it.must) o.status = 'scheduled';
+    n++;
+  }
+  if (g.must?.[date.getDay()]) g.must[date.getDay()] = '';
+  g.lastPrep = today;
+  store.save();
+  send('outbox:changed', {});
+  if (n) store.addActivity('mohra', `جهّزت ${n} رسالة لجروب ${g.chat} النهارده`);
+  return { ok: true, count: n };
+}
+async function wgMorning() {
+  const gs = wgList().filter((g) => g.active !== false);
+  let total = 0;
+  for (const g of gs) { try { total += (await wgPrepare(g)).count; } catch (err) { store.addActivity('mohra', `ما قدرتش أجهّز رسايل ${g.chat}: ${friendlyError(err)}`); } }
+  if (total) notify('🗓️ مهرة جهّزت رسايل النهارده', `${total} رسالة للجروبات مستنية موافقتك، وكل واحدة هتتبعت في معادها.`);
+}
+// كل الموظفين بيبعتوا من نفس الرقم، فكل رسالة بتبدأ بإيموجي واسم اللي بعتها
+const WA_SIGN_DEFAULT = { mohra: '👩‍💼 مهرة | ابتكار', kiro: '🎨 كيرو | ابتكار', boussy: '👑 بوسي | ابتكار', mahmoud: '💼 محمود | حسابات ابتكار', kareem: '👷‍♂️ م. كريم | ابتكار', mo: '🤝 مو | مبيعات ابتكار', sarah: '🎨 م. سارة | ابتكار' };
+function waSign(charId) {
+  const s = store.data.settings;
+  if (s.waSignOn === false) return '';
+  return String((s.waSigns || {})[charId] ?? WA_SIGN_DEFAULT[charId] ?? '').trim();
+}
+function signed(charId, text) {
+  const sg = waSign(charId);
+  const t = String(text || '').trim();
+  return sg && !t.startsWith(sg) ? `${sg}\n${t}` : t;
+}
+// الإرسال الفعلي لأي رسالة في الـ outbox (نص أو صور)
+async function sendOutbox(o) {
+  o.status = 'sending'; send('outbox:changed', o);
+  o.text = signed(o.charId, o.text);
+  try {
+    if (o.files?.length) await wa.sendImages({ chat: o.chat, files: o.files, caption: o.text });
+    else await wa.send({ chat: o.chat, phone: o.phone, text: o.text });
+    o.status = 'sent'; o.sentAt = Date.now(); o.error = '';
+    const fu = o.followupId && (store.data.followups || []).find((f) => f.id === o.followupId);
+    if (fu) { fu.status = 'sent'; fu.text = o.text; send('followups:changed', {}); }
+    if (o.itemId?.startsWith('pay-') && o.itemId.endsWith('-d')) { const g = wgList().find((x) => x.id === o.groupId); const pid = o.itemId.slice(4, -2); const pp = g?.payments?.find((x) => x.id === pid); if (pp) pp.reminded = true; }
+    store.addActivity(o.charId, `بعت رسالة واتساب لـ ${o.chat || o.phone} ✅`);
+  } catch (err) { o.status = 'error'; o.error = err.message; }
+  store.save(); send('outbox:changed', o);
+  return { ok: o.status === 'sent', error: o.error };
+}
+let outboxBusy = false;
+function checkScheduledOutbox() {
+  if (outboxBusy) return;
+  const o = (store.data.outbox || []).find((x) => x.status === 'scheduled' && (x.sendAt || 0) <= Date.now());
+  if (!o) return;
+  outboxBusy = true;
+  sendOutbox(o).finally(() => { outboxBusy = false; });
+}
+// ملخص الخميس: اتبعت إيه لكل جروب، ومين ما ردّش من بعد آخر رسالة لينا
+async function wgWeekly() {
+  const gs = wgList().filter((g) => g.active !== false);
+  if (!gs.length) return null;
+  const since = Date.now() - 6 * 864e5;
+  const lines = [];
+  for (const g of gs) {
+    const sent = (store.data.outbox || []).filter((o) => o.groupId === g.id && o.status === 'sent' && (o.sentAt || 0) > since);
+    let reply = '';
+    try {
+      const r = await wa.read(g.chat, 20);
+      const msgs = r.messages || [];
+      const lastOurs = msgs.map((m) => m.from).lastIndexOf('إحنا');
+      reply = lastOurs === -1 ? '' : msgs.slice(lastOurs + 1).some((m) => m.from !== 'إحنا') ? 'ردّوا ✅' : 'ما ردّوش على آخر رسالة ⏳';
+    } catch { reply = '(ما قدرتش أقرا الجروب)'; }
+    lines.push(`• ${g.chat}: اتبعت ${sent.length} رسالة${reply ? ` · ${reply}` : ''}`);
+  }
+  const text = `ملخص أسبوع جروبات العملاء 🗓️\n${lines.join('\n')}\n\nلو فيه جروب ما ردّش أقدر أجهّز فولو اب، قولّي بس.`;
+  postToGroup('mohra', text);
+  notify('🗓️ مهرة: ملخص الأسبوع', lines.slice(0, 3).join('\n'));
+  return text;
+}
+
 function queueFollowup(f) {
   const o = queueOutbox({ charId: f.charId, chat: f.chat, phone: f.phone, text: f.text, why: `🔁 فولو اب${f.why ? `: ${f.why}` : ''}`, followupId: f.id });
   f.status = 'queued'; f.outboxId = o.id; store.save();
@@ -751,6 +871,15 @@ function startScheduler() {
     }
     checkEventReminders();
     try { runNightQueue(); } catch { /* ignore */ }
+    try { checkScheduledOutbox(); } catch { /* ignore */ }
+    if (now.getHours() >= workStart && now.getHours() < workEnd && now.getDay() !== 5 && store.data.wgDay !== dayStr(now)) {
+      store.data.wgDay = dayStr(now); store.save();
+      runJob('wgMorning', () => wgMorning()).catch(() => {});
+    }
+    if (now.getDay() === 4 && now.getHours() >= Math.max(workStart, workEnd - 2) && store.data.wgWeek !== dayStr(now)) {
+      store.data.wgWeek = dayStr(now); store.save();
+      runJob('wgWeekly', () => wgWeekly()).catch(() => {});
+    }
     try { checkFollowups(); } catch { /* ignore */ }
     const dk = now.toISOString().slice(0, 10);
     if (now.getHours() >= workStart + 2 && now.getHours() < workEnd && store.data.collectDay !== dk && now.getDay() !== 5 && store.data.settings.collectCheck !== false) {
@@ -1104,7 +1233,7 @@ function publicState() {
   const s = store.data.settings;
   return {
     characters: CHARACTERS.map((c) => ({ ...c, home: c.pos, pos: { ...c.pos, ...(store.data.positions?.[c.id] || {}) }, pos3: store.data.positions3d?.[c.id] || null, suggest: suggestionsFor(c.id), state: store.charState(c.id, c) })),
-    settings: { model: s.model, dailyCapUsd: s.dailyCapUsd, workStart: s.workStart, workEnd: s.workEnd, autoStart: s.autoStart !== false, hasKey: !!getApiKey(), engine: s.engine === 'api' ? 'api' : 'subscription', claudePath: s.claudePath || '', cliFound: getClaudeCli()?.path || '', notifications: s.notifications !== false, morningBrief: s.morningBrief !== false, dailyPost: s.dailyPost !== false, monthlyPlan: s.monthlyPlan !== false, voiceReplies: s.voiceReplies !== false, hasGroq: !!getGroqKey(), groqInSettings: !!(s.groqKeyEnc || s.groqKeyPlain), sttPrompt: groqPrompt(), defaultSpeed: s.defaultSpeed || 'mid2', nightStart: s.nightStart ?? 1, nightEnd: s.nightEnd ?? 7, },
+    settings: { model: s.model, dailyCapUsd: s.dailyCapUsd, workStart: s.workStart, workEnd: s.workEnd, autoStart: s.autoStart !== false, hasKey: !!getApiKey(), engine: s.engine === 'api' ? 'api' : 'subscription', claudePath: s.claudePath || '', cliFound: getClaudeCli()?.path || '', notifications: s.notifications !== false, morningBrief: s.morningBrief !== false, dailyPost: s.dailyPost !== false, monthlyPlan: s.monthlyPlan !== false, voiceReplies: s.voiceReplies !== false, waSigns: Object.fromEntries(Object.keys(WA_SIGN_DEFAULT).map((k) => [k, (s.waSigns || {})[k] ?? WA_SIGN_DEFAULT[k]])), waSignOn: s.waSignOn !== false, hasGroq: !!getGroqKey(), groqInSettings: !!(s.groqKeyEnc || s.groqKeyPlain), sttPrompt: groqPrompt(), defaultSpeed: s.defaultSpeed || 'mid2', nightStart: s.nightStart ?? 1, nightEnd: s.nightEnd ?? 7, },
     cv: Object.fromEntries(CHARACTERS.map((c) => [c.id, { ...(CV[c.id] || {}), ...(store.data.cv?.[c.id] || {}) }])),
     version: app.getVersion(),
     models: MODELS,
@@ -1723,6 +1852,30 @@ function registerIpc() {
   ipcMain.handle('event:remove', (_e, id) => { store.data.events = (store.data.events || []).filter((x) => x.id !== id); store.save(); send('events:changed', {}); return true; });
   ipcMain.handle('wa:show', () => { store.data.settings.waOn = true; store.save(); wa.show(); return true; });
   ipcMain.handle('wa:state', () => wa.state());
+  ipcMain.handle('wg:list', () => ({ groups: wgList(), types: WG_TYPES, projects: projects.list().map((p) => ({ id: p.id, name: p.name })) }));
+  ipcMain.handle('wg:chats', async (_e, q) => {
+    try { return { ok: true, chats: q ? await wa.search(String(q)) : await wa.chats(80) }; } catch (err) { return { ok: false, chats: [], error: friendlyError(err) }; }
+  });
+  ipcMain.handle('wg:save', (_e, g) => {
+    const L = wgList();
+    const i = L.findIndex((x) => x.id === g.id);
+    const clean = { id: g.id || `wg${Date.now()}${Math.random().toString(36).slice(2, 5)}`, chat: String(g.chat || '').trim(), projectId: g.projectId || '', note: String(g.note || ''), active: g.active !== false, days: g.days || {}, must: g.must || {}, payments: g.payments || [], lastPrep: i >= 0 ? L[i].lastPrep : '' };
+    if (!clean.chat) return { ok: false, error: 'اسم الجروب فاضي' };
+    if (i >= 0) L[i] = clean; else L.push(clean);
+    store.save();
+    return { ok: true, group: clean };
+  });
+  ipcMain.handle('wg:delete', (_e, id) => { store.data.waGroups = wgList().filter((g) => g.id !== id); store.save(); return true; });
+  ipcMain.handle('wg:prepNow', async (_e, id) => {
+    const g = wgList().find((x) => x.id === id);
+    if (!g) return { ok: false, error: 'الجروب مش موجود' };
+    try { return await wgPrepare(g, { force: true }); } catch (err) { return { ok: false, error: friendlyError(err) }; }
+  });
+  ipcMain.handle('wg:weekly', async () => { try { return { ok: true, text: await wgWeekly() }; } catch (err) { return { ok: false, error: friendlyError(err) }; } });
+  ipcMain.handle('wg:photos', async () => {
+    const r = await dialog.showOpenDialog(win, { title: 'صور للجروب', properties: ['openFile', 'multiSelections'], filters: [{ name: 'صور', extensions: ['jpg', 'jpeg', 'png', 'webp'] }] });
+    return r.canceled ? [] : copyIn(r.filePaths).map((f) => f.path);
+  });
   // شباك "رسالة جديدة": إسلام يختار الموظف والشخص والفكرة، والموظف يصيغها بأسلوبه، وبعد الموافقة تتبعت
   ipcMain.handle('wa:chats', async () => { try { return { ok: true, chats: await wa.chats(40) }; } catch (err) { return { ok: false, chats: [], error: friendlyError(err) }; } });
   ipcMain.handle('wa:compose', async (_e, { charId, to, idea, first }) => {
@@ -1742,14 +1895,7 @@ function registerIpc() {
   ipcMain.handle('wa:composeSend', async (_e, { charId, to, text }) => {
     const phone = /^[+\d\s-]{8,}$/.test(String(to || '').trim()) ? String(to).replace(/[^\d+]/g, '') : '';
     const o = queueOutbox({ charId, chat: phone ? '' : to, phone, text, why: '✉️ من شباك رسالة جديدة (وافقت عليها)' });
-    o.status = 'sending'; send('outbox:changed', o);
-    try {
-      await wa.send({ chat: o.chat, phone: o.phone, text: o.text });
-      o.status = 'sent'; o.sentAt = Date.now(); o.error = '';
-      store.addActivity(charId, `بعت رسالة واتساب لـ ${to} بعد موافقتك ✅`);
-    } catch (err) { o.status = 'error'; o.error = friendlyError(err); }
-    store.save(); send('outbox:changed', o);
-    return { ok: o.status === 'sent', error: o.error };
+    return sendOutbox(o);
   });
   // لمبات الحالة: الأوتوكاد، السكتش اب، الواتساب، التليجرام، الانستجرام
   ipcMain.handle('pc:status', async () => {
@@ -1779,17 +1925,11 @@ function registerIpc() {
     const o = (store.data.outbox || []).find((x) => x.id === id);
     if (!o || o.status === 'sent') return { ok: false, error: 'الرسالة دي مش موجودة أو اتبعتت.' };
     if (text) o.text = String(text);
-    o.status = 'sending'; send('outbox:changed', o);
-    try {
-      await wa.send({ chat: o.chat, phone: o.phone, text: o.text });
-      o.status = 'sent'; o.sentAt = Date.now(); o.error = '';
-      const fu = o.followupId && (store.data.followups || []).find((f) => f.id === o.followupId);
-      if (fu) { fu.status = 'sent'; fu.text = o.text; send('followups:changed', {}); }
-      store.addActivity(o.charId, `بعت رسالة واتساب لـ ${o.chat || o.phone} بعد موافقتك ✅`);
-    } catch (err) { o.status = 'error'; o.error = err.message; }
-    store.save(); send('outbox:changed', o);
-    return { ok: o.status === 'sent', error: o.error };
+    // رسالة ليها معاد: الموافقة بتجدولها، وتتبعت لوحدها في المعاد
+    if (o.sendAt && o.sendAt > Date.now() + 60000) { o.status = 'scheduled'; o.error = ''; store.save(); send('outbox:changed', o); return { ok: true, scheduled: o.sendAt }; }
+    return sendOutbox(o);
   });
+  ipcMain.handle('outbox:now', async (_e, id) => { const o = (store.data.outbox || []).find((x) => x.id === id && x.status === 'scheduled'); return o ? sendOutbox(o) : { ok: false, error: 'مش موجودة' }; });
   ipcMain.handle('outbox:reject', (_e, id) => {
     const o = (store.data.outbox || []).find((x) => x.id === id);
     if (o) {
@@ -1912,6 +2052,8 @@ function registerIpc() {
     if (s.dailyPost !== undefined) cur.dailyPost = !!s.dailyPost;
     if (s.monthlyPlan !== undefined) cur.monthlyPlan = !!s.monthlyPlan;
     if (s.voiceReplies !== undefined) cur.voiceReplies = !!s.voiceReplies;
+    if (s.waSigns && typeof s.waSigns === 'object') cur.waSigns = Object.fromEntries(Object.entries(s.waSigns).map(([k, v]) => [k, String(v).slice(0, 60)]));
+    if (s.waSignOn !== undefined) cur.waSignOn = !!s.waSignOn;
     if (s.groqKey) setGroqKey(String(s.groqKey).trim());
     if (s.clearGroq) setGroqKey('');
     if (s.sttPrompt !== undefined) cur.sttPrompt = String(s.sttPrompt).trim().slice(0, 800);

@@ -350,7 +350,7 @@ function renderDrawer() {
   if (c.id === 'kareem') tabs.splice(1, 0, ['pc', '🖥️ على الكمبيوتر'], ['review', '📐 مراجعة اللوح']);
   if (c.id === 'sarah') tabs.splice(1, 0, ['mood', '🎨 أفكار ومود بورد']);
   if (c.id === 'mahmoud') tabs.splice(1, 0, ['money', '💰 حسابات التطبيق']);
-  if (c.id === 'mohra') tabs.splice(1, 0, ['wa', '💬 الواتساب والفولو اب']);
+  if (c.id === 'mohra') tabs.splice(1, 0, ['week', '🗓️ جروبات العملاء'], ['wa', '💬 الواتساب والفولو اب']);
   const ti = tabs.findIndex(([k]) => k === 'tasks');
   if (ti > 1) tabs.splice(1, 0, ...tabs.splice(ti, 1)); // التاسكات دايمًا جنب الشات
   if (!tabs.some(([k]) => k === tab)) tab = tabs[0][0];
@@ -366,7 +366,7 @@ function renderDrawer() {
     <div class="tabs">${tabs.map(([k, l]) => `<button data-tab="${k}" class="${k === tab ? 'active' : ''}">${l}</button>`).join('')}</div>
     <div id="pane" class="tabpane ${tab === 'chat' ? 'chat' : ''}"></div>`;
   $('#drawerBody').querySelectorAll('.tabs button').forEach((b) => b.addEventListener('click', () => { tab = b.dataset.tab; renderDrawer(); }));
-  ({ chat: paneChat, tasks: paneTasks, rules: paneRules, control: paneControl, about: paneAbout, hr: paneHr, review: paneReview, pc: panePc, mood: paneMood, money: paneMoney, wa: paneWa })[tab](c, $('#pane'));
+  ({ chat: paneChat, tasks: paneTasks, rules: paneRules, control: paneControl, about: paneAbout, hr: paneHr, review: paneReview, pc: panePc, mood: paneMood, money: paneMoney, wa: paneWa, week: paneWeek })[tab](c, $('#pane'));
 }
 
 // ===== جروب ابتكار =====
@@ -1729,6 +1729,107 @@ function quoteEditor(comment = '') {
   $('#qBack').addEventListener('click', () => openQuotes());
 }
 
+// ===== أسبوع مهرة: جروبات العملاء =====
+const WEEK_DAYS = [[6, 'السبت'], [0, 'الحد'], [1, 'الاتنين'], [2, 'التلات'], [3, 'الأربع'], [4, 'الخميس'], [5, 'الجمعة']];
+async function paneWeek(c, pane) {
+  const W = await office.wgList();
+  if (!pane.isConnected) return;
+  const pname = (id) => W.projects.find((p) => p.id === id)?.name || '';
+  const today = new Date().getDay();
+  pane.innerHTML = `
+    <p class="hint">علّم جروبات العملاء، واعمل لكل جروب جدول الأسبوع. مهرة كل يوم الصبح بتجهّز رسايل اليوم بأسلوبها، وبعد موافقتك كل رسالة بتتبعت في معادها. ويوم الخميس بتبعتلك ملخص الأسبوع.</p>
+    <div class="btns"><button class="btn primary small" id="wgAdd">➕ ضيف جروب عميل</button><button class="btn ghost small" id="wgWeek">🗓️ ملخص الأسبوع دلوقتي</button></div>
+    <div class="lib-list">${W.groups.map((g) => {
+      const n = Object.values(g.days || {}).reduce((a, d) => a + d.length, 0);
+      const t = (g.days?.[today] || []).length + (g.must?.[today] ? 1 : 0);
+      return `<div class="card" data-wg="${g.id}"><h4>👥 ${esc(g.chat)} ${g.active === false ? '<span class="st error">واقف</span>' : ''}</h4>
+        <div class="meta">${pname(g.projectId) ? `🏗️ ${esc(pname(g.projectId))} · ` : ''}${n} بند في الأسبوع · النهارده: ${t}${(g.payments || []).filter((p) => !p.done).length ? ` · 💰 ${(g.payments || []).filter((p) => !p.done).length} دفعة` : ''}</div>
+        <div class="btns"><button class="btn small" data-wge="edit">✏️ الجدول</button><button class="btn ghost small" data-wge="prep">✍️ جهّز رسايل النهارده دلوقتي</button></div></div>`;
+    }).join('') || '<p class="muted">لسه مفيش جروبات. دوس "ضيف جروب عميل".</p>'}</div>`;
+  $('#wgAdd').addEventListener('click', () => openWgPicker(() => paneWeek(c, pane)));
+  $('#wgWeek').addEventListener('click', async () => { toast('مهرة بتقرا الجروبات...'); const r = await office.wgWeekly(); toast(r.ok ? 'الملخص نزل في جروب ابتكار ✅' : r.error, 6000); });
+  pane.querySelectorAll('[data-wg]').forEach((card) => card.querySelectorAll('[data-wge]').forEach((b) => b.addEventListener('click', async () => {
+    const g = W.groups.find((x) => x.id === card.dataset.wg);
+    if (b.dataset.wge === 'edit') openWgEditor(g, W, () => paneWeek(c, pane));
+    else { b.disabled = true; b.textContent = '⏳ مهرة بتكتب...'; const r = await office.wgPrepNow(g.id); toast(r.ok ? (r.count ? `جهّزت ${r.count} رسالة، تلاقيها في 🏠 الشغل` : 'مفيش بنود النهارده للجروب ده') : r.error, 7000); paneWeek(c, pane); }
+  })));
+}
+// اختيار الجروب من الواتساب اللي جوه البرنامج، أو بالبحث بالاسم
+async function openWgPicker(done) {
+  openModal(`<h2>👥 ضيف جروب عميل</h2>
+    <p class="hint">دي الشاتات اللي فاتحة في واتساب الشركة. اختار جروب العميل، ولو مش لاقيه اكتب جزء من اسمه ودوّر.</p>
+    <div class="btns"><input id="wgQ" placeholder="مثلًا: شقة اندرو" style="flex:1" /><button class="btn small" id="wgFind">🔎 دوّر</button></div>
+    <div id="wgRes" class="lib-list"><p class="muted">⏳ بجيب الشاتات...</p></div>`);
+  const show = (r) => {
+    const box = $('#wgRes'); if (!box) return;
+    if (!r.ok) { box.innerHTML = `<p class="msg err">${esc(r.error || '')}</p><button class="btn small" id="wgOpenWa">📱 افتح الواتساب</button>`; $('#wgOpenWa')?.addEventListener('click', () => office.waShow()); return; }
+    box.innerHTML = (r.chats || []).map((x) => `<button class="chip" data-pick="${esc(x.name)}">👥 ${esc(x.name)}</button>`).join(' ') || '<p class="muted">مفيش نتايج.</p>';
+    box.querySelectorAll('[data-pick]').forEach((b) => b.addEventListener('click', async () => {
+      const r2 = await office.wgSave({ chat: b.dataset.pick, days: {}, must: {}, payments: [] });
+      if (!r2.ok) { toast(r2.error); return; }
+      const W = await office.wgList();
+      openWgEditor(r2.group, W, done);
+    }));
+  };
+  office.wgChats().then(show);
+  $('#wgFind').addEventListener('click', async () => { $('#wgRes').innerHTML = '<p class="muted">⏳ بدوّر...</p>'; show(await office.wgChats($('#wgQ').value.trim())); });
+}
+function openWgEditor(g, W, done) {
+  const G = JSON.parse(JSON.stringify(g));
+  G.days = G.days || {}; G.must = G.must || {}; G.payments = G.payments || [];
+  const typeOpts = (sel) => Object.entries(W.types).map(([k, l]) => `<option value="${k}" ${k === sel ? 'selected' : ''}>${l}</option>`).join('');
+  const itemHtml = (wd, it, i) => `<div class="wg-it" data-d="${wd}" data-i="${i}">
+      <select data-f="type">${typeOpts(it.type)}</select><input type="time" data-f="time" value="${esc(it.time || '11:00')}" />
+      <textarea data-f="idea" rows="2" placeholder="عايز تقول إيه بكلامك">${esc(it.idea || '')}</textarea>
+      ${it.type === 'photo' ? `<button class="btn ghost small" data-f="pics">📷 ${(it.files || []).length || 'اختار'} صور</button>` : ''}
+      <label class="chip" title="يتبعت في معاده من غير ما يستنى موافقتك"><input type="checkbox" data-f="auto" ${it.auto ? 'checked' : ''}/> من غير موافقة</label>
+      <button class="btn ghost small" data-f="del">🗑️</button></div>`;
+  const render = () => {
+    openModal(`<h2>🗓️ جدول ${esc(G.chat)}</h2>
+      <div style="display:grid;grid-template-columns:2fr 2fr 1fr;gap:8px">
+        <label class="field"><span>اسم الجروب في الواتساب (بالظبط)</span><input id="wgChat" value="${esc(G.chat)}" /></label>
+        <label class="field"><span>المشروع</span><select id="wgProj"><option value="">—</option>${W.projects.map((p) => `<option value="${p.id}" ${p.id === G.projectId ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></label>
+        <label class="chip"><input type="checkbox" id="wgOn" ${G.active !== false ? 'checked' : ''}/> شغّال</label>
+      </div>
+      <label class="field"><span>ملاحظات لمهرة عن الجروب ده</span><input id="wgNote" value="${esc(G.note || '')}" placeholder="مثلًا: العميل بيحب يتكلم الصبح، والمدام هي اللي بتقرر" /></label>
+      <div class="wg-week">${WEEK_DAYS.map(([wd, name]) => `<div class="wg-day ${wd === new Date().getDay() ? 'today' : ''}"><b>${name}</b>
+        ${(G.days[wd] || []).map((it, i) => itemHtml(wd, it, i)).join('')}
+        <button class="btn ghost small" data-add="${wd}">➕ بند</button>
+        <textarea data-must="${wd}" rows="2" placeholder="📌 لازم تتبعت النهارده (مرة واحدة)">${esc(G.must[wd] || '')}</textarea></div>`).join('')}</div>
+      <h3>💰 مواعيد الدفعات</h3>
+      <div id="wgPays">${G.payments.map((p, i) => `<div class="wg-it" data-p="${i}"><input data-pf="amount" type="number" value="${esc(p.amount)}" placeholder="المبلغ" /><input data-pf="date" type="date" value="${esc(p.date)}" /><input data-pf="note" value="${esc(p.note || '')}" placeholder="مثلًا: الدفعة التانية" /><label class="chip"><input type="checkbox" data-pf="done" ${p.done ? 'checked' : ''}/> اتدفعت</label><button class="btn ghost small" data-pdel="${i}">🗑️</button></div>`).join('')}</div>
+      <p class="hint">مهرة بتفكّر العميل بأدب قبل المعاد بيوم ويوم المعاد، وبالمبلغ اللي إنت كاتبه بس.</p>
+      <div class="btns"><button class="btn ghost small" id="wgPayAdd">➕ دفعة</button><span class="spacer"></span><button class="btn ghost" id="wgDel">مسح الجروب</button><button class="btn primary" id="wgSave">💾 حفظ</button></div>`);
+    const body = $('#modalBody');
+    body.querySelectorAll('.wg-day .wg-it').forEach((row) => {
+      const it = G.days[row.dataset.d][+row.dataset.i];
+      row.querySelector('[data-f="type"]').addEventListener('change', (e) => { it.type = e.target.value; collect(); render(); });
+      row.querySelector('[data-f="del"]').addEventListener('click', () => { collect(); G.days[row.dataset.d].splice(+row.dataset.i, 1); render(); });
+      row.querySelector('[data-f="pics"]')?.addEventListener('click', async () => { collect(); const f = await office.wgPhotos(); if (f.length) it.files = f; render(); });
+    });
+    body.querySelectorAll('[data-add]').forEach((b) => b.addEventListener('click', () => { collect(); (G.days[b.dataset.add] = G.days[b.dataset.add] || []).push({ id: `i${Date.now()}`, type: 'msg', time: '11:00', idea: '' }); render(); }));
+    body.querySelectorAll('[data-pdel]').forEach((b) => b.addEventListener('click', () => { collect(); G.payments.splice(+b.dataset.pdel, 1); render(); }));
+    $('#wgPayAdd').addEventListener('click', () => { collect(); G.payments.push({ id: `p${Date.now()}`, amount: '', date: '', note: '' }); render(); });
+    $('#wgDel').addEventListener('click', async () => { await office.wgDelete(G.id); closeModal(); done?.(); });
+    $('#wgSave').addEventListener('click', async () => { collect(); const r = await office.wgSave(G); if (!r.ok) { toast(r.error); return; } toast('اتحفظ ✅'); closeModal(); done?.(); });
+  };
+  // بنقرا كل الخانات قبل أي إعادة رسم
+  const collect = () => {
+    const body = $('#modalBody'); if (!body) return;
+    G.chat = $('#wgChat')?.value.trim() || G.chat; G.projectId = $('#wgProj')?.value || ''; G.note = $('#wgNote')?.value || ''; G.active = $('#wgOn')?.checked !== false;
+    body.querySelectorAll('.wg-day .wg-it').forEach((row) => {
+      const it = G.days[row.dataset.d]?.[+row.dataset.i]; if (!it) return;
+      it.type = row.querySelector('[data-f="type"]').value; it.time = row.querySelector('[data-f="time"]').value; it.idea = row.querySelector('[data-f="idea"]').value; it.auto = row.querySelector('[data-f="auto"]').checked;
+    });
+    body.querySelectorAll('[data-must]').forEach((t) => { G.must[t.dataset.must] = t.value; });
+    body.querySelectorAll('[data-p]').forEach((row) => {
+      const p = G.payments[+row.dataset.p]; if (!p) return;
+      p.amount = row.querySelector('[data-pf="amount"]').value; p.date = row.querySelector('[data-pf="date"]').value; p.note = row.querySelector('[data-pf="note"]').value; p.done = row.querySelector('[data-pf="done"]').checked;
+    });
+  };
+  render();
+}
+
 // ===== رسالة واتساب جديدة بأسلوب الموظف =====
 const WA_SENDERS = ['mohra', 'kiro', 'boussy', 'mahmoud', 'mo'];
 async function openWaCompose(pre = {}) {
@@ -1959,6 +2060,11 @@ function openSettings() {
     <label class="field" style="display:flex;gap:8px;align-items:center"><input id="sAuto" type="checkbox" ${s.autoStart ? 'checked' : ''} style="width:auto" /><span style="margin:0">افتح المكتب لوحده مع تشغيل الكمبيوتر</span></label>
     <label class="field" style="display:flex;gap:8px;align-items:center"><input id="sNotif" type="checkbox" ${s.notifications ? 'checked' : ''} style="width:auto" /><span style="margin:0">إشعارات الويندوز (تاسك خلص، رد في الجروب وإنت مش فاتح البرنامج، التقرير، صباح الخير)</span></label>
     <label class="field" style="display:flex;gap:8px;align-items:center"><input id="sVoice" type="checkbox" ${s.voiceReplies ? 'checked' : ''} style="width:auto" /><span style="margin:0">كل واحد يقرا رده في الشات بصوته (محتاج إنترنت). وتقدر تدوس 🔊 على أي رسالة تسمعها.</span></label>
+    <div class="card"><b>✍️ توقيع كل موظف في الواتساب</b>
+      <p class="hint">كلنا بنبعت من نفس الرقم، فكل رسالة بتبدأ بسطر فيه إيموجي واسم اللي بعتها.</p>
+      <label class="chip"><input type="checkbox" id="sSignOn" ${s.waSignOn ? 'checked' : ''}/> شغّال</label>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px">${Object.entries(s.waSigns || {}).map(([k, v]) => `<label class="field"><span>${esc(byId(k)?.name || k)}</span><input data-sign="${k}" value="${esc(v)}" /></label>`).join('')}</div>
+    </div>
     <div class="card"><b>🎤 المايك (Groq · whisper-large-v3-turbo)</b>
       <p class="hint">اعمل حساب ببلاش على console.groq.com (بجوجل، من غير فيزا) ← API Keys ← Create API Key، والصقه هنا. أو حطه في ملف <code>.env</code> جوه فولدر بيانات البرنامج بالشكل ده: <code dir="ltr">GROQ_API_KEY=gsk_...</code></p>
       <label class="field"><span>مفتاح Groq ${s.groqInSettings ? '(محفوظ ✅)' : s.hasGroq ? '(متاخد من .env ✅)' : ''}</span><input id="sGroqKey" type="password" dir="ltr" placeholder="${s.hasGroq ? '••••••••' : 'gsk_...'}" /></label>
@@ -1990,6 +2096,7 @@ function openSettings() {
       apiKey: $('#sKey').value, model: $('#sModel').value, dailyCapUsd: $('#sCap').value,
       workStart: $('#sStart').value, workEnd: $('#sEnd').value, autoStart: $('#sAuto').checked,
       notifications: $('#sNotif').checked, morningBrief: $('#sBrief').checked, dailyPost: $('#sPost').checked, monthlyPlan: $('#sPlan').checked, voiceReplies: $('#sVoice').checked,
+      waSignOn: $('#sSignOn')?.checked, waSigns: Object.fromEntries([...document.querySelectorAll('[data-sign]')].map((i) => [i.dataset.sign, i.value])),
       groqKey: $('#sGroqKey')?.value || undefined, sttPrompt: $('#sSttPrompt')?.value,
       defaultSpeed: $('#sSpeed')?.value, nightStart: $('#sNightS')?.value, nightEnd: $('#sNightE')?.value,
     });
@@ -2409,7 +2516,9 @@ function renderBoard() {
   const ago = (t) => new Date(t).toLocaleString('ar-EG', { weekday: 'short', hour: '2-digit', minute: '2-digit' });
   const who = (id) => byId(id)?.name || id;
   const review = tasks.filter((t) => t.status === 'review' || t.status === 'error').sort((a, b) => b.updatedAt - a.updatedAt);
-  const outbox = (S.outbox || []).filter((o) => ['pending', 'sending', 'error'].includes(o.status)).sort((a, b) => b.at - a.at);
+  const outbox = (S.outbox || []).filter((o) => ['pending', 'sending', 'error'].includes(o.status)).sort((a, b) => (a.sendAt || a.at) - (b.sendAt || b.at));
+  const sched = (S.outbox || []).filter((o) => o.status === 'scheduled').sort((a, b) => a.sendAt - b.sendAt);
+  const hm = (t) => new Date(t).toLocaleString('ar-EG', { weekday: 'short', hour: 'numeric', minute: '2-digit' });
   const proposed = (S.events || []).filter((e) => e.status === 'proposed' && e.at > Date.now() - 864e5);
   const collects = (S.collects || []).filter((c) => c.status === 'ask');
   const todayEv = (S.events || []).filter((e) => e.status === 'ok' && dayKey(e.at) === dayKey(Date.now()));
@@ -2430,13 +2539,14 @@ function renderBoard() {
         <div class="ba"><button data-c="yes">✍️ أيوه جهّز الرسالة</button><button data-c="no">لأ</button></div></div>`).join('')}
       ${proposed.map((e) => `<div class="bi" data-pev="${e.id}"><div>📅 <b>${esc(who(e.by))}</b> اقترح: ${esc(e.title)}</div><small>${new Date(e.at).toLocaleString('ar-EG', { weekday: 'long', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}</small><div class="ba"><button data-pe="ok">✅ موافق</button><button data-pe="no">رفض</button></div></div>`).join('')}
       ${outbox.map((o) => `<div class="bi wa" data-wa="${o.id}"><div>📱 <b>${esc(who(o.charId))}</b> جهّز رسالة لـ <b>${esc(o.chat || o.phone)}</b></div>
-        ${o.why ? `<small>${esc(o.why)}</small>` : ''}<textarea rows="3">${esc(o.text)}</textarea>
+        ${o.why ? `<small>${esc(o.why)}</small>` : ''}${o.sendAt && o.sendAt > Date.now() ? `<small>⏰ هتتبعت ${hm(o.sendAt)} بعد موافقتك</small>` : ''}${o.files?.length ? `<small>📷 معاها ${o.files.length} صورة</small>` : ''}<textarea rows="3">${esc(o.text)}</textarea>
         ${o.status === 'error' ? `<small class="err">⚠️ ${esc(o.error || '')}</small>` : ''}
-        <div class="ba">${o.status === 'sending' ? '<small>بيتبعت...</small>' : `<button data-w="send">📤 ابعت</button><button data-w="reject">إلغاء</button>`}</div></div>`).join('')}
+        <div class="ba">${o.status === 'sending' ? '<small>بيتبعت...</small>' : `<button data-w="send">${o.sendAt && o.sendAt > Date.now() ? '✅ موافق' : '📤 ابعت'}</button><button data-w="reject">إلغاء</button>`}</div></div>`).join('')}
       ${review.map((t) => `<div class="bi" data-task="${t.id}"><div><b>${esc(who(t.charId))}</b>: ${esc(t.title)}</div>
         <small>${t.status === 'error' ? '⚠️ اتعطل' : 'خلّص ومستني رأيك'} · ${ago(t.updatedAt)}</small>
         <div class="ba">${t.status === 'review' ? '<button data-b="approve">✅ موافق</button><button data-b="open">شوف</button>' : '<button data-b="retry">إعادة</button>'}</div></div>`).join('') || (outbox.length || proposed.length || collects.length ? '' : '<div class="be">مفيش حاجة مستنياك 👌</div>')}
     </section>
+    ${sched.length ? `<section class="bs today"><h4>⏰ رسايل متجدولة <span>${sched.length}</span></h4>${sched.map((o) => `<div class="bi" data-wsch="${o.id}"><div>📱 ${esc(who(o.charId))} ← <b>${esc(o.chat || o.phone)}</b> · ${hm(o.sendAt)}</div><small>${esc(o.text.slice(0, 90))}</small><div class="ba"><button data-ws="now">ابعت دلوقتي</button><button data-ws="cancel">إلغاء</button></div></div>`).join('')}</section>` : ''}
     <section class="bs run"><h4>⏳ شغال دلوقتي <span>${running.length + busyOnly.length}</span></h4>
       ${running.map((t) => `<div class="bi" data-task="${t.id}"><div><b>${esc(who(t.charId))}</b>: ${esc(t.title)}</div><small>بدأ ${ago(t.createdAt)}</small></div>`).join('')}
       ${busyOnly.map(([id, label]) => `<div class="bi" data-char="${id}"><div><b>${esc(who(id))}</b>: ${esc(label)}</div></div>`).join('')}
@@ -2467,13 +2577,18 @@ function renderBoard() {
     await reload(); if (b.dataset.c === 'yes') toast('محمود جهّز الرسالة، راجعها ودوس ابعت 📤');
   })));
   el.querySelectorAll('.bi[data-cal]').forEach((bi) => bi.addEventListener('click', () => openCalendar()));
+  el.querySelectorAll('.bi[data-wsch]').forEach((bi) => bi.querySelectorAll('[data-ws]').forEach((b) => b.addEventListener('click', async () => {
+    if (b.dataset.ws === 'cancel') await office.rejectOutbox(bi.dataset.wsch);
+    else { toast('بيتبعت...'); const r = await office.outboxNow(bi.dataset.wsch); toast(r.ok ? '✅ اتبعتت' : `ما اتبعتتش: ${r.error}`, 6000); }
+    await reload();
+  })));
   el.querySelectorAll('.bi[data-wa]').forEach((bi) => {
     const id = bi.dataset.wa;
     bi.querySelectorAll('[data-w]').forEach((b) => b.addEventListener('click', async () => {
       if (b.dataset.w === 'reject') { await office.rejectOutbox(id); await reload(); return; }
       b.disabled = true; b.textContent = 'بيتبعت...';
       const r = await office.sendOutbox({ id, text: bi.querySelector('textarea').value });
-      toast(r.ok ? '✅ اتبعتت على الواتساب' : `ما اتبعتتش: ${r.error}`, 6000);
+      toast(r.scheduled ? `✅ تمام، هتتبعت لوحدها ${new Date(r.scheduled).toLocaleTimeString('ar-EG', { hour: 'numeric', minute: '2-digit' })}` : r.ok ? '✅ اتبعتت على الواتساب' : `ما اتبعتتش: ${r.error}`, 6000);
       await reload();
     }));
   });
