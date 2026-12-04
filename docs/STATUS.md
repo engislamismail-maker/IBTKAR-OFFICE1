@@ -1,4 +1,4 @@
-# Ibtkar Office: status and handoff (v0.23.0, Dec 4 2026)
+# Ibtkar Office: status and handoff (v0.24.0, Dec 4 2026)
 
 Read this first. It's enough for small fixes, so you don't need to re-read the whole codebase.
 
@@ -105,7 +105,13 @@ An Electron 38 Windows app: a virtual office of AI employees on his always-on PC
 - Dictation/VAD part of the spec had already shipped in 0.22.
 - Tested in the container against a fake Gemini REST+WebSocket server (Electron + Playwright, fake mic): STT, key test, bad-key fallback to Groq, Sarah image, Live setup/voice/tools/tool responses/transcripts saved/spend, Live failure → classic call, MCP tool lists. NOT tested against real Google servers or real speakers/echo; Live voices, the 24 kHz rate and setup field placement follow the docs as of Dec 4 2026.
 
-## Approved next: 0.24 (was "0.23")
+## 0.24 (Dec 4): Islam's "Update 3" spec
+- The spec repeated the 0.22 audit list; almost all of it was already in 0.22 (checked by grep, not redone).
+- New: plan.js `openingGeom` returns `lines`: door jamb lines across the wall at both sides of a door, and a centre mullion for windows ≥ 1000 mm. Drawn in LISP (IBK-DOOR / IBK-WIN), DXF and the PNG preview. CAD selftest now checks 2 door jamb lines + 3 window lines.
+- buildSystem status line: Meta Business Suite posting will be approval-gated but is NOT linked yet (waits for Islam's login); email is a future phase. Islam chose the honest wording over "Meta connected".
+- Still not verified on real AutoCAD/SketchUp.
+
+## Approved next: 0.25 (was "0.24")
 9. Supplier sites list in Settings + daily morning price update by Boussy & Mahmoud into a growing materials DB (start from /mnt/project-files/boq-methods/supplier-prices.json; bnaia API best).
 10. Calendar notes/deadlines with date+time for a specific person.
 11. BOQ: new project/calc saved; quote includes material specs (ceramic type, pipes...) built together with Islam.
