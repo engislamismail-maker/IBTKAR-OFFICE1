@@ -1,4 +1,4 @@
-# Ibtkar Office: status and handoff (v0.17.0, Dec 4 2026)
+# Ibtkar Office: status and handoff (v0.18.0, Dec 4 2026)
 
 Read this first. It's enough for small fixes, so you don't need to re-read the whole codebase.
 
@@ -41,7 +41,10 @@ An Electron 38 Windows app: a virtual office of AI employees on his always-on PC
 | Meetings | main.js `meeting:*` IPC; agent.js `meetingReply`, `meetingMinutes`; renderer `openMeetingRoom`, `MEET_SEATS`; image `assets/meeting-room.jpg` |
 | Telegram (one bot each for boussy, kiro, mohra, kareem) | `src/telegram.js`, main.js `tgBots`, `tgCfgOf`, `charTelegram`; renderer `openTelegram(charId)` |
 | Status lights + app icons | `src/pcapps.js` (tasklist / launch / focus), IPC `pc:status` / `pc:open`, renderer `renderDock`, `connRows` |
-| Speech-to-text | `src/voice.js` (Whisper on device), `src/azure-stt.js` (ar-EG + audio clean-up), main.js `stt()` |
+| Speech-to-text | `src/voice.js` (Whisper on device), `src/eleven-stt.js` (ElevenLabs Scribe, recommended: no card), `src/azure-stt.js` (ar-EG + audio clean-up), main.js `stt()` (eleven → azure → whisper fallback) |
+| Task speed + night queue | main.js `SPEEDS`, `isNight`, `runNightQueue` (status `queued`), IPC `task:runNow`; renderer `speedPicker`/`speedOf`; settings `defaultSpeed`, `nightStart`, `nightEnd` |
+| WhatsApp compose window | main.js IPC `wa:chats`, `wa:compose` (brain.structured with tone), `wa:composeSend`; renderer `openWaCompose`, top buttons `#btnWa` `#btnWaNew` |
+| CLI errors | agent.js `runCli` flushes the last line on close; `noResultError` writes `%APPDATA%/Ibtkar Office/logs/cli-*.log` |
 | Office movement | renderer `bustleLoop`, `BUSTLE` spots, `ambientLoop`, `faridaRound` |
 | Store (JSON in userData) | `src/store.js` |
 
@@ -64,6 +67,20 @@ An Electron 38 Windows app: a virtual office of AI employees on his always-on PC
 - Telegram: 4 bots.
 - Office movement ("beehive").
 - Azure mic option.
+
+## 0.18 (Dec 4)
+- Kareem: raw `Claude Code: {"type":"system"...}` bug fixed (last stdout line without \n was dropped, so no `result`; now flushed, friendly error + log file, one fresh retry). Chat text like "ارسم على الأوتوكاد" goes to `startCadRun` and opens the PC tab. PC tab has 📎 attachments (cadWork gets `Read` + `--add-dir`).
+- Task speed (slow = night queue 1–7, mid1 sonnet/low, mid2 sonnet/medium, fast default model/high).
+- Update installs silently (`quitAndInstall(true,true)`), checks hourly, pops a modal. 0.17→0.18 may still show the old wizard once.
+- Tasks top icon fixed (openTasksModal referenced undefined `c`).
+- Arabic guide PDF: /mnt/project-files/virtual-office/guides/kareem-cad-guide-ar.pdf
+
+## Approved next: 0.19 (plan sent Dec 4)
+9. Supplier sites list in Settings + daily morning price update by Boussy & Mahmoud into a growing materials DB (start from /mnt/project-files/boq-methods/supplier-prices.json; bnaia API best).
+10. Calendar notes/deadlines with date+time for a specific person.
+11. BOQ: new project/calc saved; quote includes material specs (ceramic type, pipes...) built together with Islam.
+12. Fixed schedules for Mohra & Kiro (posting times, WhatsApp send times).
+13. Prep only: Mahmoud reads ibtkar-app analysis (negative balances, banks) for financial advice.
 
 ## Pending (by priority)
 1. **Real-device checks on Islam's PC:** WhatsApp DOM selectors (`src/whatsapp.js`), AutoCAD COM and takeoff on his real drawings, SketchUp plugin install.
