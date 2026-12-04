@@ -537,7 +537,7 @@ class Brain {
       '--no-session-persistence', '--setting-sources', 'project',
       '--system-prompt-file', sysFile,
       '--disable-slash-commands', '--strict-mcp-config', '--mcp-config', mcpConfig,
-      '--tools', '', '--allowedTools', 'mcp__ibtkar_cad',
+      '--tools', '', '--allowedTools', 'mcp__ibtkar_cad', ...['cad_status', 'autocad_info', 'autocad_lisp', 'autocad_screenshot', 'sketchup_info', 'sketchup_ruby', 'sketchup_screenshot'].map((t) => `mcp__ibtkar_cad__${t}`),
       '--max-turns', '80', '--effort', 'medium',
     ];
     try {
