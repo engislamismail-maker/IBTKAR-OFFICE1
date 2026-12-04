@@ -5,8 +5,6 @@ const { Store } = require('./src/store');
 const { Brain, MODELS, runCli, cliError, TONE_DEFAULT } = require('./src/agent');
 const { CHARACTERS } = require('./src/characters');
 const { scriptedReply, suggestionsFor } = require('./src/scripted');
-const { MODELS: VOICE_MODELS, autoModel, defaultCacheDir } = require('./src/voice');
-const { VoiceClient } = require('./src/voice-client');
 const { CV } = require('./src/cv');
 const { Quotes } = require('./src/quotes');
 const { Projects } = require('./src/projects');
@@ -19,8 +17,7 @@ const { Library, CATEGORIES, TEXT_EXT, EXCEL_EXT } = require('./src/library');
 const { Tts } = require('./src/tts');
 const { WhatsApp } = require('./src/whatsapp');
 const pcapps = require('./src/pcapps');
-const azureStt = require('./src/azure-stt');
-const elevenStt = require('./src/eleven-stt');
+const groqStt = require('./src/groq-stt');
 const tts = new Tts();
 
 let library;
@@ -37,7 +34,6 @@ function tgAll() {
 }
 const tgOf = (id) => (!id || id === 'boussy' ? tg : tgBots[id]);
 
-let voice;
 
 let win;
 let store;
@@ -72,78 +68,30 @@ function setTgToken(token, charId) {
 }
 
 // ===== فهم الكلام: Azure (مصري) لو إسلام حط المفتاح، وإلا Whisper على الجهاز =====
-function getAzureKey() {
+// ===== فهم الكلام: Groq whisper-large-v3-turbo بس =====
+// المفتاح: من الإعدادات (متشفر)، أو GROQ_API_KEY في ملف .env جنب بيانات البرنامج أو جنب الـ exe
+function getGroqKey() {
   const s = store?.data.settings || {};
-  if (s.azureKeyEnc) { try { return safeStorage.decryptString(Buffer.from(s.azureKeyEnc, 'base64')); } catch { return null; } }
-  return s.azureKeyPlain || null;
-}
-function setAzureKey(k) {
-  const s = store.data.settings;
-  s.azureKeyEnc = null; s.azureKeyPlain = null;
-  if (!k) return;
-  if (safeStorage.isEncryptionAvailable()) s.azureKeyEnc = safeStorage.encryptString(k).toString('base64'); else s.azureKeyPlain = k;
-}
-function getElevenKey() {
-  const s = store?.data.settings || {};
-  if (s.elevenKeyEnc) { try { return safeStorage.decryptString(Buffer.from(s.elevenKeyEnc, 'base64')); } catch { return null; } }
-  return s.elevenKeyPlain || null;
-}
-function setElevenKey(k) {
-  const s = store.data.settings;
-  s.elevenKeyEnc = null; s.elevenKeyPlain = null;
-  if (!k) return;
-  if (safeStorage.isEncryptionAvailable()) s.elevenKeyEnc = safeStorage.encryptString(k).toString('base64'); else s.elevenKeyPlain = k;
-}
-const useEleven = () => store.data.settings.sttEngine === 'eleven' && !!getElevenKey();
-const useAzure = () => store.data.settings.sttEngine === 'azure' && !!getAzureKey() && !!store.data.settings.azureRegion;
-let lastStt = { engine: 'whisper', ms: 0, fallback: '' };
-async function stt(pcm) {
-  const audio = azureStt.prep(pcm);
-  const t = Date.now();
-  if (useEleven()) {
-    try {
-      const text = await elevenStt.transcribe(audio, { key: getElevenKey() });
-      lastStt = { engine: 'eleven', ms: Date.now() - t, fallback: '' };
-      return text;
-    } catch (err) {
-      lastStt = { engine: 'whisper', ms: 0, fallback: err.message };
-      store.addActivity('boussy', `ElevenLabs ما اشتغلش (${err.message})، رجعت لفهم الكلام اللي على الجهاز`);
-    }
+  if (s.groqKeyEnc) { try { return safeStorage.decryptString(Buffer.from(s.groqKeyEnc, 'base64')); } catch { /* ignore */ } }
+  if (s.groqKeyPlain) return s.groqKeyPlain;
+  if (process.env.GROQ_API_KEY) return process.env.GROQ_API_KEY;
+  for (const dir of [app.getPath('userData'), path.dirname(process.execPath), app.getAppPath()]) {
+    const k = groqStt.readEnv(path.join(dir, '.env')).GROQ_API_KEY;
+    if (k) return k;
   }
-  if (useAzure()) {
-    try {
-      const text = await azureStt.transcribe(audio, { key: getAzureKey(), region: store.data.settings.azureRegion });
-      lastStt = { engine: 'azure', ms: Date.now() - t, fallback: '' };
-      return text;
-    } catch (err) {
-      lastStt = { engine: 'whisper', ms: 0, fallback: err.message };
-      store.addActivity('boussy', `Azure ما اشتغلش (${err.message})، رجعت لفهم الكلام اللي على الجهاز`);
-    }
-  }
-  const text = await voice.transcribe(audio);
-  lastStt = { ...lastStt, engine: 'whisper', ms: Date.now() - t };
-  return text;
+  return null;
+}
+function setGroqKey(k) {
+  const s = store.data.settings;
+  s.groqKeyEnc = null; s.groqKeyPlain = null;
+  if (!k) return;
+  if (safeStorage.isEncryptionAvailable()) s.groqKeyEnc = safeStorage.encryptString(k).toString('base64'); else s.groqKeyPlain = k;
+}
+const groqPrompt = () => String(store.data.settings.sttPrompt || '').trim() || groqStt.PROMPT;
+async function stt(buf, mime = 'audio/webm', name = 'voice.webm') {
+  return groqStt.transcribe(buf, { key: getGroqKey(), mime, name, prompt: groqPrompt() });
 }
 
-// بنفك أي صوت (فويس تليجرام ogg، mp3...) لـ PCM بـ 16kHz في شباك مخفي
-async function decodeToPcm(buf) {
-  const w = new BrowserWindow({ show: false, webPreferences: { offscreen: true } });
-  try {
-    await w.loadURL('about:blank');
-    const pcm = await w.webContents.executeJavaScript(`(async () => {
-      const b = Uint8Array.from(atob('${buf.toString('base64')}'), (c) => c.charCodeAt(0));
-      const tmp = new OfflineAudioContext(1, 16000, 16000);
-      const dec = await tmp.decodeAudioData(b.buffer);
-      const ctx = new OfflineAudioContext(1, Math.ceil(dec.duration * 16000), 16000);
-      const src = ctx.createBufferSource(); src.buffer = dec; src.connect(ctx.destination); src.start();
-      const out = await ctx.startRendering();
-      return Array.from(out.getChannelData(0));
-    })()`);
-    return new Float32Array(pcm);
-  } finally {
-    w.destroy();
-  }
-}
 
 function setApiKey(key) {
   const s = store.data.settings;
@@ -1149,16 +1097,12 @@ function setupUpdates() {
 }
 
 // ===== IPC =====
-function voiceModelSetting() {
-  const m = store.data.settings.voiceModel;
-  return VOICE_MODELS[m] ? m : autoModel();
-}
 
 function publicState() {
   const s = store.data.settings;
   return {
     characters: CHARACTERS.map((c) => ({ ...c, home: c.pos, pos: { ...c.pos, ...(store.data.positions?.[c.id] || {}) }, pos3: store.data.positions3d?.[c.id] || null, suggest: suggestionsFor(c.id), state: store.charState(c.id, c) })),
-    settings: { model: s.model, dailyCapUsd: s.dailyCapUsd, workStart: s.workStart, workEnd: s.workEnd, autoStart: s.autoStart !== false, hasKey: !!getApiKey(), engine: s.engine === 'api' ? 'api' : 'subscription', claudePath: s.claudePath || '', cliFound: getClaudeCli()?.path || '', notifications: s.notifications !== false, morningBrief: s.morningBrief !== false, dailyPost: s.dailyPost !== false, monthlyPlan: s.monthlyPlan !== false, voiceReplies: s.voiceReplies !== false, voiceModel: s.sttEngine === 'azure' ? 'azure' : s.sttEngine === 'eleven' ? 'eleven' : voiceModelSetting(), hasAzure: !!getAzureKey(), hasEleven: !!getElevenKey(), defaultSpeed: s.defaultSpeed || 'mid2', nightStart: s.nightStart ?? 1, nightEnd: s.nightEnd ?? 7, azureRegion: s.azureRegion || '', voiceModels: Object.fromEntries(Object.entries(VOICE_MODELS).map(([k, m]) => [k, m.label])), voiceDevices: store.data.voiceDevices || {} },
+    settings: { model: s.model, dailyCapUsd: s.dailyCapUsd, workStart: s.workStart, workEnd: s.workEnd, autoStart: s.autoStart !== false, hasKey: !!getApiKey(), engine: s.engine === 'api' ? 'api' : 'subscription', claudePath: s.claudePath || '', cliFound: getClaudeCli()?.path || '', notifications: s.notifications !== false, morningBrief: s.morningBrief !== false, dailyPost: s.dailyPost !== false, monthlyPlan: s.monthlyPlan !== false, voiceReplies: s.voiceReplies !== false, hasGroq: !!getGroqKey(), groqInSettings: !!(s.groqKeyEnc || s.groqKeyPlain), sttPrompt: groqPrompt(), defaultSpeed: s.defaultSpeed || 'mid2', nightStart: s.nightStart ?? 1, nightEnd: s.nightEnd ?? 7, },
     cv: Object.fromEntries(CHARACTERS.map((c) => [c.id, { ...(CV[c.id] || {}), ...(store.data.cv?.[c.id] || {}) }])),
     version: app.getVersion(),
     models: MODELS,
@@ -1946,17 +1890,12 @@ function registerIpc() {
     if (s.dailyPost !== undefined) cur.dailyPost = !!s.dailyPost;
     if (s.monthlyPlan !== undefined) cur.monthlyPlan = !!s.monthlyPlan;
     if (s.voiceReplies !== undefined) cur.voiceReplies = !!s.voiceReplies;
-    if (s.voiceModel === 'azure') cur.sttEngine = 'azure';
-    else if (s.voiceModel === 'eleven') cur.sttEngine = 'eleven';
-    else if (s.voiceModel !== undefined && VOICE_MODELS[s.voiceModel]) { cur.sttEngine = 'whisper'; cur.voiceModel = s.voiceModel; voice?.setModel(s.voiceModel); }
-    if (s.azureKey) setAzureKey(String(s.azureKey).trim());
-    if (s.clearAzure) setAzureKey('');
-    if (s.elevenKey) setElevenKey(String(s.elevenKey).trim());
-    if (s.clearEleven) setElevenKey('');
+    if (s.groqKey) setGroqKey(String(s.groqKey).trim());
+    if (s.clearGroq) setGroqKey('');
+    if (s.sttPrompt !== undefined) cur.sttPrompt = String(s.sttPrompt).trim().slice(0, 800);
     if (['slow', 'mid1', 'mid2', 'fast'].includes(s.defaultSpeed)) cur.defaultSpeed = s.defaultSpeed;
     if (s.nightStart !== undefined && !isNaN(+s.nightStart)) cur.nightStart = Math.max(0, Math.min(23, +s.nightStart));
     if (s.nightEnd !== undefined && !isNaN(+s.nightEnd)) cur.nightEnd = Math.max(0, Math.min(23, +s.nightEnd));
-    if (s.azureRegion !== undefined) cur.azureRegion = String(s.azureRegion).trim().toLowerCase().replace(/[^a-z0-9]/g, '');
     if (s.claudePath !== undefined) { cur.claudePath = String(s.claudePath).trim(); cliCache = null; }
     store.saveNow();
     return publicState();
@@ -2027,30 +1966,28 @@ function registerIpc() {
     }
   });
   // المايك اتداس أو المكالمة اتفتحت: نجهّز فهم الكلام وإسلام لسه بيتكلم
-  ipcMain.handle('voice:prepare', () => { if (!useAzure() && !useEleven()) voice.load().catch(() => {}); return true; });
-  ipcMain.handle('eleven:test', async (_e, { key } = {}) => {
-    const k = String(key || getElevenKey() || '').trim();
-    if (!k) return { ok: false, error: 'حط المفتاح الأول.' };
-    const pcm = new Float32Array(16000); for (let i = 0; i < pcm.length; i++) pcm[i] = 0.05 * Math.sin(i / 8);
-    try { await elevenStt.transcribe(pcm, { key: k }); return { ok: true }; } catch (e) { return { ok: false, error: e.message }; }
-  });
+  ipcMain.handle('voice:prepare', () => true);
+
   // تجربة Azure بثانية سكوت + نغمة: لو المفتاح والمنطقة صح بيرجع Success أو NoMatch
-  ipcMain.handle('azure:test', async (_e, { key, region } = {}) => {
-    const k = String(key || getAzureKey() || '').trim(); const r = String(region || store.data.settings.azureRegion || '').trim().toLowerCase();
-    if (!k || !r) return { ok: false, error: 'حط المفتاح والمنطقة الأول.' };
-    const pcm = new Float32Array(16000); for (let i = 0; i < pcm.length; i++) pcm[i] = 0.05 * Math.sin(i / 8);
-    try { await azureStt.transcribe(pcm, { key: k, region: r }); return { ok: true }; } catch (e) { return { ok: false, error: e.message }; }
-  });
+
   ipcMain.handle('voice:transcribe', async (_e, audio) => {
     try {
-      const data = audio instanceof Float32Array ? audio : new Float32Array(audio);
-      if (data.length < 1600) return { ok: false, error: 'التسجيل قصير قوي، اتكلم تاني.' };
-      const text = await stt(data);
-      return { ok: true, text, ms: lastStt.ms, device: ['azure', 'eleven'].includes(lastStt.engine) ? lastStt.engine : voice.device, note: lastStt.fallback ? `الفهم الأونلاين ما اشتغلش: ${lastStt.fallback}` : '' };
+      const buf = Buffer.from(audio?.data || audio || []);
+      if (buf.length < 1500) return { ok: false, error: 'التسجيل قصير قوي، اتكلم تاني.' };
+      const r = await stt(buf, audio?.mime || 'audio/webm', 'voice.webm');
+      return { ok: true, text: r.text, ms: r.ms, device: 'groq' };
     } catch (err) {
-      const net = /fetch failed|ENOTFOUND|ECONN|network|getaddrinfo/i.test(String(err.message));
-      return { ok: false, error: net ? 'أول مرة المايك محتاج إنترنت علشان ينزّل ملف التعرّف على الصوت (مرة واحدة بس). اتأكد إن النت شغال وجرب تاني.' : `المايك مش شغال: ${err.message}` };
+      const net = /fetch failed|ENOTFOUND|ECONN|network|getaddrinfo|ERR_INTERNET/i.test(String(err.message));
+      return { ok: false, error: net ? 'المايك محتاج إنترنت (Groq). اتأكد إن النت شغال وجرب تاني.' : err.message };
     }
+  });
+  ipcMain.handle('app:openData', () => { const f = path.join(app.getPath('userData'), '.env'); if (!fs.existsSync(f)) fs.writeFileSync(f, '# حط مفتاح Groq هنا\nGROQ_API_KEY=\n'); shell.showItemInFolder(f); return true; });
+  ipcMain.handle('groq:test', async (_e, { key } = {}) => {
+    const k = String(key || getGroqKey() || '').trim();
+    if (!k) return { ok: false, error: 'حط المفتاح الأول.' };
+    // ثانية صوت (wav) للتجربة
+    const pcm = new Float32Array(16000); for (let i = 0; i < pcm.length; i++) pcm[i] = 0.05 * Math.sin(i / 8);
+    try { const r = await groqStt.transcribe(groqStt.wav(pcm), { key: k, mime: 'audio/wav', name: 't.wav' }); return { ok: true, ms: r.ms }; } catch (e) { return { ok: false, error: e.message }; }
   });
 
   ipcMain.handle('brief:make', async () => ({ ok: true, text: await makeMorningBrief({ manual: true }) }));
@@ -2087,50 +2024,6 @@ function applyAutoStart() {
 app.whenReady().then(() => {
   if (!gotLock) return;
   store = new Store(app.getPath('userData'));
-  voice = new VoiceClient({
-    cacheDir: defaultCacheDir(app.getPath('userData')),
-    onProgress: (p) => send('voice:progress', p),
-    model: process.env.IBTKAR_SELFTEST ? 'turbo' : voiceModelSetting(),
-    devices: process.env.IBTKAR_SELFTEST ? {} : store.data.voiceDevices || {},
-    onDevice: (m, d) => {
-      if (process.env.IBTKAR_SELFTEST) return;
-      store.data.voiceDevices = { ...(store.data.voiceDevices || {}), [m]: d };
-      store.save();
-    },
-  });
-  // اختبار ذاتي على جهاز البناء: يتأكد إن المايك (Whisper) شغال جوه البرنامج المتسطب
-  if (process.env.IBTKAR_SELFTEST === 'voice') {
-    // جملة مصري حقيقية: بنعملها بصوت سلمى، ونفكها لـ PCM في شباك مخفي، ونشوف كل موديل كتبها إزاي
-    const out = process.env.IBTKAR_SELFTEST_OUT || 'selftest.txt';
-    const sentence = 'يا كيرو عايزك تعملي بوست جديد عن المطبخ اللي خلصناه في التجمع، وخلي الهاشتاجات تلاتة بس';
-    (async () => {
-      const mp3 = await tts.speak('mohra', sentence);
-      const w = new BrowserWindow({ show: false, webPreferences: { offscreen: true } });
-      await w.loadURL('about:blank');
-      const pcm = await w.webContents.executeJavaScript(`(async () => {
-        const b = Uint8Array.from(atob('${mp3.toString('base64')}'), (c) => c.charCodeAt(0));
-        const ctx = new OfflineAudioContext(1, 16000 * 30, 16000);
-        const dec = await ctx.decodeAudioData(b.buffer);
-        return Array.from(dec.getChannelData(0));
-      })()`);
-      w.destroy();
-      const audio = new Float32Array(pcm);
-      const lines = [`OK expected: ${sentence}`];
-      for (const m of (process.env.IBTKAR_SELFTEST_MODELS || 'turbo,small').split(',')) {
-        voice.setModel(m);
-        const t0 = Date.now();
-        await voice.load();
-        const t1 = Date.now();
-        const text = await voice.transcribe(audio);
-        const t2 = Date.now();
-        await voice.transcribe(audio);
-        lines.push(`${m}: device ${voice.device}, load ${((t1 - t0) / 1000).toFixed(1)}s, transcribe ${((t2 - t1) / 1000).toFixed(1)}s, again ${((Date.now() - t2) / 1000).toFixed(1)}s (audio ${(audio.length / 16000).toFixed(1)}s): ${text}`);
-      }
-      fs.writeFileSync(out, lines.join('\n'));
-      app.exit(0);
-    })().catch((e) => { fs.writeFileSync(out, `FAIL ${e.stack || e}`); app.exit(1); });
-    return;
-  }
   if (process.env.IBTKAR_SELFTEST === 'claude-install') {
     const out = process.env.IBTKAR_SELFTEST_OUT || 'selftest-claude.txt';
     (async () => {
@@ -2202,7 +2095,7 @@ app.whenReady().then(() => {
     getToken: getTgToken,
     log: (t) => store.addActivity('boussy', t),
     onText: (text) => telegramText(text),
-    onVoice: async (buf) => stt(await decodeToPcm(buf)),
+    onVoice: async (buf) => (await stt(buf, 'audio/ogg', 'voice.ogg')).text,
     onFile: async (p, name, caption) => {
       const f = library.add(p, { category: 'other', note: caption || 'اتبعت من تليجرام' });
       send('library:changed', {});
@@ -2226,7 +2119,7 @@ app.whenReady().then(() => {
       trustChat: () => store.data.telegram?.chatId || null,
       log: (t) => store.addActivity(id, t),
       onText: (text) => telegramText(text, id),
-      onVoice: async (buf) => stt(await decodeToPcm(buf)),
+      onVoice: async (buf) => (await stt(buf, 'audio/ogg', 'voice.ogg')).text,
       onFile: async (p, name, caption) => {
         library.add(p, { category: 'other', note: caption || `اتبعت لـ${c?.name || id} من تليجرام` });
         send('library:changed', {});

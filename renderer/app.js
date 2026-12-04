@@ -504,52 +504,56 @@ async function paneChat(c, pane) {
 // ===== المايك: بتتكلم وهو بيكتب، وبيحس لوحده إنك خلصت =====
 const mic = { busy: false, h: null };
 
-// بيسمع لحد ما تسكت شوية بعد ما تتكلم، ويرجع الصوت 16kHz قناة واحدة
+// بيسمع لحد ما تسكت شوية بعد ما تتكلم، ويرجع تسجيل webm صغير (opus) يتبعت لـ Groq على طول
 async function listenOnce({ onLevel, silenceMs = 1000, maxMs = 45000, idleMs = 20000 } = {}) {
   const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
-  const ctx = new AudioContext({ sampleRate: 16000 });
+  const ctx = new AudioContext();
   const src = ctx.createMediaStreamSource(stream);
-  const proc = ctx.createScriptProcessor(2048, 1, 1);
-  const chunks = [];
+  const an = ctx.createAnalyser();
+  an.fftSize = 2048;
+  src.connect(an);
+  const mime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus') ? 'audio/webm;codecs=opus' : 'audio/webm';
+  const rec = new MediaRecorder(stream, { mimeType: mime, audioBitsPerSecond: 32000 });
+  const parts = [];
+  rec.ondataavailable = (e) => { if (e.data.size) parts.push(e.data); };
+  rec.start(250);
   let started = false;
   let lastVoice = 0;
   let noise = 0;
   let n = 0;
   const t0 = performance.now();
+  const buf = new Float32Array(an.fftSize);
   let finish;
   const promise = new Promise((resolve) => {
     let done = false;
+    let timer = null;
     finish = (cancel) => {
       if (done) return;
       done = true;
-      try { proc.disconnect(); src.disconnect(); } catch { /* ignore */ }
-      stream.getTracks().forEach((t) => t.stop());
-      ctx.close().catch(() => {});
-      if (cancel || !started) { resolve(null); return; }
-      const len = chunks.reduce((a, c) => a + c.length, 0);
-      const out = new Float32Array(len);
-      let o = 0;
-      for (const c of chunks) { out.set(c, o); o += c.length; }
-      resolve(out);
+      clearInterval(timer);
+      const close = () => { stream.getTracks().forEach((t) => t.stop()); ctx.close().catch(() => {}); };
+      if (cancel || !started) { try { rec.stop(); } catch { /* ignore */ } close(); resolve(null); return; }
+      rec.onstop = async () => {
+        close();
+        const blob = new Blob(parts, { type: 'audio/webm' });
+        resolve({ data: new Uint8Array(await blob.arrayBuffer()), mime: 'audio/webm' });
+      };
+      try { rec.stop(); } catch { close(); resolve(null); }
     };
-    proc.onaudioprocess = (e) => {
-      const d = e.inputBuffer.getChannelData(0);
+    timer = setInterval(() => {
+      an.getFloatTimeDomainData(buf);
       let sum = 0;
-      for (let k = 0; k < d.length; k++) sum += d[k] * d[k];
-      const rms = Math.sqrt(sum / d.length);
+      for (let k = 0; k < buf.length; k++) sum += buf[k] * buf[k];
+      const rms = Math.sqrt(sum / buf.length);
       const now = performance.now();
-      chunks.push(new Float32Array(d));
       if (now - t0 < 350) { noise = (noise * n + rms) / (n + 1); n += 1; return; }
       const thr = Math.max(0.01, noise * 2.5);
       onLevel?.(Math.min(1, rms / (thr * 3)));
-      if (!started) while (chunks.length > 6) chunks.shift(); // نسيب نص ثانية قبل الكلام
       if (rms > thr) { started = true; lastVoice = now; }
       if (started && now - lastVoice > silenceMs) finish(false);
       else if (now - t0 > maxMs) finish(false);
       else if (!started && now - t0 > idleMs) finish(true);
-    };
-    src.connect(proc);
-    proc.connect(ctx.destination);
+    }, 50);
   });
   return { promise, stop: () => finish(false), cancel: () => finish(true) };
 }
@@ -575,7 +579,7 @@ async function toggleMic(btn, input) {
   btn.textContent = '⏳ بكتب كلامك...';
   try {
     const r = await office.transcribe(audio);
-    if (r?.note) toast(r.note, 6000);
+    if (r?.ok) toast(`⏱ ${r.ms} ms · Groq`, 2500);
     if (r.ok && r.text) {
       input.value = (input.value ? `${input.value.trimEnd()} ` : '') + r.text;
       input.focus();
@@ -626,6 +630,7 @@ async function startCall(c) {
       if (!audio) continue;
       setCallState('writing');
       const r = await office.transcribe(audio);
+      if (r?.ok) toast(`⏱ ${r.ms} ms · Groq`, 2000);
       if (!call.on) break;
       if (!r.ok) { toast(r.error, 6000); if (/إنترنت|مش شغال/.test(r.error || '')) break; continue; }
       if (!r.text) continue;
@@ -1946,21 +1951,12 @@ function openSettings() {
     <label class="field" style="display:flex;gap:8px;align-items:center"><input id="sAuto" type="checkbox" ${s.autoStart ? 'checked' : ''} style="width:auto" /><span style="margin:0">افتح المكتب لوحده مع تشغيل الكمبيوتر</span></label>
     <label class="field" style="display:flex;gap:8px;align-items:center"><input id="sNotif" type="checkbox" ${s.notifications ? 'checked' : ''} style="width:auto" /><span style="margin:0">إشعارات الويندوز (تاسك خلص، رد في الجروب وإنت مش فاتح البرنامج، التقرير، صباح الخير)</span></label>
     <label class="field" style="display:flex;gap:8px;align-items:center"><input id="sVoice" type="checkbox" ${s.voiceReplies ? 'checked' : ''} style="width:auto" /><span style="margin:0">كل واحد يقرا رده في الشات بصوته (محتاج إنترنت). وتقدر تدوس 🔊 على أي رسالة تسمعها.</span></label>
-    <label class="field"><span>فهم كلامك في المايك والمكالمة</span><select id="sVoiceModel"><option value="eleven" ${s.voiceModel === 'eleven' ? 'selected' : ''}>☁️ ElevenLabs · ممتاز في المصري، حساب بالإيميل من غير فيزا</option><option value="azure" ${s.voiceModel === 'azure' ? 'selected' : ''}>☁️ Azure مصري (ar-EG) · محتاج حساب مايكروسوفت بفيزا</option>${Object.entries(s.voiceModels || {}).map(([k, label]) => `<option value="${k}" ${k === s.voiceModel ? 'selected' : ''}>💻 على الجهاز: ${esc(label)}</option>`).join('')}</select></label>
-    <div class="card" id="elBox" ${s.voiceModel === 'eleven' ? '' : 'hidden'}>
-      <p class="hint">ادخل elevenlabs.io واعمل حساب بجوجل، وبعدين من تحت على الشمال: Developers ← API Keys ← Create Key، وانسخ المفتاح هنا. الخطوات بالصور في ملف الـ PDF.</p>
-      <label class="field"><span>مفتاح ElevenLabs ${s.hasEleven ? '(محفوظ ✅)' : ''}</span><input id="sElKey" type="password" dir="ltr" placeholder="${s.hasEleven ? '••••••••' : 'sk_...'}" /></label>
-      <div class="btns"><button class="btn small ghost" id="sElTest">جرّب</button><span id="sElOut" class="hint"></span>${s.hasEleven ? '<span class="spacer"></span><button class="btn small ghost" id="sElClear">مسح المفتاح</button>' : ''}</div>
+    <div class="card"><b>🎤 المايك (Groq · whisper-large-v3-turbo)</b>
+      <p class="hint">اعمل حساب ببلاش على console.groq.com (بجوجل، من غير فيزا) ← API Keys ← Create API Key، والصقه هنا. أو حطه في ملف <code>.env</code> جوه فولدر بيانات البرنامج بالشكل ده: <code dir="ltr">GROQ_API_KEY=gsk_...</code></p>
+      <label class="field"><span>مفتاح Groq ${s.groqInSettings ? '(محفوظ ✅)' : s.hasGroq ? '(متاخد من .env ✅)' : ''}</span><input id="sGroqKey" type="password" dir="ltr" placeholder="${s.hasGroq ? '••••••••' : 'gsk_...'}" /></label>
+      <label class="field"><span>مصطلحات الشغل (بتساعده يفهمها صح)</span><textarea id="sSttPrompt" rows="2">${esc(s.sttPrompt || '')}</textarea></label>
+      <div class="btns"><button class="btn small ghost" id="sGroqTest">جرّب</button><span id="sGroqOut" class="hint"></span>${s.groqInSettings ? '<span class="spacer"></span><button class="btn small ghost" id="sGroqClear">مسح المفتاح</button>' : ''}<button class="btn small ghost" id="sEnvOpen">📁 فولدر .env</button></div>
     </div>
-    <div class="card" id="azBox" ${s.voiceModel === 'azure' ? '' : 'hidden'}>
-      <p class="hint">Azure Speech بيفهم المصري أحسن بكتير. اعمل حساب على portal.azure.com، واعمل "Speech service" (فيه باقة ببلاش ٥ ساعات في الشهر)، وانسخ Key 1 والـ Region من صفحة "Keys and Endpoint".</p>
-      <div style="display:grid;grid-template-columns:2fr 1fr;gap:8px">
-        <label class="field"><span>المفتاح ${s.hasAzure ? '(محفوظ ✅)' : ''}</span><input id="sAzKey" type="password" dir="ltr" placeholder="${s.hasAzure ? '••••••••' : 'Key 1'}" /></label>
-        <label class="field"><span>المنطقة (Region)</span><input id="sAzRegion" dir="ltr" placeholder="westeurope" value="${esc(s.azureRegion || '')}" /></label>
-      </div>
-      <div class="btns"><button class="btn small ghost" id="sAzTest">جرّب Azure</button><span id="sAzOut" class="hint"></span>${s.hasAzure ? '<span class="spacer"></span><button class="btn small ghost" id="sAzClear">مسح المفتاح</button>' : ''}</div>
-    </div>
-    ${s.voiceDevices?.[s.voiceModel] ? `<p class="hint">فهم الكلام شغال على ${s.voiceDevices[s.voiceModel] === 'dml' ? 'كارت الشاشة 🚀' : 'المعالج (الجهاز ما فيهوش كارت شاشة أسرع)'}.</p>` : ''}
     <div class="card"><b>⚡ سرعة التاسكات (توفير كريدتس Claude)</b>
       <div style="display:grid;grid-template-columns:2fr 1fr 1fr;gap:8px">
         <label class="field"><span>السرعة الافتراضية</span><select id="sSpeed">${SPEED_OPTS.map(([k, l, h]) => `<option value="${k}" ${k === (s.defaultSpeed || 'mid2') ? 'selected' : ''}>${l} · ${h}</option>`).join('')}</select></label>
@@ -1986,27 +1982,19 @@ function openSettings() {
       apiKey: $('#sKey').value, model: $('#sModel').value, dailyCapUsd: $('#sCap').value,
       workStart: $('#sStart').value, workEnd: $('#sEnd').value, autoStart: $('#sAuto').checked,
       notifications: $('#sNotif').checked, morningBrief: $('#sBrief').checked, dailyPost: $('#sPost').checked, monthlyPlan: $('#sPlan').checked, voiceReplies: $('#sVoice').checked,
-      voiceModel: $('#sVoiceModel')?.value,
-      azureKey: $('#sAzKey')?.value || undefined, azureRegion: $('#sAzRegion')?.value,
-      elevenKey: $('#sElKey')?.value || undefined,
+      groqKey: $('#sGroqKey')?.value || undefined, sttPrompt: $('#sSttPrompt')?.value,
       defaultSpeed: $('#sSpeed')?.value, nightStart: $('#sNightS')?.value, nightEnd: $('#sNightE')?.value,
     });
     closeModal(); renderTop(); toast('اتحفظ ✅');
   });
   $('#sTg').addEventListener('click', () => openTelegram());
-  $('#sVoiceModel')?.addEventListener('change', (e) => { $('#azBox').hidden = e.target.value !== 'azure'; $('#elBox').hidden = e.target.value !== 'eleven'; });
-  $('#sElTest')?.addEventListener('click', async () => {
-    $('#sElOut').textContent = '⏳...';
-    const r = await office.elevenTest({ key: $('#sElKey').value.trim() });
-    $('#sElOut').textContent = r.ok ? '✅ شغال، دوس حفظ' : `❌ ${r.error}`;
+  $('#sGroqTest')?.addEventListener('click', async () => {
+    $('#sGroqOut').textContent = '⏳...';
+    const r = await office.groqTest({ key: $('#sGroqKey').value.trim() });
+    $('#sGroqOut').textContent = r.ok ? `✅ شغال (${r.ms} ms)، دوس حفظ` : `❌ ${r.error}`;
   });
-  $('#sElClear')?.addEventListener('click', async () => { S = await office.saveSettings({ clearEleven: true, voiceModel: 'small' }); openSettings(); });
-  $('#sAzTest')?.addEventListener('click', async () => {
-    $('#sAzOut').textContent = '⏳...';
-    const r = await office.azureTest({ key: $('#sAzKey').value.trim(), region: $('#sAzRegion').value.trim() });
-    $('#sAzOut').textContent = r.ok ? '✅ شغال، دوس حفظ' : `❌ ${r.error}`;
-  });
-  $('#sAzClear')?.addEventListener('click', async () => { S = await office.saveSettings({ clearAzure: true, voiceModel: 'small' }); openSettings(); });
+  $('#sGroqClear')?.addEventListener('click', async () => { S = await office.saveSettings({ clearGroq: true }); openSettings(); });
+  $('#sEnvOpen')?.addEventListener('click', () => office.openDataDir());
   $('#conn').addEventListener('click', (e) => { const b = e.target.closest('[data-connapp]'); if (b) openPcApp(b.dataset.connapp); });
   $('#connRef').addEventListener('click', () => { $('#conn').style.opacity = .5; refreshPc().finally(() => { const c = $('#conn'); if (c) c.style.opacity = 1; }); });
   refreshPc();
