@@ -9,6 +9,12 @@ const MODELS = {
   image: 'gemini-nano-banana-2.1', // Nano Banana 2.1: عمل وتعديل الصور
 };
 
+// لو الموديل الأساسي مضغوط (503 "high demand") بنجرب موديل ثابت تاني من نفس الصفحة
+const FALLBACK = {
+  'gemini-3.8-flash': 'gemini-3.6-flash',
+  'gemini-nano-banana-2.1': 'gemini-3.1-flash-image',
+};
+
 // أسعار تقريبية بالدولار لكل مليون توكن (للحد اليومي بس، مش فاتورة)
 const PRICE = {
   stt: { in: 1, out: 3 },
@@ -30,7 +36,7 @@ function getFetch() {
 }
 
 // POST models/{model}:generateContent، ومحاولة واحدة زيادة لو النت قطع أو 5xx
-async function generate({ key, model, body, timeoutMs = 120000 }) {
+async function generate({ key, model, body, timeoutMs = 120000, noFallback = false }) {
   if (!key) throw Object.assign(new Error('مفتاح Gemini مش متحط. حطه في الإعدادات ⚙️ أو GEMINI_API_KEY في ملف .env.'), { code: 'NO_KEY' });
   const doFetch = getFetch();
   const url = `${BASE}/models/${encodeURIComponent(model)}:generateContent`;
@@ -45,7 +51,8 @@ async function generate({ key, model, body, timeoutMs = 120000 }) {
   let res;
   try {
     res = await once();
-    if (res.status >= 500) { await sleep(800); res = await once(); }
+    // 5xx (غالبا 503 ضغط عند جوجل): نستنى ونعيد مرتين، وبعدين نجرب الموديل البديل
+    for (const wait of [1000, 2500]) { if (res.status < 500) break; await sleep(wait); res = await once(); }
   } catch (e) {
     if (!NET_RE.test(String(e?.message || e)) && e?.name !== 'AbortError') throw e;
     await sleep(800);
@@ -60,12 +67,17 @@ async function generate({ key, model, body, timeoutMs = 120000 }) {
     if (res.status === 401 || res.status === 403) throw Object.assign(new Error('مفتاح Gemini غلط أو مالوش صلاحية.'), { code: 'AUTH' });
     if (res.status === 404) throw Object.assign(new Error(`موديل Gemini "${model}" مش موجود. غيّره من الإعدادات.`), { code: 'MODEL' });
     if (res.status === 429) throw Object.assign(new Error('Gemini: وصلت للحد المسموح دلوقتي، استنى دقيقة.'), { code: 'RATE' });
+    if (res.status >= 500 && FALLBACK[model] && !noFallback) {
+      const r = await generate({ key, model: FALLBACK[model], body, timeoutMs, noFallback: true });
+      return { ...r, ms: Date.now() - t0, model: FALLBACK[model], fellBack: true };
+    }
+    if (res.status === 503) throw Object.assign(new Error(`Gemini (${model}) عليه ضغط عالي دلوقتي من جوجل نفسها (503)، مش مشكلة في المفتاح. جرّب كمان شوية.`), { code: 'BUSY' });
     throw new Error(`Gemini رد بـ ${res.status} ${m}`.trim());
   }
-  return { json: j || {}, ms };
+  return { json: j || {}, ms, model };
 }
 
 const partsOf = (j) => j?.candidates?.[0]?.content?.parts || [];
 const textOf = (j) => partsOf(j).filter((p) => typeof p.text === 'string' && !p.thought).map((p) => p.text).join('').trim();
 
-module.exports = { BASE, WS_BASE, MODELS, PRICE, costOf, generate, partsOf, textOf, NET_RE };
+module.exports = { BASE, WS_BASE, MODELS, FALLBACK, PRICE, costOf, generate, partsOf, textOf, NET_RE };

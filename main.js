@@ -2750,9 +2750,9 @@ function registerIpc() {
     const k = String(key || getGeminiKey() || '').trim();
     if (!k) return { ok: false, error: 'حط المفتاح الأول.' };
     try {
-      const { json, ms } = await gApi.generate({ key: k, model: gModel('stt'), body: { contents: [{ role: 'user', parts: [{ text: 'رد بكلمة واحدة: تمام' }] }], generationConfig: { temperature: 0, maxOutputTokens: 20 } }, timeoutMs: 30000 });
+      const { json, ms, model, fellBack } = await gApi.generate({ key: k, model: gModel('stt'), body: { contents: [{ role: 'user', parts: [{ text: 'رد بكلمة واحدة: تمام' }] }], generationConfig: { temperature: 0, maxOutputTokens: 20 } }, timeoutMs: 30000 });
       store.addGemini('test', gApi.costOf('stt', json.usageMetadata));
-      return { ok: true, ms, model: gModel('stt') };
+      return { ok: true, ms, model: fellBack ? `${model} (البديل، ${gModel('stt')} كان مضغوط)` : model };
     } catch (e) { return { ok: false, error: e.message }; }
   });
   ipcMain.handle('app:openData', () => { const f = path.join(app.getPath('userData'), '.env'); if (!fs.existsSync(f)) fs.writeFileSync(f, '# حط مفتاح Groq هنا\nGROQ_API_KEY=\n'); shell.showItemInFolder(f); return true; });
