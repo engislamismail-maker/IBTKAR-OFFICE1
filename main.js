@@ -776,7 +776,7 @@ let cadMod = null;
 function cadRuntime() {
   const dir = path.join(store.dir, 'cad', 'runtime');
   fs.mkdirSync(dir, { recursive: true });
-  for (const f of ['bridge.js', 'takeoff.js', 'mcp-server.js', 'autocad.ps1', 'ibtkar_bridge.rb']) {
+  for (const f of ['bridge.js', 'takeoff.js', 'mcp-server.js', 'plan.js', 'assets.js', 'autocad.ps1', 'ibtkar_bridge.rb']) {
     let src = fs.readFileSync(path.join(__dirname, 'src', 'cad', f));
     // PowerShell 5 على ويندوز بيقرا السكريبت ANSI لو مفيش BOM، والعربي بيبوظه
     if (f.endsWith('.ps1') && src[0] !== 0xef) src = Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), src]);
@@ -790,10 +790,12 @@ function cadRuntime() {
 function cadEnv() {
   return {
     IBTKAR_DATA: store.dir,
+    IBTKAR_ASSETS_DIR: store.data.settings.cadAssetsDir || '',
     IBTKAR_SKP_DIR: process.env.IBTKAR_SKP_DIR || path.join(app.getPath('appData'), 'Ibtkar Office', 'sketchup-bridge'),
     ...(process.env.IBTKAR_FAKE_ACAD ? { IBTKAR_FAKE_ACAD: process.env.IBTKAR_FAKE_ACAD } : {}),
   };
 }
+function cadAssets() { cadBridge(); return require(path.join(cadRuntime(), 'assets.js')); }
 function cadBridge() {
   if (cadMod) return cadMod;
   const dir = cadRuntime();
@@ -1345,10 +1347,30 @@ function registerIpc() {
   if (!Array.isArray(store.data.cadRuns)) store.data.cadRuns = [];
   const runsOut = () => store.data.cadRuns.slice(-15).reverse();
   ipcMain.handle('cad:state', async () => {
-    const { acad, skp, skpInstalled } = cadBridge();
+    const { acad, skp, skpInstalled, refreshSketchup } = cadBridge();
+    try { refreshSketchup(); } catch { /* ignore */ }
     const [a, k] = await Promise.all([acad.status().catch((e) => ({ open: false, error: e.message })), skp.status()]);
-    return { acad: a, skp: k, skpInstalled: skpInstalled(), running: !!cadJob, runs: runsOut(), win: process.platform === 'win32' };
+    const lib = cadAssets().load(store.data.settings.cadAssetsDir || '');
+    return { acad: a, skp: k, skpInstalled: skpInstalled(), running: !!cadJob, runs: runsOut(), win: process.platform === 'win32', assets: { dir: lib.dir, count: lib.assets.length, unmeasured: lib.assets.filter((x) => !x.width).length } };
   });
+  // مكتبة البلوكات (dwg/skp) وفهرس assets_index.json
+  ipcMain.handle('assets:pick', async () => {
+    const r = await dialog.showOpenDialog(win, { title: 'فولدر بلوكات الأوتوكاد والسكتش اب', properties: ['openDirectory'] });
+    if (r.canceled || !r.filePaths[0]) return { ok: false };
+    store.data.settings.cadAssetsDir = r.filePaths[0]; store.save();
+    try { const list = cadAssets().scan(r.filePaths[0]); return { ok: true, dir: r.filePaths[0], count: list.length }; } catch (e) { return { ok: false, error: e.message }; }
+  });
+  ipcMain.handle('assets:scan', async () => {
+    const dir = store.data.settings.cadAssetsDir;
+    if (!dir) return { ok: false, error: 'اختار فولدر البلوكات الأول.' };
+    try {
+      cadAssets().scan(dir);
+      const { acad, skp } = cadBridge();
+      const r = await cadAssets().measure(dir, { acad, skp });
+      return { ok: true, count: r.assets.length, measured: r.dwg + r.skp, unmeasured: r.assets.filter((x) => !x.width).length, errors: r.errors };
+    } catch (e) { return { ok: false, error: e.message }; }
+  });
+  ipcMain.handle('assets:openIndex', () => { const dir = store.data.settings.cadAssetsDir; if (dir) shell.openPath(path.join(dir, cadAssets().INDEX)); return true; });
   ipcMain.handle('cad:install', () => cadBridge().installSketchup());
   ipcMain.handle('cad:stop', () => { if (cadJob?.child) { cadJob.stopped = true; try { cadJob.child.kill(); } catch { /* ignore */ } } return true; });
   ipcMain.handle('cad:delete', (_e, id) => { store.data.cadRuns = store.data.cadRuns.filter((r) => r.id !== id || r.status === 'running'); store.save(); return runsOut(); });

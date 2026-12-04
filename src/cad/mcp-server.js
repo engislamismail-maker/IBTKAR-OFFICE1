@@ -4,6 +4,11 @@ const fs = require('fs');
 const path = require('path');
 const readline = require('readline');
 const { acad, skp } = require('./bridge');
+const planLib = require('./plan');
+const assetLib = require('./assets');
+const ASSETS_DIR = process.env.IBTKAR_ASSETS_DIR || '';
+const MAX_BUILDS = 4; // أول رسمة + ٣ تصليحات بالكتير
+let builds = 0;
 
 const DATA = process.env.IBTKAR_DATA || '';
 const LOG = process.env.IBTKAR_CAD_LOG || '';
@@ -150,7 +155,105 @@ const OFFICE_TOOLS = [
   },
 ];
 
+function imgPart(file, label) {
+  try { return [{ type: 'text', text: `${label}: ${file}` }, { type: 'image', data: fs.readFileSync(file).toString('base64'), mimeType: 'image/png' }]; } catch { return [{ type: 'text', text: `${label}: ما قدرتش آخد صورة` }]; }
+}
+function savePlanFiles(plan, lib) {
+  const dir = path.join(DATA || require('os').tmpdir(), 'cad', 'plans');
+  fs.mkdirSync(dir, { recursive: true });
+  const base = path.join(dir, `${new Date().toISOString().replace(/[:.]/g, '-')}-${String(plan.name || 'plan').replace(/[^\w\u0600-\u06ff-]+/g, '_').slice(0, 40)}`);
+  fs.writeFileSync(`${base}.json`, JSON.stringify(plan, null, 1), 'utf8');
+  fs.writeFileSync(`${base}.dxf`, planLib.toDxf(plan, lib), 'latin1');
+  fs.writeFileSync(`${base}.png`, planLib.toPng(plan, lib));
+  return base;
+}
+
+const PLAN_TOOLS = [
+  {
+    name: 'assets_list',
+    description: 'List Islam\'s furniture/fixture block library (assets_index.json): id, name, category, w/d/h in mm, which formats exist (dwg for AutoCAD, skp for SketchUp). You may ONLY place assets from this list. Optional filter text.',
+    inputSchema: { type: 'object', properties: { filter: { type: 'string' } } },
+    run: async ({ filter }) => {
+      if (!ASSETS_DIR) return text({ assets: [], note: 'مفيش فولدر مكتبة بلوكات متحدد. قول لإسلام يختاره من الإعدادات ⚙️ (مكتبة البلوكات). ارسم الحيطان والفتحات بس.' });
+      const f = String(filter || '').toLowerCase();
+      const list = assetLib.load(ASSETS_DIR).assets.filter((a) => !f || `${a.id} ${a.name} ${a.category} ${a.notes || ''}`.toLowerCase().includes(f)).map(assetLib.brief);
+      return text({ count: list.length, assets: list.slice(0, 300), unmeasured: list.filter((a) => !a.w).map((a) => a.id) });
+    },
+  },
+  {
+    name: 'assets_scan',
+    description: 'Re-scan the library folder for new .dwg/.skp files and measure missing bounding boxes using the open AutoCAD/SketchUp. Use when assets_list says items are unmeasured.',
+    inputSchema: { type: 'object', properties: {} },
+    run: async () => {
+      if (!ASSETS_DIR) return fail('مفيش فولدر مكتبة بلوكات متحدد.');
+      assetLib.scan(ASSETS_DIR);
+      const r = await assetLib.measure(ASSETS_DIR, { acad, skp });
+      return text({ measured_dwg: r.dwg, measured_skp: r.skp, errors: r.errors, total: r.assets.length });
+    },
+  },
+  {
+    name: 'plan_check',
+    description: 'Validate a floor-plan JSON WITHOUT drawing: deterministic geometry checks (openings on walls, overlapping assets, assets outside rooms or inside walls, door swing blocked, unknown assets) plus a 2D preview image. Use it while building the JSON from Islam\'s image.',
+    inputSchema: { type: 'object', properties: { plan: planLib.PLAN_SCHEMA }, required: ['plan'] },
+    run: async ({ plan }) => {
+      const lib = ASSETS_DIR ? assetLib.libMap(ASSETS_DIR) : {};
+      const c = planLib.check(plan, lib);
+      const base = savePlanFiles(plan, lib);
+      return { content: [{ type: 'text', text: JSON.stringify(c, null, 1) }, ...imgPart(`${base}.png`, 'معاينة 2D (أحمر = قطعة فيها مشكلة)')] };
+    },
+  },
+  {
+    name: 'plan_build',
+    description: [
+      'Draw the floor-plan JSON with fixed generators (no free-form code): AutoCAD (generated AutoLISP, layers IBK-WALL/DOOR/WIN/ROOM/FURN, library dwg blocks via INSERT) and/or SketchUp (fixed Ruby: extruded walls with openings, floors, library skp components).',
+      'Re-running replaces only what this tool drew before (Islam\'s own geometry is never touched). Also saves plan .json + .dxf + preview .png.',
+      `Returns the geometry check and preview images (AutoCAD 2D, SketchUp top + 3D). Inspect them for overlaps, floating objects, wrong walls/openings. If wrong, fix the JSON and call again. Max ${MAX_BUILDS} builds per job (first + 3 corrections).`,
+    ].join(' '),
+    inputSchema: { type: 'object', properties: { plan: planLib.PLAN_SCHEMA, target: { type: 'string', enum: ['autocad', 'sketchup', 'both'] }, why: { type: 'string' } }, required: ['plan', 'target'] },
+    run: async ({ plan, target, why }) => {
+      if (builds >= MAX_BUILDS) return fail(`وصلت لأقصى عدد (${MAX_BUILDS}: رسمة + ٣ تصليحات). وقّف واكتب لإسلام اللي اتعمل والمشاكل اللي لسه موجودة.`);
+      builds++;
+      const lib = ASSETS_DIR ? assetLib.libMap(ASSETS_DIR) : {};
+      const c = planLib.check(plan, lib);
+      const base = savePlanFiles(plan, lib);
+      log({ app: 'plan', why, build: builds, issues: c.issues.length });
+      const parts = [];
+      const res = { build: `${builds}/${MAX_BUILDS}`, check: c, files: { json: `${base}.json`, dxf: `${base}.dxf` } };
+      if (target === 'autocad' || target === 'both') {
+        const st = await acad.status();
+        if (!st.open) res.autocad = 'الأوتوكاد مش مفتوح: اتعمل ملف DXF بس.';
+        else {
+          backup(st.path);
+          const info = await acad.info();
+          const k = 1 / (assetLib.MM_PER_UNIT[info.units] || 1);
+          fs.writeFileSync(`${base}.lsp`, planLib.toLisp(plan, lib, { k }), 'utf8');
+          const r = await acad.plan(`${base}.lsp`);
+          res.autocad = r.ok ? { result: r.result, units: info.units } : `خطأ: ${r.error}`;
+          if (r.ok) { const sh = await acad.shot(true); if (sh.ok) parts.push(...imgPart(sh.path, 'الأوتوكاد بعد الرسم')); }
+        }
+      }
+      if (target === 'sketchup' || target === 'both') {
+        const st = await skp.status();
+        if (!st.open) res.sketchup = 'السكتش اب مش مفتوح.';
+        else {
+          backup(st.path);
+          const r = await skp.plan(planLib.toSkp(plan, lib));
+          res.sketchup = r.ok ? r.result : `خطأ: ${r.error}`;
+          if (r.ok) {
+            const top = await skp.shot(true, 'top'); if (top.ok) parts.push(...imgPart(top.path, 'السكتش اب من فوق'));
+            const iso = await skp.shot(true, 'iso'); if (iso.ok) parts.push(...imgPart(iso.path, 'السكتش اب 3D'));
+          }
+        }
+      }
+      parts.unshift({ type: 'text', text: JSON.stringify(res, null, 1) }, ...imgPart(`${base}.png`, 'معاينة 2D من البلان'));
+      parts.push({ type: 'text', text: builds >= MAX_BUILDS ? 'دي آخر محاولة: اكتب التقرير لإسلام دلوقتي.' : 'بص على الصور كويس: فيه تداخل؟ حاجة طايرة؟ حيطة أو فتحة غلط؟ لو آه صلّح الـ JSON وارسم تاني، لو لأ اكتب التقرير.' });
+      return { content: parts };
+    },
+  },
+];
+
 const TOOLS = [
+  ...PLAN_TOOLS,
   {
     name: 'cad_status',
     description: 'Which drawing programs are open on the office PC right now (AutoCAD via COM, SketchUp via the Ibtkar extension), with the active file names. Call this first.',
@@ -241,7 +344,9 @@ const TOOLS = [
 ];
 
 const SETS = (process.env.IBTKAR_TOOLSETS || 'cad').split(',');
-const ACTIVE = [...(SETS.includes('cad') ? TOOLS : []), ...(SETS.includes('office') ? OFFICE_TOOLS.filter((t) => !t.only || t.only.includes(CHAR)) : [])];
+// الرسم بكود حر اتقفل: كريم بيكتب بلان JSON بس، والرسم من plan_build
+const FREEFORM = ['autocad_lisp', 'sketchup_ruby'];
+const ACTIVE = [...(SETS.includes('cad') ? TOOLS.filter((t) => !FREEFORM.includes(t.name)) : []), ...(SETS.includes('office') ? OFFICE_TOOLS.filter((t) => !t.only || t.only.includes(CHAR)) : [])];
 
 function reply(id, result) { process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id, result })}\n`); }
 function error(id, code, message) { process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id, error: { code, message } })}\n`); }

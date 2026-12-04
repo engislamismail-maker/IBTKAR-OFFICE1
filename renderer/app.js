@@ -1282,7 +1282,7 @@ const CAD_EXAMPLES = [
   'شوف الرسمة المفتوحة في الأوتوكاد ورتّب اللايرز وقولّي فيها إيه',
   'اعمل في السكتش اب دولاب ٢٤٠٠ عرض × ٦٠٠ عمق × ٢٦٠٠ ارتفاع، ٤ ضلف، خشب أبيض',
 ];
-const TOOL_LABEL = { cad_status: '👀 بيشوف إيه المفتوح', autocad_info: '📖 بيقرا رسمة الأوتوكاد', autocad_lisp: '✏️ بيرسم في الأوتوكاد', autocad_screenshot: '📸 صورة من الأوتوكاد', sketchup_info: '📖 بيقرا موديل السكتش اب', sketchup_ruby: '🧱 بيشتغل في السكتش اب', sketchup_screenshot: '📸 صورة من السكتش اب' };
+const TOOL_LABEL = { assets_list: '📚 بيشوف مكتبة البلوكات', assets_scan: '📏 بيقيس البلوكات', plan_check: '🧮 بيراجع البلان', plan_build: '🏗️ بيرسم البلان', cad_status: '👀 بيشوف إيه المفتوح', autocad_info: '📖 بيقرا رسمة الأوتوكاد', autocad_lisp: '✏️ بيرسم في الأوتوكاد', autocad_screenshot: '📸 صورة من الأوتوكاد', sketchup_info: '📖 بيقرا موديل السكتش اب', sketchup_ruby: '🧱 بيشتغل في السكتش اب', sketchup_screenshot: '📸 صورة من السكتش اب' };
 function cadStepHtml(st) {
   if (st.kind === 'text') return `<div class="cad-say">${esc(st.text)}</div>`;
   if (st.kind === 'error') return `<div class="msg err">${esc(st.text)}</div>`;
@@ -1320,6 +1320,11 @@ async function panePc(c, pane) {
         ${appLine('🧱', 'SketchUp', k, skpExtra)}
         <button class="btn small ghost" id="cadRefresh">🔄</button>
       </div>
+      <div class="cad-apps">
+        <span>📚 مكتبة البلوكات: ${CAD.assets?.dir ? `${esc(CAD.assets.dir)} · ${CAD.assets.count} قطعة${CAD.assets.unmeasured ? ` · ${CAD.assets.unmeasured} من غير مقاسات` : ''}` : 'مش متحددة'}</span>
+        <button class="btn small ghost" id="libPick">📁 اختار الفولدر</button>
+        ${CAD.assets?.dir ? '<button class="btn small ghost" id="libScan">📏 دوّر وقيس</button><button class="btn small ghost" id="libOpen">📝 الفهرس</button>' : ''}
+      </div>
       ${CAD.win ? '' : '<p class="muted">الشغل على الأوتوكاد والسكتش اب بيشتغل على ويندوز بس.</p>'}
       ${a.error ? `<p class="muted">${esc(a.error)}</p>` : ''}
       <textarea id="cadReq" rows="3" placeholder="مثلاً: ارسم مسقط مطبخ L ضلع ٣٢٠٠ وضلع ٢٤٠٠، عمق ٦٠٠...">${esc(cadDraft)}</textarea>
@@ -1337,6 +1342,9 @@ async function panePc(c, pane) {
   const req = $('#cadReq');
   req.addEventListener('input', () => { cadDraft = req.value; });
   $('#cadRefresh').addEventListener('click', () => panePc(c, pane));
+  $('#libPick')?.addEventListener('click', async () => { const r = await office.assetsPick(); if (r.ok) toast(`لقيت ${r.count} قطعة. دوس "دوّر وقيس" والأوتوكاد/السكتش اب مفتوحين علشان آخد مقاساتهم.`, 7000); else if (r.error) toast(r.error, 6000); panePc(c, pane); });
+  $('#libScan')?.addEventListener('click', async () => { toast('بقيس البلوكات...'); const r = await office.assetsScan(); toast(r.ok ? `${r.count} قطعة، اتقاس ${r.measured}${r.unmeasured ? `، وفاضل ${r.unmeasured} من غير مقاسات` : ' ✅'}${r.errors?.length ? `\n${r.errors.join('\n')}` : ''}` : r.error, 9000); panePc(c, pane); });
+  $('#libOpen')?.addEventListener('click', () => office.assetsOpenIndex());
   $('#cadInstall')?.addEventListener('click', async () => {
     const r = await office.cadInstall();
     toast(r.ok ? `اتركبت في السكتش اب ${r.versions.join('، ')} ✅ اقفل السكتش اب وافتحه تاني.` : r.error, 7000);

@@ -661,7 +661,7 @@ class Brain {
       const tools = ['Read', 'Write', 'Edit', 'Glob', 'Grep', 'WebSearch', 'WebFetch'];
       const allowed = [...tools, 'mcp__ibtkar_office', 'mcp__ibtkar_cad',
         ...['save_rule', 'assign_task', 'boq_list', 'boq_template', 'boq_get', 'boq_save', 'wa_chats', 'wa_read', 'wa_send', 'calendar_list', 'calendar_add', 'project_list', 'project_plan_add', 'followup_add', 'followup_list'].map((t) => `mcp__ibtkar_office__${t}`),
-        ...['cad_status', 'autocad_info', 'autocad_takeoff', 'autocad_lisp', 'autocad_screenshot', 'sketchup_info', 'sketchup_ruby', 'sketchup_screenshot'].map((t) => `mcp__ibtkar_cad__${t}`)];
+        ...['cad_status', 'assets_list', 'assets_scan', 'plan_check', 'plan_build', 'autocad_info', 'autocad_takeoff', 'autocad_screenshot', 'sketchup_info', 'sketchup_screenshot'].map((t) => `mcp__ibtkar_cad__${t}`)];
       const dirs = [...new Set([ws, ...(opts.addDirs || []), ...files.map((f) => path.dirname(f.readPath || f.path))])].filter((d) => d && fs.existsSync(d));
       const args = [
         ...cli.args, '-p',
@@ -769,15 +769,18 @@ class Brain {
     const system = [
       buildSystem(char, state, Object.values(this.chars), this.ctxLines('kareem')),
       '',
-      '## إنت دلوقتي قاعد على كمبيوتر المكتب وشغال بإيدك على الأوتوكاد والسكتش اب',
-      '- عندك أدوات ibtkar_cad: بتشغّل AutoLISP جوه الأوتوكاد المفتوح، وRuby جوه السكتش اب المفتوح، وبتاخد صورة من الشاشة.',
-      '- ابدأ دايمًا بـ cad_status. لو البرنامج المطلوب مش مفتوح، قول لإسلام يفتحه ويفتح الملف ووقف.',
-      '- قبل ما تغيّر أي حاجة: اقرا الملف (autocad_info أو sketchup_info) وخد صورة، واعرف الوحدات (INSUNITS في الأوتوكاد).',
-      '- اشتغل خطوة خطوة، كل خطوة كود صغير ومفهوم، وبعد كل تغيير مهم خد صورة واتأكد بعينك إن الشغل مظبوط. لو فيه غلط صلّحه.',
-      '- المقاسات زي ما إسلام قالها بالظبط. لو مقاس مهم ناقص ومش هتعرف تكمل من غيره، اسأله في الآخر وما تألفش أرقام.',
-      '- رتّب شغلك: لير (Layer) أو تاج (Tag) بأسماء واضحة، وكل قطعة في السكتش اب في جروب أو كومبوننت باسمها.',
-      '- ممنوع تمامًا: تحفظ أو تقفل أو تفتح ملفات (إلا لو إسلام طلب صراحة)، تمسح حاجة إسلام ما طلبش تتمسح، تكتب أو تمسح ملفات على الجهاز من الكود، أو تكلم النت.',
-      '- كل كود بتبعته بيبقى خطوة Undo واحدة، فإسلام يقدر يرجع أي خطوة بـ Ctrl+Z.',
+      '## إنت دلوقتي شغال على الأوتوكاد والسكتش اب المفتوحين على كمبيوتر المكتب، بطريقة ثابتة ومحسوبة',
+      '- إنت ما بتكتبش كود رسم خالص. شغلك إنك تطلع "بلان JSON" مظبوط، والبرنامج هو اللي بيرسمه (plan_build).',
+      '- الخطوات بالترتيب:',
+      '  1. cad_status تشوف إيه المفتوح. لو البرنامج المطلوب مقفول قول لإسلام يفتحه ووقف (أو اعمل DXF بس لو طلب كده).',
+      '  2. لو فيه صورة بلان: افتحها بـ Read واقرا منها كل المقاسات. الوحدات كلها مللي، ونقطة (0,0) أسفل شمال البلان.',
+      '  3. assets_list تشوف مكتبة بلوكات إسلام. الأثاث والأجهزة الصحية والمطابخ من المكتبة دي بس (asset id). لو حاجة مش موجودة في المكتبة ما ترسمهاش واكتبها في التقرير.',
+      '  4. اكتب البلان: walls (خط النص + السُمك: خارجي 250، داخلي 120 لو مش مكتوب)، openings على الحيطان بالـ offset من أول الحيطة، rooms (المضلع الداخلي واسمها بالعربي)، assets (x,y = نص القطعة، rotation بالدرجات).',
+      '  5. plan_check وصلّح كل المشاكل اللي يقولها قبل الرسم.',
+      '  6. plan_build. وبعدها بص على الصور بعين مهندس: تداخل؟ قطعة طايرة أو برا الأوضة؟ باب بيخبط؟ حيطة ناقصة؟ لو فيه غلط صلّح الـ JSON وارسم تاني. أقصى حاجة ٣ تصليحات.',
+      '- كل مقاس خمنته لازم يتكتب في assumptions، وما تألفش أرقام مهمة: لو مقاس أساسي مش باين خالص اسأل إسلام في التقرير.',
+      '- plan_build بيمسح بس اللي هو رسمه قبل كده، ورسم إسلام نفسه ما بيتلمسش. وبيعمل ملف DXF ونسخة احتياطية لوحده.',
+      '- ممنوع: تحفظ أو تقفل أو تفتح ملفات، أو تكلم النت.',
       '- في الآخر اكتب لإسلام بالمصري وبشخصيتك: عملت إيه بالظبط (في نقط قصيرة)، وإيه اللي محتاج يراجعه أو يقرره. من غير كود.',
     ].join('\n');
     const parts = [];
@@ -805,7 +808,7 @@ class Brain {
       '--disable-slash-commands', '--strict-mcp-config', '--mcp-config', mcpConfig,
       '--tools', files.length ? 'Read' : '',
       ...(files.length ? ['--add-dir', ...[...new Set(files.map((f) => path.dirname(f.path)))]] : []),
-      '--allowedTools', ...(files.length ? ['Read'] : []), 'mcp__ibtkar_cad', ...['cad_status', 'autocad_info', 'autocad_takeoff', 'autocad_lisp', 'autocad_screenshot', 'sketchup_info', 'sketchup_ruby', 'sketchup_screenshot'].map((t) => `mcp__ibtkar_cad__${t}`),
+      '--allowedTools', ...(files.length ? ['Read'] : []), 'mcp__ibtkar_cad', ...['cad_status', 'assets_list', 'assets_scan', 'plan_check', 'plan_build', 'autocad_info', 'autocad_takeoff', 'autocad_screenshot', 'sketchup_info', 'sketchup_screenshot'].map((t) => `mcp__ibtkar_cad__${t}`),
       '--max-turns', '80', '--effort', 'medium',
     ];
     try {

@@ -88,6 +88,24 @@ const acad = {
     return ps('lisp', { code: c });
   },
   shot: (zoom) => ps('shot', { zoom, timeoutSec: 40 }),
+  // البلان: الكود اتولّد من JSON في plan.js، بيتحفظ في ملف ويتعمله load (مش كود حر من كريم)
+  plan: (lspFile) => ps('lisp', { code: `(load ${JSON.stringify(lspFile.replace(/\\/g, '/'))}) (ibk:plan-build)`, timeoutSec: 300 }),
+  // مقاسات بلوكات dwg: إدخال مؤقت عند 0,0 ← GetBoundingBox ← مسح
+  bboxes: async (files) => {
+    const one = (f) => `(progn (setq o (vl-catch-all-apply (quote vla-InsertBlock) (list ms (vlax-3d-point 0 0 0) ${JSON.stringify(f.replace(/\\/g, '/'))} 1.0 1.0 1.0 0.0))) (if (vl-catch-all-error-p o) (list "ERR") (progn (vla-GetBoundingBox o (quote mn) (quote mx)) (setq r (list (vlax-safearray->list mn) (vlax-safearray->list mx))) (setq nm (vla-get-Name o)) (vla-Delete o) (vl-catch-all-apply (quote vla-Delete) (list (vla-Item (vla-get-Blocks doc) nm))) r)))`;
+    const code = `(setq doc (vla-get-ActiveDocument (vlax-get-acad-object)) ms (vla-get-ModelSpace doc)) (list (getvar "INSUNITS") ${files.map(one).join(' ')})`;
+    const r = await ps('lisp', { code, timeoutSec: 60 + files.length * 10 });
+    if (!r.ok) return r;
+    const toks = String(r.result).match(/"ERR"|-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?/g) || [];
+    const units = +toks.shift();
+    const out = [];
+    for (const f of files) {
+      if (toks[0] === '"ERR"') { toks.shift(); out.push({ file: f, ok: false }); continue; }
+      const v = toks.splice(0, 6).map(Number);
+      out.push({ file: f, ok: v.length === 6, min: [v[0], v[1], v[2]], max: [v[3], v[4], v[5]] });
+    }
+    return { ok: true, units, result: out };
+  },
   captest: () => ps('captest', { timeoutSec: 60 }),
 };
 
@@ -137,7 +155,17 @@ const skp = {
   status: async () => { const a = skpAlive(); return a ? { ok: true, open: true, version: a.version, title: a.title, path: a.path } : { ok: true, open: false }; },
   info: () => skpJob({ op: 'ruby', code: SKP_INFO, label: 'قراية الموديل' }),
   ruby: (code, label) => skpJob({ op: 'ruby', code: String(code || ''), label: label ? `كريم: ${label}` : 'كريم - مكتب ابتكار' }),
-  shot: (zoom) => skpJob({ op: 'shot', zoom: !!zoom, maxW: 1400, path: path.join(SHOTS, `skp-${stamp()}.png`) }, 60),
+  shot: (zoom, view) => skpJob({ op: 'shot', zoom: !!zoom, view, maxW: 1400, path: path.join(SHOTS, `skp-${stamp()}.png`) }, 60),
+  plan: async (data) => {
+    const r = await skpJob({ op: 'plan', data }, 300);
+    if (r.ok && !String(r.result || '').startsWith('{')) return { ok: false, error: 'إضافة السكتش اب قديمة. اقفل السكتش اب وافتحه تاني علشان النسخة الجديدة تشتغل.' };
+    return r.ok ? { ok: true, result: JSON.parse(r.result) } : r;
+  },
+  bbox: async (files) => {
+    const r = await skpJob({ op: 'bbox', files }, 60 + files.length * 15);
+    if (r.ok && !String(r.result || '').startsWith('[')) return { ok: false, error: 'إضافة السكتش اب قديمة. اقفل السكتش اب وافتحه تاني.' };
+    return r.ok ? { ok: true, result: JSON.parse(r.result) } : r;
+  },
 };
 
 // تركيب الإضافة في كل نسخ السكتش اب اللي على الجهاز
@@ -160,9 +188,23 @@ function installSketchup() {
   return { ok: done.length > 0, versions: done, error: done.length ? '' : 'مش لاقي السكتش اب على الجهاز ده (لازم يكون اتفتح مرة واحدة على الأقل).' };
 }
 
+// لو الإضافة متركبة ونسختها قديمة نحدّثها لوحدها (تشتغل لما السكتش اب يتفتح تاني)
+function refreshSketchup() {
+  const base = path.join(process.env.APPDATA || os.homedir(), 'SketchUp');
+  const src = fs.readFileSync(path.join(__dirname, 'ibtkar_bridge.rb'));
+  let n = 0;
+  try {
+    for (const d of fs.readdirSync(base)) {
+      const f = path.join(base, d, 'SketchUp', 'Plugins', 'ibtkar_bridge.rb');
+      try { if (fs.existsSync(f) && !fs.readFileSync(f).equals(src)) { fs.copyFileSync(path.join(__dirname, 'ibtkar_bridge.rb'), f); n++; } } catch { /* ignore */ }
+    }
+  } catch { /* no sketchup */ }
+  return n;
+}
+
 function skpInstalled() {
   const base = path.join(process.env.APPDATA || os.homedir(), 'SketchUp');
   try { return fs.readdirSync(base).filter((d) => fs.existsSync(path.join(base, d, 'SketchUp', 'Plugins', 'ibtkar_bridge.rb'))).map((d) => d.replace('SketchUp ', '')); } catch { return []; }
 }
 
-module.exports = { acad, skp, installSketchup, skpInstalled, stripLisp, parensOk, SHOTS, SKP_DIR };
+module.exports = { acad, skp, installSketchup, refreshSketchup, skpInstalled, stripLisp, parensOk, SHOTS, SKP_DIR };

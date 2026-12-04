@@ -125,6 +125,9 @@ contextBridge.exposeInMainWorld('office', {
   cadInstall: invoke('cad:install'),
   cadDelete: invoke('cad:delete'),
   cadOpen: invoke('cad:open'),
+  assetsPick: invoke('assets:pick'),
+  assetsScan: invoke('assets:scan'),
+  assetsOpenIndex: invoke('assets:openIndex'),
   addActivity: invoke('activity:add'),
   on: (channel, fn) => {
     const allowed = ['tasks:changed', 'char:busy', 'rules:changed', 'report:new', 'voice:progress', 'group:msg', 'group:typing', 'library:changed', 'chat:delta', 'reviews:changed', 'moods:changed', 'cad:event', 'chat:step', 'update:state', 'approvals:changed', 'outbox:changed', 'meeting:msg', 'meeting:typing', 'events:changed', 'event:due', 'quote:open', 'projects:changed', 'followups:changed', 'collects:changed'];
