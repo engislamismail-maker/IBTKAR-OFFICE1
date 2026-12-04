@@ -75,9 +75,15 @@ contextBridge.exposeInMainWorld('office', {
   openFile: invoke('library:open'),
   transcribe: invoke('voice:transcribe'),
   voicePrepare: invoke('voice:prepare'),
+  cadState: invoke('cad:state'),
+  cadRun: invoke('cad:run'),
+  cadStop: invoke('cad:stop'),
+  cadInstall: invoke('cad:install'),
+  cadDelete: invoke('cad:delete'),
+  cadOpen: invoke('cad:open'),
   addActivity: invoke('activity:add'),
   on: (channel, fn) => {
-    const allowed = ['tasks:changed', 'char:busy', 'rules:changed', 'report:new', 'voice:progress', 'group:msg', 'group:typing', 'library:changed', 'chat:delta', 'reviews:changed', 'moods:changed'];
+    const allowed = ['tasks:changed', 'char:busy', 'rules:changed', 'report:new', 'voice:progress', 'group:msg', 'group:typing', 'library:changed', 'chat:delta', 'reviews:changed', 'moods:changed', 'cad:event'];
     if (!allowed.includes(channel)) return;
     ipcRenderer.on(channel, (_e, payload) => fn(payload));
   },

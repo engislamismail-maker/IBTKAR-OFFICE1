@@ -155,11 +155,12 @@ function cliError(msg) {
   return e;
 }
 
-function runCli(cmd, args, input, { cwd, env, timeoutMs, onLine }) {
+function runCli(cmd, args, input, { cwd, env, timeoutMs, onLine, onChild }) {
   return new Promise((resolve, reject) => {
     let child;
     try {
       child = spawn(cmd, args, { cwd, env, windowsHide: true });
+      onChild?.(child);
     } catch (err) {
       reject(cliError(err.message));
       return;
@@ -486,6 +487,93 @@ class Brain {
     if (!so && typeof data.result === 'string') { try { so = JSON.parse(data.result); } catch { so = null; } }
     if (!so) throw new Error('ما رجعش نتيجة مفهومة، جرب تاني.');
     return so;
+  }
+
+  // كريم بيشتغل بنفسه على الأوتوكاد والسكتش اب المفتوحين على الجهاز (عن طريق سيرفر أدوات cad)
+  // onEvent: ({ kind: 'text'|'tool'|'tool_result'|'init', ... }) ; onChild: علشان زرار "وقّف"
+  async cadWork({ request, history = [], mcpConfig, onEvent, onChild }) {
+    if (this.engine() !== 'subscription') {
+      const e = new Error('شغل كريم على الأوتوكاد والسكتش اب محتاج اشتراك Claude (Claude Code). غيّر طريقة التشغيل من الإعدادات ⚙️.');
+      e.code = 'NEED_CLI';
+      throw e;
+    }
+    const cli = this.getClaudeCli?.();
+    if (!cli) {
+      const e = new Error('Claude Code مش متسطب على الجهاز ده، أو البرنامج مش لاقيه. شوف الإعدادات ⚙️.');
+      e.code = 'NO_CLI';
+      throw e;
+    }
+    const char = this.chars.kareem;
+    const state = this.store.charState('kareem', char);
+    const system = [
+      buildSystem(char, state, Object.values(this.chars), this.ctxLines('kareem')),
+      '',
+      '## إنت دلوقتي قاعد على كمبيوتر المكتب وشغال بإيدك على الأوتوكاد والسكتش اب',
+      '- عندك أدوات ibtkar_cad: بتشغّل AutoLISP جوه الأوتوكاد المفتوح، وRuby جوه السكتش اب المفتوح، وبتاخد صورة من الشاشة.',
+      '- ابدأ دايمًا بـ cad_status. لو البرنامج المطلوب مش مفتوح، قول لإسلام يفتحه ويفتح الملف ووقف.',
+      '- قبل ما تغيّر أي حاجة: اقرا الملف (autocad_info أو sketchup_info) وخد صورة، واعرف الوحدات (INSUNITS في الأوتوكاد).',
+      '- اشتغل خطوة خطوة، كل خطوة كود صغير ومفهوم، وبعد كل تغيير مهم خد صورة واتأكد بعينك إن الشغل مظبوط. لو فيه غلط صلّحه.',
+      '- المقاسات زي ما إسلام قالها بالظبط. لو مقاس مهم ناقص ومش هتعرف تكمل من غيره، اسأله في الآخر وما تألفش أرقام.',
+      '- رتّب شغلك: لير (Layer) أو تاج (Tag) بأسماء واضحة، وكل قطعة في السكتش اب في جروب أو كومبوننت باسمها.',
+      '- ممنوع تمامًا: تحفظ أو تقفل أو تفتح ملفات (إلا لو إسلام طلب صراحة)، تمسح حاجة إسلام ما طلبش تتمسح، تكتب أو تمسح ملفات على الجهاز من الكود، أو تكلم النت.',
+      '- كل كود بتبعته بيبقى خطوة Undo واحدة، فإسلام يقدر يرجع أي خطوة بـ Ctrl+Z.',
+      '- في الآخر اكتب لإسلام بالمصري وبشخصيتك: عملت إيه بالظبط (في نقط قصيرة)، وإيه اللي محتاج يراجعه أو يقرره. من غير كود.',
+    ].join('\n');
+    const parts = [];
+    if (history.length) {
+      parts.push('## آخر شغل عملته على الكمبيوتر (للسياق)');
+      for (const h of history) parts.push(`- إسلام طلب: ${h.request}\n  وإنت قلت في الآخر: ${String(h.summary || '').slice(0, 600)}`);
+      parts.push('', '## الطلب الجديد من إسلام');
+    }
+    parts.push(request);
+    const work = path.join(this.store.dir, 'claude-work');
+    fs.mkdirSync(work, { recursive: true });
+    const sysFile = path.join(work, `cad-${Date.now()}.md`);
+    fs.writeFileSync(sysFile, system, 'utf8');
+    let result = null;
+    const args = [
+      ...cli.args, '-p',
+      '--output-format', 'stream-json', '--verbose',
+      '--no-session-persistence', '--setting-sources', 'project',
+      '--system-prompt-file', sysFile,
+      '--disable-slash-commands', '--strict-mcp-config', '--mcp-config', mcpConfig,
+      '--tools', '', '--allowedTools', 'mcp__ibtkar_cad',
+      '--max-turns', '80', '--effort', 'medium',
+    ];
+    try {
+      const out = await runCli(cli.cmd, args, parts.join('\n'), {
+        cwd: work, env: cli.env, timeoutMs: 40 * 60 * 1000, onChild,
+        onLine: (l) => {
+          const d = JSON.parse(l);
+          if (d.type === 'system' && d.subtype === 'init') {
+            const srv = (d.mcp_servers || []).find((x) => x.name === 'ibtkar_cad');
+            onEvent?.({ kind: 'init', ok: !srv || srv.status === 'connected', status: srv?.status || '' });
+          } else if (d.type === 'assistant') {
+            for (const b of d.message?.content || []) {
+              if (b.type === 'text' && b.text.trim()) onEvent?.({ kind: 'text', text: b.text.trim() });
+              if (b.type === 'tool_use') onEvent?.({ kind: 'tool', id: b.id, name: String(b.name).replace(/^mcp__ibtkar_cad__/, ''), input: b.input || {} });
+            }
+          } else if (d.type === 'user') {
+            const blocks = Array.isArray(d.message?.content) ? d.message.content : [];
+            for (const b of blocks) {
+              if (b.type !== 'tool_result') continue;
+              const items = Array.isArray(b.content) ? b.content : [{ type: 'text', text: String(b.content || '') }];
+              const txt = items.filter((x) => x.type === 'text').map((x) => x.text).join('\n');
+              const shot = /صورة: (.+?\.png)/.exec(txt)?.[1] || '';
+              onEvent?.({ kind: 'tool_result', id: b.tool_use_id, error: !!b.is_error, text: txt.slice(0, 1500), shot });
+            }
+          } else if (d.type === 'result') result = d;
+        },
+      });
+      if (!result) throw cliError(out.stderr || out.stdout || 'Claude Code ما ردش.');
+      if (result.is_error || (result.subtype && result.subtype !== 'success')) {
+        if (result.subtype === 'error_max_turns') return { text: 'خدت خطوات كتير قوي ولسه ما خلصتش. قولّي أكمل ولا نقف هنا؟', turns: result.num_turns };
+        throw cliError(String(result.result || result.subtype || 'خطأ'));
+      }
+      return { text: String(result.result || '').trim() || 'خلصت 👌', turns: result.num_turns, cost: result.total_cost_usd };
+    } finally {
+      fs.rm(sysFile, { force: true }, () => {});
+    }
   }
 
   // المكالمة: رد قصير بالكلام، وبيوصل حتة حتة (onDelta) علشان الصوت يبدأ من أول جملة

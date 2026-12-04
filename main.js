@@ -430,6 +430,80 @@ function startScheduler() {
   }, 60 * 1000);
 }
 
+// ===== كريم على الأوتوكاد والسكتش اب =====
+let cadJob = null;
+let cadMod = null;
+// الملفات دي بتتنسخ برا الـ asar علشان PowerShell والسكتش اب وClaude Code يقدروا يوصلوها
+function cadRuntime() {
+  const dir = path.join(store.dir, 'cad', 'runtime');
+  fs.mkdirSync(dir, { recursive: true });
+  for (const f of ['bridge.js', 'mcp-server.js', 'autocad.ps1', 'ibtkar_bridge.rb']) {
+    const src = fs.readFileSync(path.join(__dirname, 'src', 'cad', f));
+    const dest = path.join(dir, f);
+    let same = false;
+    try { same = fs.readFileSync(dest).equals(src); } catch { /* new */ }
+    if (!same) fs.writeFileSync(dest, src);
+  }
+  return dir;
+}
+function cadEnv() {
+  return {
+    IBTKAR_DATA: store.dir,
+    IBTKAR_SKP_DIR: process.env.IBTKAR_SKP_DIR || path.join(app.getPath('appData'), 'Ibtkar Office', 'sketchup-bridge'),
+    ...(process.env.IBTKAR_FAKE_ACAD ? { IBTKAR_FAKE_ACAD: process.env.IBTKAR_FAKE_ACAD } : {}),
+  };
+}
+function cadBridge() {
+  if (cadMod) return cadMod;
+  const dir = cadRuntime();
+  Object.assign(process.env, cadEnv());
+  cadMod = require(path.join(dir, 'bridge.js'));
+  return cadMod;
+}
+
+function startCadRun(request) {
+  if (!request) return { ok: false, error: 'اكتب لكريم هيعمل إيه' };
+  if (cadJob) return { ok: false, error: 'كريم لسه شغال على الطلب اللي فات. استنى يخلص أو دوس وقّف.' };
+  const dir = cadRuntime();
+  const run = { id: `cad${Date.now()}`, at: Date.now(), request, status: 'running', steps: [] };
+  store.data.cadRuns.push(run);
+  store.data.cadRuns = store.data.cadRuns.slice(-30);
+  store.save();
+  const cfg = path.join(store.dir, 'cad', 'mcp.json');
+  fs.writeFileSync(cfg, JSON.stringify({ mcpServers: { ibtkar_cad: { command: process.execPath, args: [path.join(dir, 'mcp-server.js')], env: { ELECTRON_RUN_AS_NODE: '1', ...cadEnv() } } } }));
+  cadJob = { run, child: null, stopped: false };
+  send('char:busy', { charId: 'kareem', busy: true, label: 'شغال على الكمبيوتر' });
+  const history = store.data.cadRuns.filter((r) => r.status === 'done' && r.id !== run.id).slice(-3).map((r) => ({ request: r.request, summary: r.summary }));
+  const push = (step) => { run.steps.push(step); if (run.steps.length > 200) run.steps.shift(); send('cad:event', { runId: run.id, step }); };
+  brain.cadWork({
+    request, history, mcpConfig: cfg,
+    onChild: (c) => { cadJob.child = c; },
+    onEvent: (ev) => {
+      if (ev.kind === 'init' && !ev.ok) push({ kind: 'error', text: `أدوات الرسم ما اشتغلتش (${ev.status})` });
+      if (ev.kind === 'text') push({ kind: 'text', text: ev.text });
+      if (ev.kind === 'tool') push({ kind: 'tool', id: ev.id, name: ev.name, why: ev.input.why || '', code: String(ev.input.code || '').slice(0, 4000) });
+      if (ev.kind === 'tool_result') push({ kind: 'result', id: ev.id, error: ev.error, text: ev.text.replace(/صورة: .+?\.png \(\d+x\d+\)/, '').trim().slice(0, 600), shot: ev.shot });
+    },
+  })
+    .then((r) => {
+      run.status = 'done'; run.summary = r.text;
+      store.addActivity('kareem', `خلّص شغل على الكمبيوتر: ${request.slice(0, 60)}`);
+      notify('🖥️ كريم خلّص', r.text.slice(0, 180));
+    })
+    .catch((err) => {
+      run.status = cadJob?.stopped ? 'stopped' : 'error';
+      run.error = cadJob?.stopped ? 'وقفته إنت' : friendlyError(err);
+    })
+    .finally(() => {
+      run.endedAt = Date.now();
+      cadJob = null;
+      store.save();
+      send('char:busy', { charId: 'kareem', busy: false });
+      send('cad:event', { runId: run.id, done: true });
+    });
+  return { ok: true, id: run.id };
+}
+
 // ===== IPC =====
 function voiceModelSetting() {
   const m = store.data.settings.voiceModel;
@@ -640,6 +714,25 @@ function registerIpc() {
       .finally(() => { store.save(); send('char:busy', { charId: 'kareem', busy: false }); send('reviews:changed', rv.id); });
     return store.data.reviews.slice(-40).reverse();
   });
+
+  // ===== كريم على الأوتوكاد والسكتش اب =====
+  if (!Array.isArray(store.data.cadRuns)) store.data.cadRuns = [];
+  const runsOut = () => store.data.cadRuns.slice(-15).reverse();
+  ipcMain.handle('cad:state', async () => {
+    const { acad, skp, skpInstalled } = cadBridge();
+    const [a, k] = await Promise.all([acad.status().catch((e) => ({ open: false, error: e.message })), skp.status()]);
+    return { acad: a, skp: k, skpInstalled: skpInstalled(), running: !!cadJob, runs: runsOut(), win: process.platform === 'win32' };
+  });
+  ipcMain.handle('cad:install', () => cadBridge().installSketchup());
+  ipcMain.handle('cad:stop', () => { if (cadJob?.child) { cadJob.stopped = true; try { cadJob.child.kill(); } catch { /* ignore */ } } return true; });
+  ipcMain.handle('cad:delete', (_e, id) => { store.data.cadRuns = store.data.cadRuns.filter((r) => r.id !== id || r.status === 'running'); store.save(); return runsOut(); });
+  ipcMain.handle('cad:open', (_e, p) => {
+    const ok = typeof p === 'string' && (p.startsWith(path.join(store.dir, 'cad')) || p === 'backups');
+    if (!ok || process.env.IBTKAR_NO_OPEN) return false;
+    shell.openPath(p === 'backups' ? path.join(store.dir, 'cad', 'backups') : p);
+    return true;
+  });
+  ipcMain.handle('cad:run', (_e, { request }) => startCadRun(String(request || '').trim()));
 
   // ===== تليجرام =====
   ipcMain.handle('tg:state', () => tg.state());
@@ -1111,6 +1204,39 @@ app.whenReady().then(() => {
       const cli = getClaudeCli();
       const v = await runCli(cli.cmd, [...cli.args, '--version'], '', { cwd: store.dir, env: cli.env, timeoutMs: 60000 });
       fs.writeFileSync(out, `OK ${r.path} ${v.stdout.trim()}`);
+      app.exit(0);
+    })().catch((e) => { fs.writeFileSync(out, `FAIL ${e.stack || e}`); app.exit(1); });
+    return;
+  }
+  if (process.env.IBTKAR_SELFTEST === 'cad') {
+    // وصلة كريم: PowerShell بيشتغل، وسيرفر الأدوات بيقوم من البرنامج نفسه كـ node
+    const out = process.env.IBTKAR_SELFTEST_OUT || 'selftest-cad.txt';
+    (async () => {
+      const b = cadBridge();
+      const st = await b.acad.status();
+      if (!st.ok) throw new Error(`acad status: ${st.error}`);
+      const cap = await b.acad.captest();
+      if (process.platform === 'win32' && !cap.captest) throw new Error(`screen capture: ${cap.error}`);
+      const { spawn } = require('child_process');
+      const srv = spawn(process.execPath, [path.join(cadRuntime(), 'mcp-server.js')], { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', ...cadEnv() }, stdio: ['pipe', 'pipe', 'pipe'] });
+      const got = [];
+      let buf = '';
+      const done = new Promise((ok, fail) => {
+        const t = setTimeout(() => fail(new Error(`mcp timeout: ${buf}`)), 60000);
+        srv.stdout.on('data', (d) => {
+          buf += d;
+          const ls = buf.split('\n'); buf = ls.pop();
+          for (const l of ls) { got.push(JSON.parse(l)); if (got.length === 3) { clearTimeout(t); ok(); } }
+        });
+        srv.on('exit', (c) => fail(new Error(`mcp exited ${c}`)));
+      });
+      for (const [id, method, params] of [[1, 'initialize', { protocolVersion: '2025-06-18' }], [2, 'tools/list', {}], [3, 'tools/call', { name: 'cad_status', arguments: {} }]]) {
+        srv.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
+      }
+      await done;
+      srv.kill();
+      const tools = got[1].result.tools.map((x) => x.name).join(',');
+      fs.writeFileSync(out, `OK acad=${JSON.stringify(st)} cap=${JSON.stringify(cap)} tools=${tools} status=${got[2].result.content[0].text.replace(/\s+/g, ' ')}`);
       app.exit(0);
     })().catch((e) => { fs.writeFileSync(out, `FAIL ${e.stack || e}`); app.exit(1); });
     return;

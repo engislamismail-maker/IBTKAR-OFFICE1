@@ -30,6 +30,15 @@ jobs:
           if (-not $p.WaitForExit(900000)) { $p.Kill(); throw 'self-test timed out' }
           Get-Content $env:IBTKAR_SELFTEST_OUT
           if (-not (Get-Content $env:IBTKAR_SELFTEST_OUT | Select-String '^OK')) { throw 'voice self-test failed' }
+      - name: Test Kareem's AutoCAD/SketchUp bridge inside the packaged app
+        shell: pwsh
+        run: |
+          $env:IBTKAR_SELFTEST = 'cad'
+          $env:IBTKAR_SELFTEST_OUT = "$env:RUNNER_TEMP\selftest-cad.txt"
+          $p = Start-Process -FilePath "dist\win-unpacked\Ibtkar Office.exe" -PassThru
+          if (-not $p.WaitForExit(180000)) { $p.Kill(); throw 'cad self-test timed out' }
+          Get-Content $env:IBTKAR_SELFTEST_OUT
+          if (-not (Get-Content $env:IBTKAR_SELFTEST_OUT | Select-String '^OK')) { throw 'cad self-test failed' }
       - name: Test the character voices (Edge TTS) inside the packaged app
         shell: pwsh
         continue-on-error: true

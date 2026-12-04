@@ -343,7 +343,7 @@ function renderDrawer() {
     ? [['chat', 'الشات'], ['tasks', 'التاسكات'], ['rules', 'دليل الشغل'], ['control', 'المهارات والمزاج'], ['about', 'الشخصية']]
     : [['chat', 'الشات'], ['about', 'الشخصية']];
   if (c.id === 'ziko') tabs.splice(1, 0, ['hr', '📁 ملفات الموظفين']);
-  if (c.id === 'kareem') tabs.splice(1, 0, ['review', '📐 مراجعة اللوح']);
+  if (c.id === 'kareem') tabs.splice(1, 0, ['pc', '🖥️ على الكمبيوتر'], ['review', '📐 مراجعة اللوح']);
   if (c.id === 'sarah') tabs.splice(1, 0, ['mood', '🎨 أفكار ومود بورد']);
   if (c.id === 'mahmoud') tabs.splice(1, 0, ['money', '💰 حسابات التطبيق']);
   if (!tabs.some(([k]) => k === tab)) tab = tabs[0][0];
@@ -359,7 +359,7 @@ function renderDrawer() {
     <div class="tabs">${tabs.map(([k, l]) => `<button data-tab="${k}" class="${k === tab ? 'active' : ''}">${l}</button>`).join('')}</div>
     <div id="pane" class="tabpane ${tab === 'chat' ? 'chat' : ''}"></div>`;
   $('#drawerBody').querySelectorAll('.tabs button').forEach((b) => b.addEventListener('click', () => { tab = b.dataset.tab; renderDrawer(); }));
-  ({ chat: paneChat, tasks: paneTasks, rules: paneRules, control: paneControl, about: paneAbout, hr: paneHr, review: paneReview, mood: paneMood, money: paneMoney })[tab](c, $('#pane'));
+  ({ chat: paneChat, tasks: paneTasks, rules: paneRules, control: paneControl, about: paneAbout, hr: paneHr, review: paneReview, pc: panePc, mood: paneMood, money: paneMoney })[tab](c, $('#pane'));
 }
 
 // ===== جروب ابتكار =====
@@ -1075,6 +1075,106 @@ async function paneReview(_c, pane) {
     const txt = [`مراجعة لوح: ${r.project}`, VERDICT[x.verdict] || '', x.summary, '', ...(x.issues || []).map((i, n) => `${n + 1}. ${i.sheet ? `[${i.sheet}] ` : ''}${i.issue}\n   التعديل: ${i.fix}`), ...(x.missing?.length ? ['', 'ناقص:', ...x.missing.map((m) => `- ${m}`)] : []), ...(x.questions?.length ? ['', 'أسئلة:', ...x.questions.map((m) => `- ${m}`)] : [])].join('\n');
     await navigator.clipboard.writeText(txt); toast('اتنسخت ✅');
   }));
+}
+
+// ===== كريم شغال بإيده على الأوتوكاد والسكتش اب =====
+let CAD = null;
+let cadDraft = '';
+const CAD_EXAMPLES = [
+  'ارسم في الأوتوكاد مسقط مطبخ L: ضلع ٣٢٠٠ وضلع ٢٤٠٠، عمق الوحدات ٦٠٠، على لير اسمه KITCHEN',
+  'شوف الرسمة المفتوحة في الأوتوكاد ورتّب اللايرز وقولّي فيها إيه',
+  'اعمل في السكتش اب دولاب ٢٤٠٠ عرض × ٦٠٠ عمق × ٢٦٠٠ ارتفاع، ٤ ضلف، خشب أبيض',
+];
+const TOOL_LABEL = { cad_status: '👀 بيشوف إيه المفتوح', autocad_info: '📖 بيقرا رسمة الأوتوكاد', autocad_lisp: '✏️ بيرسم في الأوتوكاد', autocad_screenshot: '📸 صورة من الأوتوكاد', sketchup_info: '📖 بيقرا موديل السكتش اب', sketchup_ruby: '🧱 بيشتغل في السكتش اب', sketchup_screenshot: '📸 صورة من السكتش اب' };
+function cadStepHtml(st) {
+  if (st.kind === 'text') return `<div class="cad-say">${esc(st.text)}</div>`;
+  if (st.kind === 'error') return `<div class="msg err">${esc(st.text)}</div>`;
+  if (st.kind === 'tool') {
+    return `<div class="cad-tool"><b>${TOOL_LABEL[st.name] || esc(st.name)}</b>${st.why ? ` · ${esc(st.why)}` : ''}${st.code ? `<details><summary>الكود</summary><pre dir="ltr">${esc(st.code)}</pre></details>` : ''}</div>`;
+  }
+  if (st.kind === 'result') {
+    if (st.shot) return `<button class="cad-shot" data-cadopen="${esc(st.shot)}"><img src="${fileUrl(st.shot)}" alt="" loading="lazy" /></button>`;
+    if (st.error) return `<div class="cad-res err">⚠️ ${esc(st.text)}</div>`;
+    return '';
+  }
+  return '';
+}
+function cadRunHtml(r) {
+  const when = new Date(r.at).toLocaleString('ar-EG', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+  const badge = { running: '⏳ شغال', done: '✅ خلص', error: '⚠️ وقف', stopped: '⏹️ اتوقف' }[r.status] || '';
+  return `<div class="lib-item cad-run" data-run="${r.id}">
+    <div class="lib-head"><b>${esc(r.request.slice(0, 120))}</b><span class="lib-meta">${when} · ${badge}</span>${r.status !== 'running' ? `<span class="lib-actions"><button class="btn small ghost" data-caddel="${r.id}">مسح</button></span>` : ''}</div>
+    <div class="cad-steps">${r.steps.map(cadStepHtml).join('')}</div>
+    ${r.summary ? `<div class="cad-sum">${esc(r.summary)}</div>` : ''}
+    ${r.error ? `<div class="msg err">${esc(r.error)}</div>` : ''}
+  </div>`;
+}
+async function panePc(c, pane) {
+  CAD = await office.cadState();
+  const a = CAD.acad || {};
+  const k = CAD.skp || {};
+  const appLine = (icon, name, st, extra = '') => `<div class="cad-app ${st.open ? 'on' : ''}">${icon} <b>${name}</b> <span>${st.open ? `مفتوح${st.active || st.title ? `: ${esc(st.active || st.title)}` : ''}` : 'مش مفتوح'}</span>${extra}</div>`;
+  const skpExtra = CAD.skpInstalled.length ? '' : ' <button class="btn small" id="cadInstall">ركّب إضافة السكتش اب</button>';
+  pane.innerHTML = `
+    <div class="card">
+      <p class="hint">افتح الأوتوكاد أو السكتش اب والملف اللي عايزه، واكتب لكريم يعمل إيه. هو بيشتغل جوه البرنامج نفسه وبياخد صورة بعد كل خطوة يتأكد منها. كل خطوة بترجع بـ Ctrl+Z، وقبل أول تعديل بيعمل نسخة احتياطية من الملف.</p>
+      <div class="cad-apps">
+        ${appLine('📐', 'AutoCAD', a)}
+        ${appLine('🧱', 'SketchUp', k, skpExtra)}
+        <button class="btn small ghost" id="cadRefresh">🔄</button>
+      </div>
+      ${CAD.win ? '' : '<p class="muted">الشغل على الأوتوكاد والسكتش اب بيشتغل على ويندوز بس.</p>'}
+      ${a.error ? `<p class="muted">${esc(a.error)}</p>` : ''}
+      <textarea id="cadReq" rows="3" placeholder="مثلاً: ارسم مسقط مطبخ L ضلع ٣٢٠٠ وضلع ٢٤٠٠، عمق ٦٠٠...">${esc(cadDraft)}</textarea>
+      <div class="chips">${CAD_EXAMPLES.map((x, i) => `<button class="chip" data-cadex="${i}">${esc(x.slice(0, 48))}…</button>`).join('')}</div>
+      <div class="btns">
+        <button class="btn ghost small" id="cadMic">🎤 اتكلم</button>
+        <button class="btn ghost small" id="cadBackups">📁 النسخ الاحتياطية</button>
+        <span class="spacer"></span>
+        ${CAD.running ? '<button class="btn danger" id="cadStop">⏹️ وقّف</button>' : '<button class="btn primary" id="cadGo">🖥️ اشتغل يا كريم</button>'}
+      </div>
+    </div>
+    <div class="lib-list" id="cadRuns">${CAD.runs.map(cadRunHtml).join('') || '<p class="muted">لسه كريم ما اشتغلش على الكمبيوتر.</p>'}</div>`;
+  const req = $('#cadReq');
+  req.addEventListener('input', () => { cadDraft = req.value; });
+  $('#cadRefresh').addEventListener('click', () => panePc(c, pane));
+  $('#cadInstall')?.addEventListener('click', async () => {
+    const r = await office.cadInstall();
+    toast(r.ok ? `اتركبت في السكتش اب ${r.versions.join('، ')} ✅ اقفل السكتش اب وافتحه تاني.` : r.error, 7000);
+    panePc(c, pane);
+  });
+  $('#cadMic').addEventListener('click', () => toggleMic($('#cadMic'), req));
+  $('#cadBackups').addEventListener('click', () => office.cadOpen('backups'));
+  pane.querySelectorAll('[data-cadex]').forEach((b) => b.addEventListener('click', () => { req.value = CAD_EXAMPLES[+b.dataset.cadex]; cadDraft = req.value; req.focus(); }));
+  $('#cadGo')?.addEventListener('click', async () => {
+    const r = await office.cadRun({ request: req.value });
+    if (!r.ok) { toast(r.error, 5000); return; }
+    cadDraft = '';
+    panePc(c, pane);
+  });
+  $('#cadStop')?.addEventListener('click', async () => { await office.cadStop(); toast('بوقّف كريم...'); });
+  bindCadRuns(pane);
+}
+function bindCadRuns(root) {
+  root.querySelectorAll('[data-caddel]').forEach((b) => b.addEventListener('click', async () => { await office.cadDelete(b.dataset.caddel); const p = $('#pane'); if (p) panePc(byId('kareem'), p); }));
+  root.querySelectorAll('[data-cadopen]').forEach((b) => b.addEventListener('click', () => office.cadOpen(b.dataset.cadopen)));
+}
+// الخطوات بتظهر أول بأول وهو شغال
+function onCadEvent({ runId, step, done }) {
+  if (selected !== 'kareem' || tab !== 'pc') return;
+  const pane = $('#pane');
+  if (!pane) return;
+  if (done) { panePc(byId('kareem'), pane); return; }
+  const box = pane.querySelector(`[data-run="${runId}"] .cad-steps`);
+  if (!box) { panePc(byId('kareem'), pane); return; }
+  const html = cadStepHtml(step);
+  if (!html) return;
+  const tpl = document.createElement('template');
+  tpl.innerHTML = html;
+  const el = tpl.content.firstElementChild;
+  if (el.matches('[data-cadopen]')) el.addEventListener('click', () => office.cadOpen(el.dataset.cadopen));
+  box.appendChild(el);
+  el.scrollIntoView({ block: 'nearest' });
 }
 
 // ===== متابعة المشاريع (بوسي بتتابع) =====
@@ -1897,6 +1997,7 @@ async function init() {
     }
   });
   office.on('moods:changed', () => { if (selected === 'sarah' && tab === 'mood') renderDrawer(); });
+  office.on('cad:event', onCadEvent);
   office.on('reviews:changed', () => { if (selected === 'kareem' && tab === 'review') renderDrawer(); });
   office.on('chat:delta', ({ reqId, text }) => deltaSinks.get(reqId)?.(text));
   office.on('library:changed', () => { if (libraryOpen()) openLibrary(); });
