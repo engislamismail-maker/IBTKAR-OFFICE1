@@ -317,6 +317,8 @@ function openingGeom(o, w) {
       kind: 'window', mid, nn, t,
       frame: [add(s0, mul(nn, t)), add(s1, mul(nn, t)), sub(s1, mul(nn, t)), sub(s0, mul(nn, t))],
       glass: [[add(s0, mul(nn, 25)), add(s1, mul(nn, 25))], [sub(s0, mul(nn, 25)), sub(s1, mul(nn, 25))]],
+      // قاطع (مليون) في نص الشباك العريض (≥ 1000 مم) يقسمه ضلفتين
+      lines: o.width >= 1000 ? [[add(mid, mul(nn, t)), sub(mid, mul(nn, t))]] : [],
     };
   }
   if (o.type === 'door') {
@@ -326,10 +328,12 @@ function openingGeom(o, w) {
     const hp = add(hinge, mul(n, t)); const op = add(other, mul(n, t));
     const tip = add(hp, mul(n, o.width));
     const leaf = [hp, tip, add(tip, mul(along, 40)), add(hp, mul(along, 40))]; // ضلفة 40 مم
+    // حلق الباب: خط قفلة عند كل جنب من الفتحة بعرض الحيطة كله
+    const lines = [[add(s0, mul(nn, t)), sub(s0, mul(nn, t))], [add(s1, mul(nn, t)), sub(s1, mul(nn, t))]];
     let a0 = Math.atan2(op[1] - hp[1], op[0] - hp[0]); let a1 = Math.atan2(tip[1] - hp[1], tip[0] - hp[0]);
     const cross = (sub(op, hp)[0] * sub(tip, hp)[1]) - (sub(op, hp)[1] * sub(tip, hp)[0]);
     if (cross < 0) [a0, a1] = [a1, a0]; // القوس دايمًا عكس عقارب الساعة في الأوتوكاد
-    return { kind: 'door', mid, n, t, hp, op, tip, leaf, a0, a1 };
+    return { kind: 'door', mid, n, t, hp, op, tip, leaf, a0, a1, lines };
   }
   return { kind: 'opening', mid, t };
 }
@@ -368,10 +372,11 @@ function toLisp(plan, lib = {}, { k = 1 } = {}) {
     const G = openingGeom(o, w);
     if (G.kind === 'window') {
       out.push(`  (ibk:pl "IBK-WIN" (list ${G.frame.map(P).join(' ')}))`);
-      for (const [g0, g1] of G.glass) out.push(`  (ibk:ln "IBK-WIN" ${P(g0)} ${P(g1)})`);
+      for (const [g0, g1] of [...G.glass, ...G.lines]) out.push(`  (ibk:ln "IBK-WIN" ${P(g0)} ${P(g1)})`);
       out.push(`  (ibk:tx "IBK-TEXT" ${P(add(G.mid, mul(G.nn, G.t + 150)))} ${r1(100 * k)} ${lstr(`W ${r1(o.width / 10)}x${r1(o.height / 10)}`)})`);
     } else if (G.kind === 'door') {
       out.push(`  (ibk:pl "IBK-DOOR" (list ${G.leaf.map(P).join(' ')}))`);
+      for (const [j0, j1] of G.lines) out.push(`  (ibk:ln "IBK-DOOR" ${P(j0)} ${P(j1)})`);
       out.push(`  (ibk:arc "IBK-DOOR" ${P(G.hp)} ${r1(o.width * k)} ${G.a0.toFixed(6)} ${G.a1.toFixed(6)})`);
       out.push(`  (ibk:tx "IBK-TEXT" ${P(add(G.mid, mul(G.n, -G.t - 150)))} ${r1(100 * k)} ${lstr(`D ${r1(o.width / 10)}x${r1(o.height / 10)}`)})`);
     }
@@ -429,8 +434,8 @@ function toDxf(plan, lib = {}) {
   for (const o of p.openings) {
     const w = W[o.wall]; if (!w) continue;
     const G = openingGeom(o, w);
-    if (G.kind === 'window') { poly('IBK-WIN', G.frame); for (const [g0, g1] of G.glass) line('IBK-WIN', g0, g1); }
-    else if (G.kind === 'door') { poly('IBK-DOOR', G.leaf); g(0, 'ARC'); g(8, 'IBK-DOOR'); g(10, r1(G.hp[0])); g(20, r1(G.hp[1])); g(30, 0); g(40, r1(o.width)); g(50, r1(G.a0 * 180 / Math.PI)); g(51, r1(G.a1 * 180 / Math.PI)); }
+    if (G.kind === 'window') { poly('IBK-WIN', G.frame); for (const [g0, g1] of [...G.glass, ...G.lines]) line('IBK-WIN', g0, g1); }
+    else if (G.kind === 'door') { poly('IBK-DOOR', G.leaf); for (const [j0, j1] of G.lines) line('IBK-DOOR', j0, j1); g(0, 'ARC'); g(8, 'IBK-DOOR'); g(10, r1(G.hp[0])); g(20, r1(G.hp[1])); g(30, 0); g(40, r1(o.width)); g(50, r1(G.a0 * 180 / Math.PI)); g(51, r1(G.a1 * 180 / Math.PI)); }
   }
   for (const r of p.rooms) { poly('IBK-ROOM', r.polygon); const c = r.polygon.reduce((s, q) => add(s, q), [0, 0]).map((v) => v / r.polygon.length); txt('IBK-ROOM', c, 200, r.name); }
   for (const a of p.assets) { const fp = assetFootprint(a, lib); if (fp) { poly('IBK-FURN', fp); txt('IBK-FURN', [a.x, a.y], 80, lib[a.asset]?.name || a.asset); } }
@@ -473,6 +478,7 @@ function toPng(plan, lib = {}, { size = 1200 } = {}) {
     const w = W[o.wall]; if (!w) continue;
     const d = unit(sub(w.b, w.a)); const nn = perp(d); const t = w.thickness / 2;
     const s0 = add(w.a, mul(d, o.offset)); const s1 = add(w.a, mul(d, o.offset + o.width));
+    const G = openingGeom(o, w); for (const [l0, l1] of G.lines || []) seg(l0, l1, o.type === 'door' ? [220, 40, 40] : [30, 90, 220], 2);
     if (o.type === 'window') { ring([add(s0, mul(nn, t)), add(s1, mul(nn, t)), sub(s1, mul(nn, t)), sub(s0, mul(nn, t))], [30, 90, 220], 2); seg(s0, s1, [30, 90, 220], 1); }
     if (o.type === 'door') {
       const n = mul(nn, o.side); const h = add(o.swing === 'left' ? s0 : s1, mul(n, t)); const e = add(o.swing === 'left' ? s1 : s0, mul(n, t));

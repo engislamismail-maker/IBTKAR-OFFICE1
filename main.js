@@ -2495,7 +2495,7 @@ app.whenReady().then(() => {
       const chk = planLib.check(sample, {});
       if (!chk.ok || chk.snapped.length !== 1) throw new Error(`plan check: ${JSON.stringify(chk)}`);
       const lsp = planLib.toLisp(sample, {});
-      if (!b.parensOk(b.stripLisp(lsp)) || !lsp.includes('IBK-AR') || !lsp.includes('ibk:dim') || !lsp.includes('ibk:hatch')) throw new Error('plan lisp');
+      if (!b.parensOk(b.stripLisp(lsp)) || !lsp.includes('IBK-AR') || !lsp.includes('ibk:dim') || !lsp.includes('ibk:hatch') || (lsp.match(/ibk:ln "IBK-DOOR"/g) || []).length !== 2 || (lsp.match(/ibk:ln "IBK-WIN"/g) || []).length !== 3) throw new Error('plan lisp');
       if (!planLib.toDxf(sample, {}).includes('IBK-AR') || planLib.toPng(sample, {}).length < 1000 || planLib.toSkp(sample, {}).walls.length !== 4) throw new Error('plan dxf/png/skp');
       const { spawn } = require('child_process');
       const srv = spawn(process.execPath, [path.join(cadRuntime(), 'mcp-server.js')], { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', ...cadEnv() }, stdio: ['pipe', 'pipe', 'pipe'] });
