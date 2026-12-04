@@ -1,0 +1,92 @@
+# Ibtkar Office: status and handoff (v0.17.0, Dec 4 2026)
+
+Read this first. It's enough for small fixes, so you don't need to re-read the whole codebase.
+
+## Rules (from Islam)
+- Reply in Egyptian Arabic. Give a short numbered plan before big changes.
+- Repo: `engislamismail-maker/IBTKAR-OFFICE1`. Push with `git push office1 HEAD:main`. Never push to the `ibtkar-office` duplicate.
+- Bump `package.json` version before every build. Always give him the direct link:
+  https://github.com/engislamismail-maker/IBTKAR-OFFICE1/releases/latest/download/Ibtkar-Office-Setup.exe
+- Never enter passwords or tokens for him. He logs in himself (WhatsApp QR, BotFather, Azure, Meta).
+- Anything leaving the company (WhatsApp messages, posts) or involving money must be approved by Islam in the app.
+- Characters are half-body. Android is postponed. Don't bring up Remote Control.
+
+## What it is
+An Electron 38 Windows app: a virtual office of AI employees on his always-on PC.
+- **Real employees** run as Claude Code CLI agents on his Claude Pro subscription: boussy (manager), kiro (marketing), mohra (customer service), kareem (engineer).
+- **The others** (sarah, simo, mahmoud, mo, ziko, batman, farida) are scripted or chat-only.
+- **Mahmoud** is not an agent. His collections logic is code.
+
+## Build and release
+- `gh workflow run build-windows.yml -R engislamismail-maker/IBTKAR-OFFICE1 --ref main`
+- The run executes the selftests (voice, cad, tts, claude-install), then publishes tag `v<version>` with `Ibtkar-Office-Setup.exe` and `latest.yml`.
+- The app auto-updates (electron-updater) when Islam clicks the update button.
+- Check the result: `gh api repos/engislamismail-maker/IBTKAR-OFFICE1/releases/latest --jq .tag_name`
+
+## Architecture map
+| Feature | Files |
+|---|---|
+| Main process, IPC, scheduler, office tool API | `main.js` (`officeTool()`, `startScheduler()`, `publicState()`) |
+| Renderer UI (one big file) | `renderer/app.js`, `renderer/index.html`, `renderer/style.css`; bridge in `preload.js` |
+| Agents: prompts, rules, memory, CLI runner | `src/agent.js` (`agentRules()`, `memories()`, `TONE_DEFAULT`, `agentRun`) |
+| MCP tools exposed to agents | `src/cad/mcp-server.js` (`OFFICE_TOOLS` with `only:[ids]`, plus CAD tools). Add a new tool there AND in agent.js `allowedTools` AND in main.js `officeTool()` |
+| AutoCAD / SketchUp bridge | `src/cad/autocad.ps1` (COM), `src/cad/bridge.js`, `src/cad/ibtkar_bridge.rb`, `src/cad/takeoff.js` (BOQ from drawing; layers IBK-WALL/ROOM/WIN/DOOR/CEIL) |
+| BOQ calculator + quote from BOQ | `src/boq.js`, `tools/boq-source.html` (build with `node tools/build-boq.js`), `renderer/boq/shell.js`, IPC `boq:quote` |
+| Quotes / PDF | `src/quotes.js`, `quoteEditor()` in renderer |
+| Projects + action plan | `src/projects.js` (`plan[]`, `addPlan`, `flagsFor`), main.js `projectExtras`, `planToTask`, renderer `projectDetail`, `planHtml` |
+| WhatsApp (in-app WhatsApp Web) | `src/whatsapp.js` (DOM selectors, `send`). Every send goes to `store.data.outbox` and waits for approval on the board |
+| Mohra tone + follow-ups | main.js `addFollowup`, `checkFollowups`; renderer `paneWa`; data `followups`, `waTone` |
+| Mahmoud collections | main.js `checkCollections`, `COLLECT_MSG`, IPC `collect:*`; data `collects`; source `src/accounts.js` (Firebase read-only or JSON import) |
+| Calendar | main.js `addEvent`, `checkEventReminders`, `autoMarketing` (daily post and monthly plan); renderer `openCalendar` |
+| Meetings | main.js `meeting:*` IPC; agent.js `meetingReply`, `meetingMinutes`; renderer `openMeetingRoom`, `MEET_SEATS`; image `assets/meeting-room.jpg` |
+| Telegram (one bot each for boussy, kiro, mohra, kareem) | `src/telegram.js`, main.js `tgBots`, `tgCfgOf`, `charTelegram`; renderer `openTelegram(charId)` |
+| Status lights + app icons | `src/pcapps.js` (tasklist / launch / focus), IPC `pc:status` / `pc:open`, renderer `renderDock`, `connRows` |
+| Speech-to-text | `src/voice.js` (Whisper on device), `src/azure-stt.js` (ar-EG + audio clean-up), main.js `stt()` |
+| Office movement | renderer `bustleLoop`, `BUSTLE` spots, `ambientLoop`, `faridaRound` |
+| Store (JSON in userData) | `src/store.js` |
+
+## What's done (through 0.17)
+- Home work board: needs-approval / running / done, including outbox, proposed events and collections.
+- Hashtags `#تاسك`, `#بوست`, `#ابروف` in any chat or meeting.
+- Memory per employee plus a shared company memory.
+- Kareem: plan image → AutoCAD → takeoff → BOQ.
+- WhatsApp for Kiro and Mohra.
+- Meeting room: team or 1:1 meetings, minutes, tasks from minutes.
+- Calendar.
+- Kiro: daily post and monthly strategy.
+- Boussy: 9am brief.
+- Daily report, and a weekly report on Thursday.
+- Quote from BOQ.
+- Project plan.
+- Mohra: tone guide and follow-ups. Mahmoud: overdue-balance checks.
+- Per-employee tasks tab.
+- Status lights and app icons.
+- Telegram: 4 bots.
+- Office movement ("beehive").
+- Azure mic option.
+
+## Pending (by priority)
+1. **Real-device checks on Islam's PC:** WhatsApp DOM selectors (`src/whatsapp.js`), AutoCAD COM and takeoff on his real drawings, SketchUp plugin install.
+2. **Azure mic:** waiting for Islam to create an Azure "Speech" resource (5 free hours a month) and paste Key 1 and the Region in Settings. Send him simple steps if he asks.
+3. **Instagram / Meta:** Kiro posts after approval. The light is a placeholder. Islam does the Meta login.
+4. **Site follow-up via WhatsApp photos:** photos go to the project and stage.
+5. **Kiro AI image edits / quick render from a room photo.**
+6. **Follow-ups on unanswered quotes** (reuse Mohra's follow-ups) and a weekly price watch.
+   - bnaia has an open API: `dashboard.bnaia.com/api/v1/products?search=...&paginated=ok`
+   - Use the higher price.
+7. **Project budget vs actual spend** (from `accounts.js`).
+8. **Coohom, then Blender.**
+9. **Optional:** lock Firebase (agree on the method with Islam first).
+
+## Known issues and limits
+- Mahmoud's tab, plan items and the collections target are typed manually. Phone numbers aren't saved per client yet.
+- Tasks-tab badge counts update when the drawer re-renders, not live.
+- Plan item status follows its linked task (`syncPlans`). Manual toggles still win.
+- Moving people around the office uses straight-line CSS. Spots are per floor (`floorOf`: `pos.y<50 && pos.x<72` = upstairs).
+- `pc:open` only works on Windows (Program Files search for acad.exe / SketchUp.exe).
+- `renderer/app.js` is about 2.7k lines. Grep for the function names above rather than reading the whole file.
+
+## Testing (in the cloud container)
+- Electron Playwright under `xvfb-run -a node runNN.js`.
+- Fakes: `IBTKAR_CLAUDE_PATH` (fake CLI), `IBTKAR_TG_API`, `IBTKAR_WA_URL`, `IBTKAR_AZURE_URL`, `IBTKAR_NO_OPEN=1`.
+- Old scripts lived in /tmp and are lost. Write a small script for just the feature you touch.
