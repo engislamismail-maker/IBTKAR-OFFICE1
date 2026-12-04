@@ -1,4 +1,4 @@
-# Ibtkar Office: status and handoff (v0.18.0, Dec 4 2026)
+# Ibtkar Office: status and handoff (v0.19.0, Dec 4 2026)
 
 Read this first. It's enough for small fixes, so you don't need to re-read the whole codebase.
 
@@ -19,7 +19,7 @@ An Electron 38 Windows app: a virtual office of AI employees on his always-on PC
 
 ## Build and release
 - `gh workflow run build-windows.yml -R engislamismail-maker/IBTKAR-OFFICE1 --ref main`
-- The run executes the selftests (voice, cad, tts, claude-install), then publishes tag `v<version>` with `Ibtkar-Office-Setup.exe` and `latest.yml`.
+- The run executes the selftests (cad, tts, claude-install), then publishes tag `v<version>` with `Ibtkar-Office-Setup.exe` and `latest.yml`.
 - The app auto-updates (electron-updater) when Islam clicks the update button.
 - Check the result: `gh api repos/engislamismail-maker/IBTKAR-OFFICE1/releases/latest --jq .tag_name`
 
@@ -30,6 +30,7 @@ An Electron 38 Windows app: a virtual office of AI employees on his always-on PC
 | Renderer UI (one big file) | `renderer/app.js`, `renderer/index.html`, `renderer/style.css`; bridge in `preload.js` |
 | Agents: prompts, rules, memory, CLI runner | `src/agent.js` (`agentRules()`, `memories()`, `TONE_DEFAULT`, `agentRun`) |
 | MCP tools exposed to agents | `src/cad/mcp-server.js` (`OFFICE_TOOLS` with `only:[ids]`, plus CAD tools). Add a new tool there AND in agent.js `allowedTools` AND in main.js `officeTool()` |
+| CAD plan pipeline (0.19) | `src/cad/plan.js` (PLAN_SCHEMA, `check`, `toLisp`, `toDxf`, `toPng` preview, `toSkp`), `src/cad/assets.js` (assets_index.json in the library folder, `scan`, `measure` via AutoCAD InsertBlock bbox / SketchUp definitions.load bounds). MCP tools `assets_list`, `assets_scan`, `plan_check`, `plan_build` (max 4 builds per run). Free-form `autocad_lisp`/`sketchup_ruby` are filtered out (FREEFORM). AutoCAD entities carry xdata `IBKPLAN`, so a rebuild erases only them. SketchUp builds into group `IBK Plan` (ruby `build_plan`, `bbox`, `set_view`; extension VERSION 2, auto-refreshed by `refreshSketchup` on cad:state). Settings `cadAssetsDir`; env `IBTKAR_ASSETS_DIR`. Plans saved to `<userData>/cad/plans/*.json|dxf|png|lsp` |
 | AutoCAD / SketchUp bridge | `src/cad/autocad.ps1` (COM), `src/cad/bridge.js`, `src/cad/ibtkar_bridge.rb`, `src/cad/takeoff.js` (BOQ from drawing; layers IBK-WALL/ROOM/WIN/DOOR/CEIL) |
 | BOQ calculator + quote from BOQ | `src/boq.js`, `tools/boq-source.html` (build with `node tools/build-boq.js`), `renderer/boq/shell.js`, IPC `boq:quote` |
 | Quotes / PDF | `src/quotes.js`, `quoteEditor()` in renderer |
@@ -41,7 +42,7 @@ An Electron 38 Windows app: a virtual office of AI employees on his always-on PC
 | Meetings | main.js `meeting:*` IPC; agent.js `meetingReply`, `meetingMinutes`; renderer `openMeetingRoom`, `MEET_SEATS`; image `assets/meeting-room.jpg` |
 | Telegram (one bot each for boussy, kiro, mohra, kareem) | `src/telegram.js`, main.js `tgBots`, `tgCfgOf`, `charTelegram`; renderer `openTelegram(charId)` |
 | Status lights + app icons | `src/pcapps.js` (tasklist / launch / focus), IPC `pc:status` / `pc:open`, renderer `renderDock`, `connRows` |
-| Speech-to-text | `src/voice.js` (Whisper on device), `src/eleven-stt.js` (ElevenLabs Scribe, recommended: no card), `src/azure-stt.js` (ar-EG + audio clean-up), main.js `stt()` (eleven → azure → whisper fallback) |
+| Speech-to-text | Groq only: `src/groq-stt.js` (whisper-large-v3-turbo, language=ar, domain prompt `PROMPT`, editable in settings `sttPrompt`). Renderer `listenOnce` records webm/opus via MediaRecorder with silence auto-stop; toast shows latency ms. Key: settings `groqKeyEnc` or `GROQ_API_KEY` in `.env` (userData, exe dir, app dir) or env. Local Whisper/Azure/ElevenLabs and @huggingface/transformers removed in 0.19 |
 | Task speed + night queue | main.js `SPEEDS`, `isNight`, `runNightQueue` (status `queued`), IPC `task:runNow`; renderer `speedPicker`/`speedOf`; settings `defaultSpeed`, `nightStart`, `nightEnd` |
 | WhatsApp compose window | main.js IPC `wa:chats`, `wa:compose` (brain.structured with tone), `wa:composeSend`; renderer `openWaCompose`, top buttons `#btnWa` `#btnWaNew` |
 | CLI errors | agent.js `runCli` flushes the last line on close; `noResultError` writes `%APPDATA%/Ibtkar Office/logs/cli-*.log` |
@@ -73,9 +74,13 @@ An Electron 38 Windows app: a virtual office of AI employees on his always-on PC
 - Task speed (slow = night queue 1–7, mid1 sonnet/low, mid2 sonnet/medium, fast default model/high).
 - Update installs silently (`quitAndInstall(true,true)`), checks hourly, pops a modal. 0.17→0.18 may still show the old wizard once.
 - Tasks top icon fixed (openTasksModal referenced undefined `c`).
-- Arabic guide PDF: /mnt/project-files/virtual-office/guides/kareem-cad-guide-ar.pdf
+- Arabic guide PDF (updated for 0.19): /mnt/project-files/virtual-office/guides/kareem-cad-guide-ar.pdf
 
-## Approved next: 0.19 (plan sent Dec 4)
+## 0.19 (Dec 4): Islam's technical spec
+- Groq mic replaced everything (see map). Deterministic CAD pipeline (see map). Kareem's prompt in agent.js `cadWork` describes the 6-step flow.
+- Not verified on real AutoCAD/SketchUp yet: LISP tested only for syntax + fake ACAD; Ruby tested against a stub. Waiting on Islam's block folder + a real plan image.
+
+## Approved next: 0.20 (was "0.19", plan sent Dec 4)
 9. Supplier sites list in Settings + daily morning price update by Boussy & Mahmoud into a growing materials DB (start from /mnt/project-files/boq-methods/supplier-prices.json; bnaia API best).
 10. Calendar notes/deadlines with date+time for a specific person.
 11. BOQ: new project/calc saved; quote includes material specs (ceramic type, pipes...) built together with Islam.
