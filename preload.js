@@ -48,6 +48,15 @@ contextBridge.exposeInMainWorld('office', {
   taskFromLine: invoke('task:fromLine'),
   addApproval: invoke('approval:add'),
   removeApproval: invoke('approval:remove'),
+  waShow: invoke('wa:show'),
+  meetingList: invoke('meeting:list'),
+  meetingGet: invoke('meeting:get'),
+  meetingStart: invoke('meeting:start'),
+  meetingSay: invoke('meeting:say'),
+  meetingEnd: invoke('meeting:end'),
+  meetingTask: invoke('meeting:task'),
+  sendOutbox: invoke('outbox:send'),
+  rejectOutbox: invoke('outbox:reject'),
   approveTask: invoke('task:approve'),
   feedbackTask: invoke('task:feedback'),
   retryTask: invoke('task:retry'),
@@ -93,7 +102,7 @@ contextBridge.exposeInMainWorld('office', {
   cadOpen: invoke('cad:open'),
   addActivity: invoke('activity:add'),
   on: (channel, fn) => {
-    const allowed = ['tasks:changed', 'char:busy', 'rules:changed', 'report:new', 'voice:progress', 'group:msg', 'group:typing', 'library:changed', 'chat:delta', 'reviews:changed', 'moods:changed', 'cad:event', 'chat:step', 'update:state', 'approvals:changed'];
+    const allowed = ['tasks:changed', 'char:busy', 'rules:changed', 'report:new', 'voice:progress', 'group:msg', 'group:typing', 'library:changed', 'chat:delta', 'reviews:changed', 'moods:changed', 'cad:event', 'chat:step', 'update:state', 'approvals:changed', 'outbox:changed', 'meeting:msg', 'meeting:typing'];
     if (!allowed.includes(channel)) return;
     ipcRenderer.on(channel, (_e, payload) => fn(payload));
   },

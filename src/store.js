@@ -24,6 +24,8 @@ const DEFAULTS = {
   briefs: {},    // 'YYYY-MM-DD' -> true (صباح الخير اتقال)
   group: [],     // جروب ابتكار: [ { who: 'islam' | charId, text, at, files } ]
   tasks: [],
+  meetings: [],  // أوضة الاجتماعات: { id, kind: team|one, members, topic, log: [{ who, text, at }], status, minutes }
+  outbox: [],    // رسايل واتساب مستنية موافقة إسلام: { id, charId, chat, phone, text, status: pending|sending|sent|error|rejected }
   approvals: [], // #بوست و #ابروف: { id, kind: 'post'|'approve', charId, text, at }
   reports: [],   // { date, text, at }
   spend: {},     // 'YYYY-MM-DD' -> usd

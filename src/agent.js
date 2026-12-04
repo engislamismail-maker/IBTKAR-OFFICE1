@@ -186,6 +186,15 @@ function runCli(cmd, args, input, { cwd, env, timeoutMs, onLine, onChild }) {
 }
 
 // قواعد الشغل بالأدوات لكل موظف شغال
+const WA_RULES = [
+  '## واتساب الشركة (مفتوح جوه البرنامج)',
+  '- wa_chats تشوف آخر الشاتات واللي فيها رسايل ما اتقرتش، وwa_read تقرا شات باسمه بالظبط زي ما ظهر في wa_chats.',
+  '- wa_send بتجهّز الرسالة بس وبتحطها عند إسلام في "محتاج موافقتك"، وهو اللي بيدوس ابعت. ما تقولش أبدًا إن الرسالة اتبعتت، قول "جهزتها ومستنية موافقتك".',
+  '- اكتب الرسالة جاهزة زي ما هتتبعت بالظبط، من غير ملاحظات جواها. والملاحظة لإسلام تكتبها في why.',
+  '- لو الواتساب طلب سكان أو مش فاتح، قول لإسلام يدوس زرار 📱 واتساب فوق ويعمل سكان من الموبايل.',
+  '- ما تبعتش لحد إسلام ما طلبش يتبعتله، وما تبعتش أسعار أو خصومات أو مواعيد غير اللي إسلام قالها.',
+];
+
 function agentRules(charId, ws) {
   const common = [
     '## إنت دلوقتي شغال بجد على كمبيوتر المكتب، زي أي موظف حقيقي',
@@ -220,11 +229,12 @@ function agentRules(charId, ws) {
       '7) لو إسلام بعت لوحة جاهزة (مش رسمتك): نفس الكلام، بس الليرات هتبقى بأساميه هو. autocad_takeoff بيحاول يفهمها، ولو حاجة ناقصة قوله.',
     ],
     kiro: [
+      ...WA_RULES,
       '## شغلك في الماركتنج',
       '- لو إسلام بعت صور: افتحها وشوفها كويس قبل ما تكتب أو تصمم.',
       '- البوستات والكابشن والهاشتاجات وخطط المحتوى: اكتبها جاهزة للنشر. التصميم والفيديو هيبقى عندك أدوات ليهم قريب.',
     ],
-    mohra: ['## شغلك في خدمة العملاء', '- ردود العملاء تكتبها جاهزة يتبعت زي ما هو، بأدب ومصري واضح.'],
+    mohra: ['## شغلك في خدمة العملاء', '- ردود العملاء تكتبها جاهزة يتبعت زي ما هو، بأدب ومصري واضح.', '- لو إسلام قالك "شوفي الواتساب": اقري الشاتات اللي فيها رسايل جديدة، ولخصله كل عميل في سطر، وجهزي رد لكل واحد بـ wa_send. المعاينات تقترحي ميعاد وتستني موافقته.', ...WA_RULES],
     boussy: ['## شغلك كمديرة', '- لو حاجة تخص حد في الفريق وزّعها بـ assign_task، وتابع المشاريع وحساب الكميات.'],
   }[charId] || [];
   return [...common, ...per];
@@ -603,7 +613,7 @@ class Brain {
       const sid = resumeId || (useSession ? crypto.randomUUID() : '');
       const tools = ['Read', 'Write', 'Edit', 'Glob', 'Grep', 'WebSearch', 'WebFetch'];
       const allowed = [...tools, 'mcp__ibtkar_office', 'mcp__ibtkar_cad',
-        ...['save_rule', 'assign_task', 'boq_list', 'boq_template', 'boq_get', 'boq_save'].map((t) => `mcp__ibtkar_office__${t}`),
+        ...['save_rule', 'assign_task', 'boq_list', 'boq_template', 'boq_get', 'boq_save', 'wa_chats', 'wa_read', 'wa_send'].map((t) => `mcp__ibtkar_office__${t}`),
         ...['cad_status', 'autocad_info', 'autocad_takeoff', 'autocad_lisp', 'autocad_screenshot', 'sketchup_info', 'sketchup_ruby', 'sketchup_screenshot'].map((t) => `mcp__ibtkar_cad__${t}`)];
       const dirs = [...new Set([ws, ...(opts.addDirs || []), ...files.map((f) => path.dirname(f.readPath || f.path))])].filter((d) => d && fs.existsSync(d));
       const args = [
@@ -881,6 +891,43 @@ class Brain {
     lines.push('', `## آخر رسالة (${names(last.who)}):`, last.text || '(مرفقات)');
     lines.push('', `اكتب ردك إنت (${this.chars[charId].name}) في الجروب: قصير زي رسايل الواتساب، بشخصيتك، ومن غير ما تكتب اسمك في الأول. لو حد من زمايلك رد قبلك ما تكررش كلامه، كمّل عليه أو اختلف معاه بأدب.`);
     return this.converse(charId, { prompt: lines.join('\n'), files }, { effort: 'low' });
+  }
+
+  // ===== أوضة الاجتماعات =====
+  meetingContext(m) {
+    const nm = (w) => (w === 'islam' ? 'إسلام' : this.chars[w]?.name || w);
+    const lines = [m.kind === 'one'
+      ? `إنت دلوقتي في اجتماع ون تو ون مع المهندس إسلام في أوضة الاجتماعات${m.topic ? ` عن: ${m.topic}` : ''}.`
+      : `إنت دلوقتي في اجتماع الفريق في أوضة الاجتماعات${m.topic ? ` عن: ${m.topic}` : ''}. الحاضرين: إسلام (رئيس الاجتماع)، ${m.members.map(nm).join('، ')}.`];
+    const log = m.log.slice(-40);
+    if (log.length) { lines.push('', '## الكلام في الاجتماع لحد دلوقتي'); for (const x of log) lines.push(`${nm(x.who)}: ${x.text}`); }
+    return lines;
+  }
+
+  async meetingReply(charId, m) {
+    const lines = this.meetingContext(m);
+    lines.push('', `## دورك (${this.chars[charId].name}) تتكلم دلوقتي`);
+    lines.push('- اتكلم زي ما بتتكلم في اجتماع حقيقي قدام إسلام: رأيك بصراحة، واقتراحات عملية مرقمة لو ليها لازمة، واسأل لو حاجة مش واضحة.');
+    lines.push('- من ٢ لـ ٦ سطور. ما تكررش كلام حد قاله قبلك؛ كمّل عليه أو اختلف بأدب. ما تكتبش اسمك في الأول.');
+    lines.push('- لو اتفقنا على حاجة هتعملها، قولها في نقطة واضحة (إسلام بيحوّلها تاسك).');
+    return this.converse(charId, { prompt: lines.join('\n') }, { effort: 'low' });
+  }
+
+  async meetingMinutes(m) {
+    const writer = m.kind === 'one' ? m.members[0] : 'boussy';
+    const lines = this.meetingContext(m);
+    lines.push('', 'الاجتماع خلص. اكتب محضر الاجتماع بالمصري: ملخص قصير، القرارات اللي اتاخدت، والتاسكات (لمين، عنوان قصير، وتفاصيل كفاية إنه يبدأ فيها من غير ما يسأل). ما تألفش قرارات ما اتقالتش.');
+    const schema = {
+      type: 'object',
+      properties: {
+        summary: { type: 'string' },
+        decisions: { type: 'array', items: { type: 'string' } },
+        tasks: { type: 'array', items: { type: 'object', properties: { to: { type: 'string', enum: m.members }, title: { type: 'string' }, details: { type: 'string' } }, required: ['to', 'title', 'details'] } },
+        open_questions: { type: 'array', items: { type: 'string' } },
+      },
+      required: ['summary', 'decisions', 'tasks'],
+    };
+    return { writer, ...(await this.structured(writer, lines.join('\n'), schema, { effort: 'medium' })) };
   }
 
   async runTask(task) {

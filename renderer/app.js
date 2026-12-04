@@ -2021,6 +2021,7 @@ function renderBoard() {
   const ago = (t) => new Date(t).toLocaleString('ar-EG', { weekday: 'short', hour: '2-digit', minute: '2-digit' });
   const who = (id) => byId(id)?.name || id;
   const review = tasks.filter((t) => t.status === 'review' || t.status === 'error').sort((a, b) => b.updatedAt - a.updatedAt);
+  const outbox = (S.outbox || []).filter((o) => ['pending', 'sending', 'error'].includes(o.status)).sort((a, b) => b.at - a.at);
   const running = tasks.filter((t) => t.status === 'running');
   const busyOnly = [...busy.entries()].filter(([id]) => !running.some((t) => t.charId === id));
   const dayAgo = Date.now() - 3 * 864e5;
@@ -2030,10 +2031,14 @@ function renderBoard() {
   ].sort((a, b) => b.at - a.at).slice(0, 15);
   el.innerHTML = `
     <div class="bh"><b>🏠 لوحة الشغل</b><button class="x" id="boardX" title="اقفل اللوحة">✕</button></div>
-    <section class="bs need"><h4>🔔 محتاج موافقتك <span>${review.length}</span></h4>
+    <section class="bs need"><h4>🔔 محتاج موافقتك <span>${review.length + outbox.length}</span></h4>
+      ${outbox.map((o) => `<div class="bi wa" data-wa="${o.id}"><div>📱 <b>${esc(who(o.charId))}</b> جهّز رسالة لـ <b>${esc(o.chat || o.phone)}</b></div>
+        ${o.why ? `<small>${esc(o.why)}</small>` : ''}<textarea rows="3">${esc(o.text)}</textarea>
+        ${o.status === 'error' ? `<small class="err">⚠️ ${esc(o.error || '')}</small>` : ''}
+        <div class="ba">${o.status === 'sending' ? '<small>بيتبعت...</small>' : `<button data-w="send">📤 ابعت</button><button data-w="reject">إلغاء</button>`}</div></div>`).join('')}
       ${review.map((t) => `<div class="bi" data-task="${t.id}"><div><b>${esc(who(t.charId))}</b>: ${esc(t.title)}</div>
         <small>${t.status === 'error' ? '⚠️ اتعطل' : 'خلّص ومستني رأيك'} · ${ago(t.updatedAt)}</small>
-        <div class="ba">${t.status === 'review' ? '<button data-b="approve">✅ موافق</button><button data-b="open">شوف</button>' : '<button data-b="retry">إعادة</button>'}</div></div>`).join('') || '<div class="be">مفيش حاجة مستنياك 👌</div>'}
+        <div class="ba">${t.status === 'review' ? '<button data-b="approve">✅ موافق</button><button data-b="open">شوف</button>' : '<button data-b="retry">إعادة</button>'}</div></div>`).join('') || (outbox.length ? '' : '<div class="be">مفيش حاجة مستنياك 👌</div>')}
     </section>
     <section class="bs run"><h4>⏳ شغال دلوقتي <span>${running.length + busyOnly.length}</span></h4>
       ${running.map((t) => `<div class="bi" data-task="${t.id}"><div><b>${esc(who(t.charId))}</b>: ${esc(t.title)}</div><small>بدأ ${ago(t.createdAt)}</small></div>`).join('')}
@@ -2055,12 +2060,126 @@ function renderBoard() {
     }));
     bi.addEventListener('click', () => { const t = (S.tasks || []).find((x) => x.id === id); taskFilter = t?.status || 'all'; openTasksModal(); });
   });
+  el.querySelectorAll('.bi[data-wa]').forEach((bi) => {
+    const id = bi.dataset.wa;
+    bi.querySelectorAll('[data-w]').forEach((b) => b.addEventListener('click', async () => {
+      if (b.dataset.w === 'reject') { await office.rejectOutbox(id); await reload(); return; }
+      b.disabled = true; b.textContent = 'بيتبعت...';
+      const r = await office.sendOutbox({ id, text: bi.querySelector('textarea').value });
+      toast(r.ok ? '✅ اتبعتت على الواتساب' : `ما اتبعتتش: ${r.error}`, 6000);
+      await reload();
+    }));
+  });
   el.querySelectorAll('.bi[data-char]').forEach((bi) => bi.addEventListener('click', () => openChar(bi.dataset.char)));
 }
 function toggleBoard(v) {
   boardOpen = v ?? !boardOpen;
   try { localStorage.setItem('boardOpen', boardOpen ? '1' : '0'); } catch { /* ignore */ }
   renderBoard();
+}
+
+// ===== أوضة الاجتماعات =====
+const MEET = { id: null, m: null, typing: new Set() };
+const meetPortrait = (id) => `../assets/avatars/${id}-face.jpg`;
+async function openMeetingRoom() {
+  const el = $('#meeting');
+  el.hidden = false;
+  if (MEET.id) { const m = await office.meetingGet(MEET.id); if (m && m.status === 'open') { MEET.m = m; renderMeeting(); return; } }
+  MEET.id = null; MEET.m = null;
+  const past = (await office.meetingList()).slice().reverse();
+  const people = S.characters;
+  el.innerHTML = `<div class="mt-setup">
+    <button class="mt-x" id="mtClose">✕</button>
+    <h2>🪑 أوضة الاجتماعات</h2>
+    <div class="mt-kinds"><label><input type="radio" name="mk" value="team" checked> 👥 اجتماع الفريق</label><label><input type="radio" name="mk" value="one"> 🤝 ون تو ون</label></div>
+    <div class="mt-people" id="mtPeople">${people.map((c) => `<label class="mt-p ${c.real ? 'real' : ''}"><input type="checkbox" value="${c.id}" ${['boussy', 'kiro', 'mohra', 'kareem'].includes(c.id) ? 'checked' : ''}><img src="${meetPortrait(c.id)}" alt=""><span>${esc(c.name)}</span><small>${esc(c.title.split('،')[0])}</small></label>`).join('')}</div>
+    <label class="mt-topic">الموضوع<input id="mtTopic" placeholder="مثلاً: خطة ماركتينج ديسمبر، أو متابعة مشروع نيو جيزة"></label>
+    <button class="btn primary" id="mtGo">ابدأ الاجتماع</button>
+    ${past.length ? `<h3>اجتماعات فاتت</h3><div class="mt-past">${past.map((m) => `<button data-mid="${m.id}">${m.kind === 'one' ? '🤝' : '👥'} ${esc(m.topic || 'من غير موضوع')} <small>${new Date(m.at).toLocaleString('ar-EG', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })} · ${m.members.map((x) => esc(byId(x)?.name || x)).join('، ')}${m.minutes ? ' · 📝 محضر' : ''}</small></button>`).join('')}</div>` : ''}
+  </div>`;
+  const kindSel = () => el.querySelector('input[name="mk"]:checked').value;
+  el.querySelectorAll('input[name="mk"]').forEach((r) => r.addEventListener('change', () => {
+    if (kindSel() === 'one') { const boxes = [...el.querySelectorAll('#mtPeople input')]; boxes.forEach((b) => { b.checked = false; }); boxes.find((b) => b.value === 'kiro').checked = true; }
+  }));
+  el.querySelectorAll('#mtPeople input').forEach((b) => b.addEventListener('change', () => {
+    if (kindSel() === 'one' && b.checked) el.querySelectorAll('#mtPeople input').forEach((o) => { if (o !== b) o.checked = false; });
+  }));
+  $('#mtClose').onclick = () => { el.hidden = true; };
+  $('#mtGo').onclick = async () => {
+    const members = [...el.querySelectorAll('#mtPeople input:checked')].map((b) => b.value);
+    const r = await office.meetingStart({ kind: kindSel(), members, topic: $('#mtTopic').value });
+    if (!r.ok) { toast(r.error); return; }
+    MEET.id = r.meeting.id; MEET.m = r.meeting; MEET.typing.clear();
+    renderMeeting();
+  };
+  el.querySelectorAll('[data-mid]').forEach((b) => b.addEventListener('click', async () => { MEET.id = b.dataset.mid; MEET.m = await office.meetingGet(MEET.id); renderMeeting(); }));
+}
+function meetLine(x) {
+  if (x.who === 'system') return `<div class="mt-sys">${esc(x.text).replace(/\n/g, '<br/>')}</div>`;
+  const me = x.who === 'islam';
+  const c = byId(x.who);
+  return `<div class="mt-line ${me ? 'me' : ''}">${me ? '' : `<img src="${meetPortrait(x.who)}" alt="">`}<div class="mt-say"><b>${me ? 'إسلام' : esc(c?.name || x.who)}</b>${me ? esc(x.text).replace(/\n/g, '<br/>') : md(x.text)}</div></div>`;
+}
+function renderMeeting() {
+  const m = MEET.m; const el = $('#meeting');
+  if (!m) return;
+  const open = m.status === 'open';
+  el.innerHTML = `<div class="mt-room">
+    <header class="mt-head"><button class="mt-x" id="mtBack">✕</button>
+      <div><b>${m.kind === 'one' ? '🤝 ون تو ون' : '👥 اجتماع الفريق'}</b>${m.topic ? ` · ${esc(m.topic)}` : ''}<small>${new Date(m.at).toLocaleString('ar-EG', { weekday: 'long', hour: '2-digit', minute: '2-digit' })}</small></div>
+      <span class="sp"></span>${open ? '<button class="btn" id="mtEnd">📝 إنهاء الاجتماع وكتابة المحضر</button>' : ''}</header>
+    <div class="mt-table">
+      <div class="mt-seat chair"><span class="mt-av islam">إسلام</span></div>
+      ${m.members.map((id) => `<div class="mt-seat ${MEET.typing.has(id) ? 'talking' : ''}" data-seat="${id}"><img src="${meetPortrait(id)}" alt=""><span>${esc(byId(id)?.name || id)}</span></div>`).join('')}
+    </div>
+    <div class="mt-log" id="mtLog">${m.log.map(meetLine).join('')}${[...MEET.typing].map((w) => `<div class="mt-typing">${esc(byId(w)?.name || w)} بيتكلم...</div>`).join('')}</div>
+    ${m.minutes ? minutesHtml(m) : ''}
+    ${open ? `<div class="mt-compose"><div class="tags"><button data-h="#تاسك">#تاسك</button><button data-h="#ابروف">#ابروف</button><button data-h="#بوست">#بوست</button><span>اكتب اسم الشخص في السطر عشان التاسك تنزل عليه، وإلا هتنزل على آخر واحد اتكلم</span></div>
+      <div class="row"><textarea id="mtIn" rows="2" placeholder="اتكلم في الاجتماع... (Enter للإرسال)"></textarea><button class="btn ghost" id="mtMic" title="اتكلم">🎤</button><button class="btn primary" id="mtSend">قول</button></div></div>` : ''}
+  </div>`;
+  const log = $('#mtLog'); log.scrollTop = log.scrollHeight;
+  $('#mtBack').onclick = () => { el.hidden = true; if (m.status !== 'open') MEET.id = null; };
+  $('#mtEnd')?.addEventListener('click', async () => {
+    const b = $('#mtEnd'); b.disabled = true; b.textContent = 'بيكتبوا المحضر...';
+    const r = await office.meetingEnd(m.id);
+    MEET.m = r.meeting || m;
+    if (!r.ok) toast(r.error || 'ما عرفوش يكتبوا المحضر', 6000);
+    renderMeeting(); reload();
+  });
+  const input = $('#mtIn');
+  if (input) {
+    input.focus();
+    const say = async () => {
+      const t = input.value.trim(); if (!t) return;
+      input.value = '';
+      m.log.push({ who: 'islam', text: t, at: Date.now() });
+      renderMeeting();
+      const r = await office.meetingSay({ id: m.id, text: t });
+      if (!r.ok && r.error) toast(r.error);
+    };
+    input.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); say(); } });
+    $('#mtSend').onclick = say;
+    $('#mtMic').onclick = () => toggleMic($('#mtMic'), input);
+    el.querySelectorAll('.mt-compose [data-h]').forEach((b) => b.addEventListener('click', () => { input.value = `${input.value.trim()} ${b.dataset.h}`.trim(); input.focus(); }));
+  }
+  el.querySelectorAll('[data-mtask]').forEach((b) => b.addEventListener('click', async () => {
+    b.disabled = true;
+    await office.meetingTask({ id: m.id, i: Number(b.dataset.mtask) });
+    MEET.m = await office.meetingGet(m.id); renderMeeting(); toast('📋 نزلت التاسك');
+  }));
+  $('#mtAllTasks')?.addEventListener('click', async () => {
+    for (const tk of m.minutes.tasks || []) if (!tk.taskId) await office.meetingTask({ id: m.id, i: tk.i });
+    MEET.m = await office.meetingGet(m.id); renderMeeting(); toast('📋 نزلت كل التاسكات');
+  });
+}
+function minutesHtml(m) {
+  const mn = m.minutes;
+  return `<div class="mt-minutes"><h3>📝 محضر الاجتماع <small>كتبته ${esc(byId(mn.writer)?.name || '')}</small></h3>
+    <p>${esc(mn.summary || '')}</p>
+    ${mn.decisions?.length ? `<h4>القرارات</h4><ul>${mn.decisions.map((d) => `<li>${esc(d)}</li>`).join('')}</ul>` : ''}
+    ${mn.tasks?.length ? `<h4>التاسكات</h4>${mn.tasks.map((t) => `<div class="mt-task"><div><b>${esc(byId(t.to)?.name || t.to)}</b>: ${esc(t.title)}<small>${esc(t.details)}</small></div>${t.taskId ? '<span class="ok">✓ نزلت</span>' : `<button class="btn small" data-mtask="${t.i}">📌 نزّلها تاسك</button>`}</div>`).join('')}
+      ${mn.tasks.some((t) => !t.taskId) ? '<button class="btn primary small" id="mtAllTasks">نزّل كل التاسكات</button>' : ''}` : ''}
+    ${mn.open_questions?.length ? `<h4>أسئلة مفتوحة</h4><ul>${mn.open_questions.map((d) => `<li>${esc(d)}</li>`).join('')}</ul>` : ''}</div>`;
 }
 
 async function reload() {
@@ -2101,6 +2220,20 @@ async function init() {
   $('#btnTasks').addEventListener('click', openTasksModal);
   $('#btnHome').addEventListener('click', () => toggleBoard());
   office.on('approvals:changed', () => reload());
+  office.on('outbox:changed', () => reload());
+  $('#btnWa').addEventListener('click', () => office.waShow());
+  $('#btnMeet').addEventListener('click', openMeetingRoom);
+  office.on('meeting:msg', ({ id, msg }) => {
+    if (MEET.id !== id || !MEET.m) return;
+    if (msg.who !== 'islam') MEET.m.log.push(msg);
+    if (!$('#meeting').hidden) renderMeeting();
+    if (msg.who !== 'system' && msg.who !== 'islam') say(msg.who, msg.text.split('\n')[0].slice(0, 80), 6000);
+  });
+  office.on('meeting:typing', ({ id, who, on }) => {
+    if (MEET.id !== id) return;
+    if (on) MEET.typing.add(who); else MEET.typing.delete(who);
+    if (!$('#meeting').hidden) renderMeeting();
+  });
   $('#btnGroup').addEventListener('click', () => { $('#groupCount').hidden = true; $('#groupCount').textContent = '0'; openGroup(); });
   $('#btnReport').addEventListener('click', openReportModal);
   $('#btnFiles').addEventListener('click', openLibrary);

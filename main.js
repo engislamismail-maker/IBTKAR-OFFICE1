@@ -14,8 +14,10 @@ const { Accounts } = require('./src/accounts');
 const { Boq } = require('./src/boq');
 const { Telegram } = require('./src/telegram');
 const { pickResponders } = require('./src/group');
+const { norm } = require('./src/scripted');
 const { Library, CATEGORIES, TEXT_EXT, EXCEL_EXT } = require('./src/library');
 const { Tts } = require('./src/tts');
+const { WhatsApp } = require('./src/whatsapp');
 const tts = new Tts();
 
 let library;
@@ -25,6 +27,7 @@ let accounts;
 let boq;
 let boqWin = null;
 let tg;
+let wa;
 
 let voice;
 
@@ -300,6 +303,30 @@ function hashtagActions(charId, text, prevText) {
   }
   if (acts.length) store.save();
   return acts;
+}
+
+// ===== أوضة الاجتماعات: اجتماع فريق أو ون تو ون، وفي الآخر محضر وتاسكات =====
+function meetingById(id) { return (store.data.meetings || []).find((m) => m.id === id); }
+function mentioned(text, members) {
+  const words = norm(text).split(' ').filter(Boolean);
+  const { NAMES } = require('./src/group');
+  return members.filter((id) => (NAMES[id] || []).some((n) => { const nn = norm(n); return words.some((w) => w === nn || w === `و${nn}` || w === `يا${nn}` || w === `ل${nn}`); }));
+}
+async function meetingTurn(m, responders) {
+  for (const who of responders) {
+    if (m.status !== 'open') break;
+    send('meeting:typing', { id: m.id, who, on: true });
+    try {
+      const { text } = await brain.meetingReply(who, m);
+      const msg = { who, text: String(text || '').trim(), at: Date.now() };
+      m.log.push(msg); store.save();
+      send('meeting:msg', { id: m.id, msg });
+    } catch (err) {
+      send('meeting:msg', { id: m.id, msg: { who: 'system', text: `${charName(who)} ما عرفش يرد: ${friendlyError(err)}`, at: Date.now() } });
+    } finally {
+      send('meeting:typing', { id: m.id, who, on: false });
+    }
+  }
 }
 
 // ===== التاسكات =====
@@ -626,6 +653,25 @@ async function officeTool(charId, name, input = {}) {
     if (r.is_error) throw new Error(r.content);
     return r.content;
   }
+  if (name === 'wa_chats') {
+    const list = await wa.chats(Number(input.limit) || 30);
+    return JSON.stringify(list);
+  }
+  if (name === 'wa_read') {
+    const r = await wa.read(String(input.chat || ''), Number(input.limit) || 30);
+    return JSON.stringify(r);
+  }
+  if (name === 'wa_send') {
+    const text = String(input.text || '').trim();
+    if (!text || (!input.chat && !input.phone)) throw new Error('لازم chat أو phone، ونص الرسالة.');
+    const o = { id: `wa${Date.now()}${Math.random().toString(36).slice(2, 5)}`, charId, chat: String(input.chat || ''), phone: String(input.phone || ''), text: text.slice(0, 4000), why: String(input.why || ''), status: 'pending', at: Date.now() };
+    (store.data.outbox || (store.data.outbox = [])).push(o);
+    store.save();
+    store.addActivity(charId, `جهّز رسالة واتساب لـ ${o.chat || o.phone} ومستني موافقتك`);
+    notify(`${charName(charId)} جهّز رسالة واتساب`, `لـ ${o.chat || o.phone}: ${text.slice(0, 80)}`);
+    send('outbox:changed', o);
+    return `الرسالة اتحطت في "محتاج موافقتك" عند إسلام (id=${o.id}). مش هتتبعت غير لما يوافق. ما تقولش إنها اتبعتت.`;
+  }
   if (name === 'boq_list') {
     const l = boq.list();
     return JSON.stringify(l.projects.map((p) => ({ project: p.name, calcs: l.calcs.filter((c) => c.projectId === p.id).map((c) => ({ calc_id: c.id, name: c.name, by: c.by, total: c.total, updated: new Date(c.updatedAt).toISOString().slice(0, 10) })) })));
@@ -754,6 +800,8 @@ function publicState() {
     spentToday: store.spentToday(),
     tasks: store.data.tasks.slice(-200),
     approvals: (store.data.approvals || []).slice(-100),
+    outbox: (store.data.outbox || []).slice(-100),
+    waOn: !!store.data.settings.waOn,
     reports: store.data.reports.slice(-30),
     activity: store.data.activity.slice(-50),
   };
@@ -1228,6 +1276,89 @@ function registerIpc() {
     return t;
   });
   ipcMain.handle('approval:add', (_e, { kind, charId, text }) => addApproval(kind === 'post' ? 'post' : 'approve', charId, text, 'button'));
+  ipcMain.handle('meeting:list', () => (store.data.meetings || []).slice(-30).map(({ log, ...m }) => ({ ...m, lines: log.length })));
+  ipcMain.handle('meeting:get', (_e, id) => meetingById(id) || null);
+  ipcMain.handle('meeting:start', (_e, { kind, members, topic }) => {
+    const ids = (members || []).filter((x) => CHARACTERS.some((c) => c.id === x));
+    if (!ids.length) return { ok: false, error: 'اختار مين هيحضر.' };
+    const m = { id: `mt${Date.now()}`, kind: kind === 'one' ? 'one' : 'team', members: kind === 'one' ? ids.slice(0, 1) : ids, topic: String(topic || '').trim(), at: Date.now(), status: 'open', log: [] };
+    (store.data.meetings || (store.data.meetings = [])).push(m);
+    if (store.data.meetings.length > 100) store.data.meetings.splice(0, store.data.meetings.length - 100);
+    store.save();
+    store.addActivity(m.kind === 'one' ? m.members[0] : 'boussy', m.kind === 'one' ? `دخل اجتماع ون تو ون مع إسلام${m.topic ? `: ${m.topic}` : ''}` : `اجتماع الفريق بدأ${m.topic ? `: ${m.topic}` : ''}`);
+    // افتتاحية: بوسي في اجتماع الفريق، أو الشخص نفسه في الون تو ون
+    meetingTurn(m, [m.kind === 'one' ? m.members[0] : (m.members.includes('boussy') ? 'boussy' : m.members[0])]);
+    return { ok: true, meeting: m };
+  });
+  ipcMain.handle('meeting:say', (_e, { id, text }) => {
+    const m = meetingById(id);
+    if (!m || m.status !== 'open') return { ok: false, error: 'الاجتماع ده خلص.' };
+    const t = String(text || '').trim();
+    if (!t) return { ok: false };
+    const lastSpeaker = [...m.log].reverse().find((x) => x.who !== 'islam' && x.who !== 'system')?.who || m.members[0];
+    m.log.push({ who: 'islam', text: t, at: Date.now() });
+    store.save();
+    // الهاشتاجات: لمين؟ اللي اتذكر اسمه في السطر، وإلا آخر واحد اتكلم
+    const acts = [];
+    for (const line of t.split('\n')) {
+      if (!line.includes('#')) continue;
+      const target = mentioned(line, m.members)[0] || lastSpeaker;
+      const prev = [...m.log].reverse().find((x) => x.who === target)?.text || '';
+      acts.push(...hashtagActions(target, line, prev));
+    }
+    if (acts.length) {
+      const msg = { who: 'system', text: acts.map((a) => a.text).join('\n'), at: Date.now() };
+      m.log.push(msg); store.save(); send('meeting:msg', { id: m.id, msg });
+    }
+    if (acts.length && !stripTags(t).replace(/\s+/g, '')) return { ok: true, acts };
+    const named = mentioned(t, m.members);
+    const responders = m.kind === 'one' ? m.members : named.length ? named : [...m.members].sort((a, b) => (a === 'boussy' ? -1 : b === 'boussy' ? 1 : 0)).slice(0, 4);
+    meetingTurn(m, responders);
+    return { ok: true, acts };
+  });
+  ipcMain.handle('meeting:end', async (_e, id) => {
+    const m = meetingById(id);
+    if (!m) return { ok: false, error: 'مش لاقي الاجتماع.' };
+    m.status = 'ended'; m.endedAt = Date.now(); store.save();
+    if (m.log.filter((x) => x.who === 'islam').length === 0) return { ok: true, meeting: m };
+    try {
+      m.minutes = await brain.meetingMinutes(m);
+      (m.minutes.tasks || []).forEach((tk, i) => { tk.i = i; });
+      store.save();
+      store.addActivity(m.minutes.writer, `كتب محضر الاجتماع${m.topic ? `: ${m.topic}` : ''}`);
+      return { ok: true, meeting: m };
+    } catch (err) {
+      return { ok: false, error: friendlyError(err), meeting: m };
+    }
+  });
+  ipcMain.handle('meeting:task', (_e, { id, i }) => {
+    const m = meetingById(id);
+    const tk = m?.minutes?.tasks?.[i];
+    if (!tk || tk.taskId) return { ok: false };
+    const t = newTask({ charId: tk.to, title: tk.title, details: `${tk.details}\n\n(من محضر اجتماع${m.topic ? ` "${m.topic}"` : ''})`, files: [], by: 'islam' });
+    tk.taskId = t.id; store.save();
+    return { ok: true };
+  });
+  ipcMain.handle('wa:show', () => { store.data.settings.waOn = true; store.save(); wa.show(); return true; });
+  ipcMain.handle('wa:state', () => wa.state());
+  ipcMain.handle('outbox:send', async (_e, { id, text }) => {
+    const o = (store.data.outbox || []).find((x) => x.id === id);
+    if (!o || o.status === 'sent') return { ok: false, error: 'الرسالة دي مش موجودة أو اتبعتت.' };
+    if (text) o.text = String(text);
+    o.status = 'sending'; send('outbox:changed', o);
+    try {
+      await wa.send({ chat: o.chat, phone: o.phone, text: o.text });
+      o.status = 'sent'; o.sentAt = Date.now(); o.error = '';
+      store.addActivity(o.charId, `بعت رسالة واتساب لـ ${o.chat || o.phone} بعد موافقتك ✅`);
+    } catch (err) { o.status = 'error'; o.error = err.message; }
+    store.save(); send('outbox:changed', o);
+    return { ok: o.status === 'sent', error: o.error };
+  });
+  ipcMain.handle('outbox:reject', (_e, id) => {
+    const o = (store.data.outbox || []).find((x) => x.id === id);
+    if (o) { o.status = 'rejected'; store.save(); send('outbox:changed', o); }
+    return true;
+  });
   ipcMain.handle('approval:remove', (_e, id) => { store.data.approvals = (store.data.approvals || []).filter((a) => a.id !== id); store.save(); return true; });
 
   ipcMain.handle('task:approve', (_e, id) => {
@@ -1556,6 +1687,8 @@ app.whenReady().then(() => {
     },
   });
   tg.start();
+  wa = new WhatsApp({ icon: path.join(__dirname, 'assets', 'icon.png') });
+  if (store.data.settings.waOn) setTimeout(() => wa.ensure(false), 4000); // نفتح الجلسة في الخلفية علشان تفضل شغالة
   brain = new Brain({ store, getApiKey, getClaudeCli, characters: CHARACTERS, onToolEvent, library, projects, accounts, boq });
   startOfficeApi();
   // أي تاسك كان شغال والبرنامج اتقفل، نرجّعه "اتعطل" علشان إسلام يعيده
@@ -1588,5 +1721,5 @@ app.whenReady().then(() => {
   setupUpdates();
 });
 
-app.on('before-quit', () => { try { store?.saveNow(); } catch { /* ignore */ } });
+app.on('before-quit', () => { try { wa?.quit(); } catch { /* ignore */ } try { store?.saveNow(); } catch { /* ignore */ } });
 app.on('window-all-closed', () => { if (!process.env.IBTKAR_SELFTEST) app.quit(); });

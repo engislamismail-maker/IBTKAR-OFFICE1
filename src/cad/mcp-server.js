@@ -89,6 +89,27 @@ const OFFICE_TOOLS = [
     inputSchema: { type: 'object', properties: { project: { type: 'string', description: 'project name, e.g. نيو جيزة' }, name: { type: 'string', description: 'calculation name, e.g. نقاشة الدور الأول' }, data: { type: 'object' }, calc_id: { type: 'string' } }, required: ['project', 'data'] },
     run: (a) => office('boq_save', a),
   },
+  {
+    name: 'wa_chats',
+    only: ['kiro', 'mohra', 'boussy'],
+    description: 'Company WhatsApp (open inside the office app): list the most recent chats with last message, time and unread count.',
+    inputSchema: { type: 'object', properties: { limit: { type: 'number' } } },
+    run: (a) => office('wa_chats', a),
+  },
+  {
+    name: 'wa_read',
+    only: ['kiro', 'mohra', 'boussy'],
+    description: 'Company WhatsApp: open a chat by its exact name (as in wa_chats) and read its last messages (time, sender, text; image=true for photos).',
+    inputSchema: { type: 'object', properties: { chat: { type: 'string' }, limit: { type: 'number' } }, required: ['chat'] },
+    run: (a) => office('wa_read', a),
+  },
+  {
+    name: 'wa_send',
+    only: ['kiro', 'mohra'],
+    description: 'Company WhatsApp: PREPARE a message to a chat (exact name) or a phone number. It is NOT sent: it goes to Islam\'s approval list and is sent only when he presses Send. Write the final ready-to-send text in Egyptian Arabic.',
+    inputSchema: { type: 'object', properties: { chat: { type: 'string' }, phone: { type: 'string', description: 'Egyptian mobile like 01xxxxxxxxx, only for a new contact' }, text: { type: 'string' }, why: { type: 'string', description: 'one line for Islam: why this message' } }, required: ['text'] },
+    run: (a) => office('wa_send', a),
+  },
 ];
 
 const TOOLS = [

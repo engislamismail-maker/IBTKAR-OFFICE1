@@ -65,4 +65,4 @@ function pickResponders(text, max = 3) {
   return picked;
 }
 
-module.exports = { pickResponders };
+module.exports = { pickResponders, NAMES, hasWord };
