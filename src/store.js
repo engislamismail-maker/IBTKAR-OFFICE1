@@ -50,16 +50,42 @@ class Store {
   }
 
   _load() {
-    try {
-      const raw = JSON.parse(fs.readFileSync(this.file, 'utf8'));
-      return {
-        ...structuredClone(DEFAULTS),
-        ...raw,
-        settings: { ...DEFAULTS.settings, ...(raw.settings || {}) },
-      };
-    } catch {
-      return structuredClone(DEFAULTS);
+    // لو الملف الأساسي باظ (كهربا قطعت مثلًا) نرجع لآخر نسخة احتياطية سليمة
+    const candidates = [this.file, ...this._backups().reverse()];
+    for (const f of candidates) {
+      try {
+        const raw = JSON.parse(fs.readFileSync(f, 'utf8'));
+        if (f !== this.file) { try { fs.copyFileSync(this.file, `${this.file}.broken-${Date.now()}`); } catch { /* no file */ } }
+        return {
+          ...structuredClone(DEFAULTS),
+          ...raw,
+          settings: { ...DEFAULTS.settings, ...(raw.settings || {}) },
+        };
+      } catch { /* جرب اللي بعده */ }
     }
+    return structuredClone(DEFAULTS);
+  }
+
+  _backupDir() { return path.join(this.dir, 'backups'); }
+  _backups() {
+    try {
+      return fs.readdirSync(this._backupDir()).filter((f) => /^office-data-\d{4}-\d{2}-\d{2}\.json$/.test(f)).sort().map((f) => path.join(this._backupDir(), f));
+    } catch { return []; }
+  }
+
+  // نسخة احتياطية مرة في اليوم، ونسيب آخر ٧ أيام بس
+  _dailyBackup() {
+    const day = this.today();
+    if (this._backupDay === day) return;
+    this._backupDay = day;
+    try {
+      const dir = this._backupDir();
+      fs.mkdirSync(dir, { recursive: true });
+      const f = path.join(dir, `office-data-${day}.json`);
+      if (!fs.existsSync(f) && fs.existsSync(this.file)) fs.copyFileSync(this.file, f);
+      const all = this._backups();
+      for (const old of all.slice(0, Math.max(0, all.length - 7))) fs.rmSync(old, { force: true });
+    } catch { /* النسخة الاحتياطية مش لازم توقف الحفظ */ }
   }
 
   save() {
@@ -70,9 +96,23 @@ class Store {
 
   saveNow() {
     clearTimeout(this._timer);
+    this._dailyBackup();
+    // كتابة ذرية: ملف .tmp كامل على الديسك (fsync) وبعدين rename فوق الأصلي
     const tmp = this.file + '.tmp';
-    fs.writeFileSync(tmp, JSON.stringify(this.data, null, 1), 'utf8');
-    fs.renameSync(tmp, this.file);
+    const fd = fs.openSync(tmp, 'w');
+    try {
+      fs.writeSync(fd, JSON.stringify(this.data, null, 1), null, 'utf8');
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    // على ويندوز الـ rename ساعات بيفشل لو الأنتي فايرس ماسك الملف لحظة: نحاول كذا مرة
+    for (let i = 0; ; i++) {
+      try { fs.renameSync(tmp, this.file); return; } catch (err) {
+        if (i >= 4 || !['EPERM', 'EBUSY', 'EACCES'].includes(err.code)) throw err;
+        const until = Date.now() + 50 * (i + 1); while (Date.now() < until) { /* انتظار قصير */ }
+      }
+    }
   }
 
   charState(id, defaults) {

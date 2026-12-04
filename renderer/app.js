@@ -465,7 +465,7 @@ async function paneChat(c, pane) {
       ${c.real ? '<div class="tags" id="hashTags" title="اكتب الهاشتاج في الرسالة، أو لوحده عشان يتطبق على آخر رد"><button data-h="#تاسك">#تاسك</button><button data-h="#ابروف">#ابروف</button>' + (c.id === 'kiro' ? '<button data-h="#بوست">#بوست</button>' : '') + '<span>هاشتاج لوحده = على آخر رد</span></div>' : ''}
       <div class="row">
         <button class="btn ghost small" id="attach">📎 صورة أو PDF</button>
-        <button class="btn ghost small mic" id="micBtn" title="دوس واتكلم، وهو بيقف لوحده لما تسكت">🎤 اتكلم</button>
+        <button class="btn ghost small mic" id="micBtn" title="دوس تبدأ تسجيل، ودوس تاني توقف وتبعت (لحد ٣ دقايق)">🎤 اتكلم</button>
         <button class="btn small call" id="callBtn" title="كلّمه بصوتك وهو يرد عليك بصوته، زي المكالمة">📞 مكالمة</button>
         <button class="btn ghost small" id="clearChat" title="يمسح الشات بس، دليل الشغل بيفضل زي ما هو">🧹 شات جديد</button>
         <span class="spacer"></span>
@@ -501,11 +501,15 @@ async function paneChat(c, pane) {
   }));
 }
 
-// ===== المايك: بتتكلم وهو بيكتب، وبيحس لوحده إنك خلصت =====
+// ===== المايك =====
+// الشات العادي (إملاء): دوس تبدأ، ودوس تاني تبعت. مفيش قطع لوحده لما تسكت (لحد ٣ دقايق) علشان تفكر براحتك.
+// المكالمة بس هي اللي بتحس إنك خلصت (VAD) وبتبعت لوحدها.
 const mic = { busy: false, h: null };
 
-// بيسمع لحد ما تسكت شوية بعد ما تتكلم، ويرجع تسجيل webm صغير (opus) يتبعت لـ Groq على طول
-async function listenOnce({ onLevel, silenceMs = 1000, maxMs = 45000, idleMs = 20000 } = {}) {
+// vad=true: بيقف لوحده بعد silenceMs سكوت بعد الكلام (للمكالمة). vad=false: يدوي لحد maxMs.
+// أرضية الدوشة بتتحسب بالحد الأدنى المتحرك (rolling minimum) من غير فترة معايرة في الأول،
+// فلو بدأت تتكلم أول ما تدوس، الكلام ما بيتحسبش دوشة.
+async function listenOnce({ onLevel, onTick, vad = true, silenceMs = 2200, maxMs = 45000, idleMs = 20000 } = {}) {
   const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
   const ctx = new AudioContext();
   const src = ctx.createMediaStreamSource(stream);
@@ -517,10 +521,9 @@ async function listenOnce({ onLevel, silenceMs = 1000, maxMs = 45000, idleMs = 2
   const parts = [];
   rec.ondataavailable = (e) => { if (e.data.size) parts.push(e.data); };
   rec.start(250);
-  let started = false;
+  let started = !vad; // في الإملاء اليدوي أي تسجيل بيتبعت
   let lastVoice = 0;
-  let noise = 0;
-  let n = 0;
+  let noise = 0.004; // أرضية دوشة مبدئية واطية
   const t0 = performance.now();
   const buf = new Float32Array(an.fftSize);
   let finish;
@@ -536,7 +539,7 @@ async function listenOnce({ onLevel, silenceMs = 1000, maxMs = 45000, idleMs = 2
       rec.onstop = async () => {
         close();
         const blob = new Blob(parts, { type: 'audio/webm' });
-        resolve({ data: new Uint8Array(await blob.arrayBuffer()), mime: 'audio/webm' });
+        resolve({ data: new Uint8Array(await blob.arrayBuffer()), mime: 'audio/webm', ms: Math.round(performance.now() - t0) });
       };
       try { rec.stop(); } catch { close(); resolve(null); }
     };
@@ -546,35 +549,44 @@ async function listenOnce({ onLevel, silenceMs = 1000, maxMs = 45000, idleMs = 2
       for (let k = 0; k < buf.length; k++) sum += buf[k] * buf[k];
       const rms = Math.sqrt(sum / buf.length);
       const now = performance.now();
-      if (now - t0 < 350) { noise = (noise * n + rms) / (n + 1); n += 1; return; }
-      const thr = Math.max(0.01, noise * 2.5);
+      // الحد الأدنى المتحرك: بينزل على طول مع أي لحظة هدوء، وبيطلع ببطء شديد (علشان الكلام ما يرفعوش)
+      noise = rms < noise ? rms : noise * 1.004 + 0.00002;
+      const thr = Math.max(0.012, noise * 3);
       onLevel?.(Math.min(1, rms / (thr * 3)));
+      onTick?.(now - t0);
       if (rms > thr) { started = true; lastVoice = now; }
+      if (now - t0 > maxMs) { finish(false); return; }
+      if (!vad) return;
       if (started && now - lastVoice > silenceMs) finish(false);
-      else if (now - t0 > maxMs) finish(false);
       else if (!started && now - t0 > idleMs) finish(true);
     }, 50);
   });
   return { promise, stop: () => finish(false), cancel: () => finish(true) };
 }
 
-// زرار 🎤: دوس واتكلم، وهو بيقف لوحده لما تسكت (أو دوس تاني علشان يقف)
+const fmtSec = (ms) => { const t = Math.floor(ms / 1000); return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`; };
+
+// زرار 🎤 (إملاء): دوسة تبدأ، ودوسة تانية توقف وتبعت لـ Groq. لحد ٣ دقايق.
 async function toggleMic(btn, input) {
   if (mic.busy) return;
   if (mic.h) { mic.h.stop(); return; }
-  office.voicePrepare?.();
+  const label = btn.dataset.label || (btn.dataset.label = btn.textContent);
   try {
-    mic.h = await listenOnce({ onLevel: (l) => btn.style.setProperty('--lvl', l.toFixed(2)) });
+    mic.h = await listenOnce({
+      vad: false, maxMs: 180000,
+      onLevel: (l) => btn.style.setProperty('--lvl', l.toFixed(2)),
+      onTick: (ms) => { btn.textContent = `🔴 ${fmtSec(ms)} · دوس للإرسال`; },
+    });
   } catch {
     toast('مش قادر أوصل للمايك. اتأكد إن فيه مايك متوصل وإن الويندوز سامح للبرامج تستخدمه.', 6000);
     return;
   }
   btn.classList.add('rec');
-  btn.textContent = '🔴 بسمعك... (بيقف لوحده لما تسكت)';
   const audio = await mic.h.promise;
   mic.h = null;
   btn.classList.remove('rec');
-  if (!audio) { btn.textContent = '🎤 اتكلم'; toast('ما سمعتش حاجة، جرب تاني وقرّب من المايك.', 4000); return; }
+  btn.style.setProperty('--lvl', 0);
+  if (!audio) { btn.textContent = label; return; }
   mic.busy = true;
   btn.textContent = '⏳ بكتب كلامك...';
   try {
@@ -586,7 +598,7 @@ async function toggleMic(btn, input) {
     } else toast(r.error || 'ما فهمتش الكلام، جرب تاني.', 6000);
   } finally {
     mic.busy = false;
-    btn.textContent = '🎤 اتكلم';
+    btn.textContent = label;
   }
 }
 
@@ -619,7 +631,7 @@ async function startCall(c) {
     while (call.on && selected === c.id) {
       setCallState('listening', 0);
       try {
-        call.h = await listenOnce({ onLevel: (l) => setCallState('listening', l) });
+        call.h = await listenOnce({ vad: true, silenceMs: 2200, onLevel: (l) => setCallState('listening', l) });
       } catch {
         toast('مش قادر أوصل للمايك. اتأكد إن فيه مايك متوصل وإن الويندوز سامح للبرامج تستخدمه.', 6000);
         break;
@@ -3018,13 +3030,6 @@ async function init() {
   office.on('reviews:changed', () => { if (selected === 'kareem' && tab === 'review') renderDrawer(); });
   office.on('chat:delta', ({ reqId, text }) => deltaSinks.get(reqId)?.(text));
   office.on('library:changed', () => { if (libraryOpen()) openLibrary(); });
-  office.on('voice:progress', (p) => {
-    const btn = $('#micBtn');
-    const msg = `⏳ بنزّل ملف فهم الكلام (مرة واحدة بس، ${p.mb || ''} ميجا) ${p.progress}%`;
-    if (p.status === 'download' && btn && !btn.classList.contains('rec')) btn.textContent = msg;
-    const bar = $('#callBar');
-    if (p.status === 'download' && bar && !bar.hidden) bar.querySelector('.ctext').textContent = msg;
-  });
   office.on('report:new', async () => {
     await reload();
     say('boussy', 'التقرير اليومي جاهز يا باشمهندس 📋', 12000);

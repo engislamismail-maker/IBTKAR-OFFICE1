@@ -158,6 +158,7 @@ const OFFICE_TOOLS = [
 function imgPart(file, label) {
   try { return [{ type: 'text', text: `${label}: ${file}` }, { type: 'image', data: fs.readFileSync(file).toString('base64'), mimeType: 'image/png' }]; } catch { return [{ type: 'text', text: `${label}: ما قدرتش آخد صورة` }]; }
 }
+let lastPreview = '';
 function savePlanFiles(plan, lib) {
   const dir = path.join(DATA || require('os').tmpdir(), 'cad', 'plans');
   fs.mkdirSync(dir, { recursive: true });
@@ -165,6 +166,7 @@ function savePlanFiles(plan, lib) {
   fs.writeFileSync(`${base}.json`, JSON.stringify(plan, null, 1), 'utf8');
   fs.writeFileSync(`${base}.dxf`, planLib.toDxf(plan, lib), 'latin1');
   fs.writeFileSync(`${base}.png`, planLib.toPng(plan, lib));
+  lastPreview = `${base}.png`;
   return base;
 }
 
@@ -229,7 +231,11 @@ const PLAN_TOOLS = [
           fs.writeFileSync(`${base}.lsp`, planLib.toLisp(plan, lib, { k }), 'utf8');
           const r = await acad.plan(`${base}.lsp`);
           res.autocad = r.ok ? { result: r.result, units: info.units } : `خطأ: ${r.error}`;
-          if (r.ok) { const sh = await acad.shot(true); if (sh.ok) parts.push(...imgPart(sh.path, 'الأوتوكاد بعد الرسم')); }
+          if (r.ok) {
+            const sh = await acad.shot(true);
+            if (sh.ok && !sh.black) parts.push(...imgPart(sh.path, sh.mode === 'plot' ? 'الأوتوكاد بعد الرسم (بلوت PNG)' : 'الأوتوكاد بعد الرسم'));
+            else res.autocad_shot = 'صورة شاشة الأوتوكاد طلعت سودا أو ما اتاخدتش؛ اعتمد على معاينة الـ 2D المحسوبة من البلان.';
+          }
         }
       }
       if (target === 'sketchup' || target === 'both') {
@@ -286,54 +292,23 @@ const TOOLS = [
     },
   },
   {
-    name: 'autocad_lisp',
-    description: [
-      'Run AutoLISP in the active AutoCAD drawing and get the value of the last expression back.',
-      'The code runs inside (lambda () ...) as ONE undo step, so Islam can undo it with a single Ctrl+Z.',
-      'Use English command names with "_." prefix, e.g. (command "_.LINE" \'(0 0) \'(1000 0) ""). Prefer entmake/vla for speed.',
-      'Return a short value that proves what happened (e.g. a count or handle list). Do not use comments. Never save, close or open files, and never write/delete files on disk.',
-    ].join(' '),
-    inputSchema: { type: 'object', properties: { code: { type: 'string', description: 'AutoLISP expressions' }, why: { type: 'string', description: 'one line in Egyptian Arabic: what this step does' } }, required: ['code'] },
-    run: async ({ code, why }) => {
-      const st = await acad.status();
-      if (!st.open) return fail('الأوتوكاد مش مفتوح. اطلب من إسلام يفتحه ويفتح الرسمة.');
-      const b = backup(st.path);
-      log({ app: 'autocad', why, code });
-      const r = await acad.lisp(code);
-      if (!r.ok) return fail(`AutoLISP error: ${r.error}`);
-      return text(`${b ? `(اتعملت نسخة احتياطية: ${b})\n` : ''}result: ${r.result}`);
-    },
-  },
-  {
     name: 'autocad_screenshot',
-    description: 'Screenshot of the AutoCAD window to check your work visually. zoom_extents=true zooms to show the whole drawing first.',
+    description: 'Clean high-res PNG of the active AutoCAD drawing (plotted to PNG on extents, no ribbons). Falls back to a window capture; if that is black (DirectX viewport) you get the latest 2D plan preview instead. zoom_extents=true zooms to the whole drawing first.',
     inputSchema: { type: 'object', properties: { zoom_extents: { type: 'boolean' } } },
-    run: async ({ zoom_extents: z }) => image(await acad.shot(!!z)),
+    run: async ({ zoom_extents: z }) => {
+      const r = await acad.shot(!!z);
+      if (r.ok && r.black) {
+        const note = { type: 'text', text: 'صورة شباك الأوتوكاد طلعت سودا (DirectX).' };
+        return lastPreview && fs.existsSync(lastPreview) ? { content: [note, ...imgPart(lastPreview, 'آخر معاينة 2D من البلان بدلها')] } : { content: [note] };
+      }
+      return image(r);
+    },
   },
   {
     name: 'sketchup_info',
     description: 'Read the active SketchUp model: title, path, display units, bounds in mm, entity counts, tags, materials, components, scenes and selection size.',
     inputSchema: { type: 'object', properties: {} },
     run: async () => { const r = await skp.info(); return r.ok ? text(r.result) : fail(r.error); },
-  },
-  {
-    name: 'sketchup_ruby',
-    description: [
-      'Run Ruby in the open SketchUp model (SketchUp Ruby API) as ONE undo step and get result.inspect plus anything printed with puts.',
-      'Ready locals: model, ents (active_entities), sel, mats, defs, layers (tags), view.',
-      'Lengths are internal inches: always write sizes with .mm (e.g. 600.mm). Put each new object in its own named group or component, and give it a tag.',
-      'Never save, close or open models, and never write/delete files on disk.',
-    ].join(' '),
-    inputSchema: { type: 'object', properties: { code: { type: 'string' }, why: { type: 'string', description: 'one line in Egyptian Arabic: what this step does' } }, required: ['code'] },
-    run: async ({ code, why }) => {
-      const st = await skp.status();
-      if (!st.open) return fail('السكتش اب مش مفتوح أو الإضافة مش متسطبة. اطلب من إسلام يفتحه.');
-      const b = backup(st.path);
-      log({ app: 'sketchup', why, code });
-      const r = await skp.ruby(code, why);
-      if (!r.ok) return fail(`Ruby error: ${r.error}${r.at?.length ? `\n${r.at.join('\n')}` : ''}${r.output ? `\noutput: ${r.output}` : ''}`);
-      return text(`${b ? `(اتعملت نسخة احتياطية: ${b})\n` : ''}result: ${r.result}${r.output ? `\noutput: ${r.output}` : ''}`);
-    },
   },
   {
     name: 'sketchup_screenshot',
@@ -344,9 +319,8 @@ const TOOLS = [
 ];
 
 const SETS = (process.env.IBTKAR_TOOLSETS || 'cad').split(',');
-// الرسم بكود حر اتقفل: كريم بيكتب بلان JSON بس، والرسم من plan_build
-const FREEFORM = ['autocad_lisp', 'sketchup_ruby'];
-const ACTIVE = [...(SETS.includes('cad') ? TOOLS.filter((t) => !FREEFORM.includes(t.name)) : []), ...(SETS.includes('office') ? OFFICE_TOOLS.filter((t) => !t.only || t.only.includes(CHAR)) : [])];
+// مفيش رسم بكود حر: كريم بيكتب بلان JSON بس، والرسم من plan_build
+const ACTIVE = [...(SETS.includes('cad') ? TOOLS : []), ...(SETS.includes('office') ? OFFICE_TOOLS.filter((t) => !t.only || t.only.includes(CHAR)) : [])];
 
 function reply(id, result) { process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id, result })}\n`); }
 function error(id, code, message) { process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id, error: { code, message } })}\n`); }

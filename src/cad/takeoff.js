@@ -67,7 +67,7 @@ function summarize(raw) {
   roomPolys = roomPolys.slice().sort((a, b) => a.a - b.a);
   const rooms = roomPolys.map((e) => ({ e, names: [] }));
   for (const t of texts) {
-    if (/^\d+(\.\d+)?$/.test(t.s) || t.s.length > 40) continue;
+    if (/^\d+(\.\d+)?$/.test(t.s) || t.s.length > 40 || /\bm2\b|^\d[\d.]*\s*x\s*\d/.test(t.s)) continue; // أرقام ومقاسات مش أسامي
     const hit = rooms.find((r) => inside([t.x, t.y], r.e.p)); // أصغر مكان فيه الكلام
     if (hit) hit.names.push(t.s);
   }

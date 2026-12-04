@@ -91,7 +91,39 @@ function normalize(plan) {
   p.rooms = (p.rooms || []).map((r) => ({ ...r, id: String(r.id), polygon: (r.polygon || []).map((q) => q.map(Number)) }));
   p.assets = (p.assets || []).map((a) => ({ ...a, id: String(a.id), asset: String(a.asset), x: +a.x, y: +a.y, rotation: +a.rotation || 0, scale: +a.scale || 1 }));
   p.assumptions = p.assumptions || [];
+  p.snapped = snapWalls(p.walls);
   return p;
+}
+
+// ===== لحام أطراف الحيطان: أي طرف قريب (≤ 15 مم) من طرف تاني أو من جسم حيطة تانية بيتلزق فيه =====
+const SNAP_TOL = 15;
+function snapWalls(walls) {
+  const notes = [];
+  const ok = (w) => [...w.a, ...w.b].every(Number.isFinite);
+  const ends = walls.filter(ok).flatMap((w) => [[w, 'a'], [w, 'b']]);
+  // ١) طرف مع طرف
+  for (let i = 0; i < ends.length; i++) {
+    for (let j = i + 1; j < ends.length; j++) {
+      const [wi, ki] = ends[i]; const [wj, kj] = ends[j];
+      if (wi === wj) continue;
+      const dd = len(sub(wi[ki], wj[kj]));
+      if (dd > 0.01 && dd <= SNAP_TOL) { notes.push(`طرف الحيطة ${wj.id} (${kj}) اتلحم في طرف ${wi.id} (كان بعيد ${r1(dd)} مم)`); wj[kj] = [...wi[ki]]; }
+    }
+  }
+  // ٢) طرف على جسم حيطة (تقاطع T)
+  for (const [w, k] of ends) {
+    const P = w[k];
+    if (ends.some(([x, kx]) => x !== w && len(sub(x[kx], P)) <= 0.01)) continue;
+    for (const x of walls.filter(ok)) {
+      if (x === w) continue;
+      const d = sub(x.b, x.a); const L2 = d[0] * d[0] + d[1] * d[1]; if (!L2) continue;
+      const t = ((P[0] - x.a[0]) * d[0] + (P[1] - x.a[1]) * d[1]) / L2;
+      if (t <= 0.001 || t >= 0.999) continue;
+      const proj = add(x.a, mul(d, t)); const dd = len(sub(P, proj));
+      if (dd > 0.01 && dd <= SNAP_TOL) { notes.push(`طرف الحيطة ${w.id} (${k}) اتلحم على جسم ${x.id} (كان بعيد ${r1(dd)} مم)`); w[k] = proj; break; }
+    }
+  }
+  return notes;
 }
 
 // الحيطة بتتقسم لحتت حوالين الفتحات
@@ -102,11 +134,31 @@ function onWall(pt, w) {
   if (t < -0.001 || t > 1.001) return false;
   return len(sub(pt, add(w.a, mul(d, t)))) < 2;
 }
+// تمديد/قص طرف الحيطة علشان الركنة تتقفل نضيف (موجب = مد، سالب = قص):
+// ركنة L: الحيطة الأتخن (أو الأولى لو زي بعض) بتتمد بنص سُمك الحيطة التانية، والتانية بتتقص بنص سُمك الأولى
+// فالاتنين بيتقابلوا على الوش من غير بروز. تقاطع T: الحيطة اللي طرفها على جسم حيطة تانية بتقف على وشها.
+function endExt(w, end, walls) {
+  const P = w[end];
+  const dw = unit(sub(w.b, w.a));
+  const near = (q) => len(sub(q, P)) < 2;
+  const idx = walls.indexOf(w);
+  for (const x of walls) {
+    if (x === w || x.id === w.id) continue;
+    const dx = unit(sub(x.b, x.a));
+    const sin = Math.abs(dw[0] * dx[1] - dw[1] * dx[0]);
+    if (near(x.a) || near(x.b)) {
+      if (sin < 0.2) return 0; // على استقامة واحدة
+      const wins = w.thickness > x.thickness || (w.thickness === x.thickness && idx < walls.indexOf(x));
+      return (wins ? 1 : -1) * (x.thickness / 2) / sin;
+    }
+    if (onWall(P, x) && sin >= 0.2) return -(x.thickness / 2) / sin;
+  }
+  return 0;
+}
 function wallSegments(w, openings, walls = []) {
   const L = len(sub(w.b, w.a));
-  const others = walls.filter((x) => x.id !== w.id);
-  const ea = others.some((x) => onWall(w.a, x)) ? w.thickness / 2 : 0;
-  const eb = others.some((x) => onWall(w.b, x)) ? w.thickness / 2 : 0;
+  const ea = endExt(w, 'a', walls);
+  const eb = endExt(w, 'b', walls);
   const cuts = openings.filter((o) => o.wall === w.id).map((o) => [Math.max(0, o.offset), Math.min(L, o.offset + o.width)]).sort((x, y) => x[0] - y[0]);
   const segs = [];
   let s = -ea;
@@ -187,6 +239,33 @@ function check(plan, lib = {}) {
     else if (Math.abs(polyArea(r.polygon)) < 1e6) issues.push(`الأوضة ${r.name}: مساحتها أقل من 1 م²`);
   }
   const wallRects = p.walls.flatMap((w) => wallSegments(w, p.openings, p.walls).map(([t0, t1]) => ({ w: w.id, r: wallRect(w, t0, t1) })));
+  // الحيطان المايلة سنة (88°–92° يعني غالبًا المقصود 90°)
+  const warnings = [];
+  for (const w of p.walls) {
+    const d = sub(w.b, w.a); if (!len(d)) continue;
+    const ang = ((Math.atan2(d[1], d[0]) * 180 / Math.PI) % 90 + 90) % 90;
+    const dev = Math.min(ang, 90 - ang);
+    if (dev > 0.1 && dev <= 2) warnings.push(`الحيطة ${w.id} مايلة ${r1(dev)}° عن الأفقي/الرأسي: لو المقصود قايمة خليها مستقيمة بالظبط`);
+  }
+  for (let i = 0; i < p.walls.length; i++) for (let j = i + 1; j < p.walls.length; j++) {
+    const A = p.walls[i]; const B = p.walls[j];
+    const touch = [A.a, A.b].some((q) => onWall(q, B)) || [B.a, B.b].some((q) => onWall(q, A));
+    if (!touch) continue;
+    const da = unit(sub(A.b, A.a)); const db = unit(sub(B.b, B.a));
+    const deg = Math.acos(Math.min(1, Math.abs(da[0] * db[0] + da[1] * db[1]))) * 180 / Math.PI;
+    if (deg >= 88 && deg <= 92 && Math.abs(deg - 90) > 0.1) warnings.push(`الزاوية بين ${A.id} و ${B.id} = ${r1(deg)}° (قريبة من 90° ومش مظبوطة)`);
+  }
+  // الأوض لازم تبقى جوه حدود الحيطان ومش داخلة في جسم حيطة
+  if (p.walls.length && wallRects.length) {
+    const all = wallRects.flatMap((x) => x.r);
+    const bx = [Math.min(...all.map((q) => q[0])) - 5, Math.max(...all.map((q) => q[0])) + 5, Math.min(...all.map((q) => q[1])) - 5, Math.max(...all.map((q) => q[1])) + 5];
+    const inner = p.walls.flatMap((w) => wallSegments(w, p.openings, p.walls).map(([t0, t1]) => ({ w: w.id, r: wallRect({ ...w, thickness: Math.max(1, w.thickness - 20) }, t0 + 10, t1 - 10) })));
+    for (const r of p.rooms) {
+      if (r.polygon.some((q) => q[0] < bx[0] || q[0] > bx[1] || q[1] < bx[2] || q[1] > bx[3])) { issues.push(`الأوضة ${r.name}: حدودها خارجة برا الحيطان`); continue; }
+      const hit = inner.find((x) => r.polygon.some((q) => inPoly(q, x.r)));
+      if (hit) issues.push(`الأوضة ${r.name}: حدودها داخلة جوه جسم الحيطة ${hit.w} (حدود الأوضة لازم تبقى على الوش الداخلي)`);
+    }
+  }
   const fps = [];
   for (const a of p.assets) {
     dup(a.id, 'asset');
@@ -212,7 +291,7 @@ function check(plan, lib = {}) {
     const sw = [add(h0, mul(n, off)), add(h1, mul(n, off)), add(add(h1, mul(n, off)), mul(n, o.width)), add(add(h0, mul(n, off)), mul(n, o.width))];
     for (const f of fps) if (overlap(sw, f.fp, 10)) issues.push(`فتحة الباب ${o.id} بتخبط في ${f.a.id}`);
   }
-  return { ok: !issues.length, issues, stats: { walls: p.walls.length, openings: p.openings.length, rooms: p.rooms.length, assets: p.assets.length } };
+  return { ok: !issues.length, issues, warnings, snapped: p.snapped, stats: { walls: p.walls.length, openings: p.openings.length, rooms: p.rooms.length, assets: p.assets.length } };
 }
 
 // ===== AutoLISP =====
@@ -220,64 +299,112 @@ function check(plan, lib = {}) {
 const lstr = (s) => `"${String(s).replace(/\\/g, '/').replace(/"/g, "'").replace(/[^\x20-\x7e]/g, (c) => `\\\\U+${c.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')}`)}"`;
 // مسار ملف: بيتساب زي ما هو (الأوتوكاد 2021+ بيقرا ملف الليسب UTF-8)
 const pstr = (s) => `"${String(s).replace(/\\/g, '/').replace(/"/g, '')}"`;
-const LAYERS = { 'IBK-WALL': 7, 'IBK-DOOR': 1, 'IBK-WIN': 5, 'IBK-ROOM': 8, 'IBK-FURN': 3, 'IBK-TEXT': 2 };
+const LAYERS = { 'IBK-WALL': 7, 'IBK-WALL-HATCH': 253, 'IBK-DOOR': 1, 'IBK-WIN': 5, 'IBK-ROOM': 8, 'IBK-FURN': 3, 'IBK-TEXT': 2, 'IBK-DIM': 4 };
+const STYLE = 'IBK-AR'; // ستايل TrueType (Arial) علشان العربي ما يطلعش ????
+
+function bounds(pts) {
+  return { x0: Math.min(...pts.map((q) => q[0])), x1: Math.max(...pts.map((q) => q[0])), y0: Math.min(...pts.map((q) => q[1])), y1: Math.max(...pts.map((q) => q[1])) };
+}
+const centroid = (P) => P.reduce((s, q) => add(s, q), [0, 0]).map((v) => v / P.length);
+
+// كل اللي بيترسم للفتحات (مشترك بين الليسب والـ DXF والصورة)
+function openingGeom(o, w) {
+  const d = unit(sub(w.b, w.a)); const nn = perp(d); const t = w.thickness / 2;
+  const s0 = add(w.a, mul(d, o.offset)); const s1 = add(w.a, mul(d, o.offset + o.width));
+  const mid = add(s0, mul(d, o.width / 2));
+  if (o.type === 'window') {
+    return {
+      kind: 'window', mid, nn, t,
+      frame: [add(s0, mul(nn, t)), add(s1, mul(nn, t)), sub(s1, mul(nn, t)), sub(s0, mul(nn, t))],
+      glass: [[add(s0, mul(nn, 25)), add(s1, mul(nn, 25))], [sub(s0, mul(nn, 25)), sub(s1, mul(nn, 25))]],
+    };
+  }
+  if (o.type === 'door') {
+    const n = mul(nn, o.side);
+    const hinge = o.swing === 'left' ? s0 : s1; const other = o.swing === 'left' ? s1 : s0;
+    const along = unit(sub(other, hinge));
+    const hp = add(hinge, mul(n, t)); const op = add(other, mul(n, t));
+    const tip = add(hp, mul(n, o.width));
+    const leaf = [hp, tip, add(tip, mul(along, 40)), add(hp, mul(along, 40))]; // ضلفة 40 مم
+    let a0 = Math.atan2(op[1] - hp[1], op[0] - hp[0]); let a1 = Math.atan2(tip[1] - hp[1], tip[0] - hp[0]);
+    const cross = (sub(op, hp)[0] * sub(tip, hp)[1]) - (sub(op, hp)[1] * sub(tip, hp)[0]);
+    if (cross < 0) [a0, a1] = [a1, a0]; // القوس دايمًا عكس عقارب الساعة في الأوتوكاد
+    return { kind: 'door', mid, n, t, hp, op, tip, leaf, a0, a1 };
+  }
+  return { kind: 'opening', mid, t };
+}
 
 function toLisp(plan, lib = {}, { k = 1 } = {}) {
   const p = normalize(plan);
   const P = (q) => `(list ${r1(q[0] * k)} ${r1(q[1] * k)} 0.0)`;
   const X = "'(-3 (\"IBKPLAN\" (1000 . \"plan\")))";
   const out = [];
+  out.push('(defun ibk:tag (e) (entmod (append (entget e) (list (list -3 (list "IBKPLAN" (cons 1000 "plan")))))))');
   out.push('(defun ibk:pl (lay pts / l) (setq l (list (quote (0 . "LWPOLYLINE")) (quote (100 . "AcDbEntity")) (cons 8 lay) (quote (100 . "AcDbPolyline")) (cons 90 (length pts)) (quote (70 . 1))))');
-  out.push(`  (foreach q pts (setq l (append l (list (cons 10 (list (car q) (cadr q))))))) (entmake (append l (list ${X}))))`);
+  out.push(`  (foreach q pts (setq l (append l (list (cons 10 (list (car q) (cadr q))))))) (entmake (append l (list ${X}))) (entlast))`);
   out.push(`(defun ibk:ln (lay a b) (entmake (list (quote (0 . "LINE")) (cons 8 lay) (cons 10 a) (cons 11 b) ${X})))`);
   out.push(`(defun ibk:arc (lay c r a0 a1) (entmake (list (quote (0 . "ARC")) (cons 8 lay) (cons 10 c) (cons 40 r) (cons 50 a0) (cons 51 a1) ${X})))`);
-  out.push(`(defun ibk:tx (lay p h s) (entmake (list (quote (0 . "TEXT")) (cons 8 lay) (cons 10 p) (cons 11 p) (cons 40 h) (cons 1 s) (quote (72 . 1)) (quote (73 . 2)) ${X})))`);
+  out.push(`(defun ibk:tx (lay p h s) (entmake (list (quote (0 . "TEXT")) (cons 8 lay) (cons 10 p) (cons 11 p) (cons 40 h) (cons 1 s) (cons 7 "${STYLE}") (quote (72 . 1)) (quote (73 . 2)) ${X})))`);
+  // MTEXT بستايل Arial: اسم الأوضة والمقاسات
+  out.push(`(defun ibk:mt (lay p h s) (entmake (list (quote (0 . "MTEXT")) (quote (100 . "AcDbEntity")) (cons 8 lay) (quote (100 . "AcDbMText")) (cons 10 p) (cons 40 h) (cons 41 0.0) (quote (71 . 5)) (cons 7 "${STYLE}") (cons 1 s) ${X})))`);
+  // هاتش رمادي جوه حتة الحيطة
+  out.push('(defun ibk:hatch (e / h arr) (setq h (vl-catch-all-apply (quote vla-AddHatch) (list ms 1 "SOLID" :vlax-true)))');
+  out.push('  (if (not (vl-catch-all-error-p h)) (progn (setq arr (vlax-make-safearray vlax-vbObject (quote (0 . 0)))) (vlax-safearray-put-element arr 0 (vlax-ename->vla-object e))');
+  out.push('    (if (vl-catch-all-error-p (vl-catch-all-apply (quote vla-AppendOuterLoop) (list h arr))) (vla-Delete h) (progn (vla-put-Layer h "IBK-WALL-HATCH") (vla-Evaluate h) (ibk:tag (vlax-vla-object->ename h)))))))');
+  // أبعاد حقيقية (DIMALIGNED) بالمللي حتى لو الرسمة بوحدة تانية
+  const dimOpts = `(vla-put-TextHeight d ${r1(150 * k)}) (vla-put-ArrowheadSize d ${r1(100 * k)}) (vla-put-ExtensionLineOffset d ${r1(60 * k)}) (vla-put-ExtensionLineExtend d ${r1(60 * k)}) (vla-put-TextGap d ${r1(40 * k)}) (vla-put-LinearScaleFactor d ${(1 / k).toFixed(6)}) (vl-catch-all-apply (quote vla-put-PrimaryUnitsPrecision) (list d 0)) (vl-catch-all-apply (quote vla-put-TextStyle) (list d "${STYLE}"))`;
+  out.push(`(defun ibk:dim (a b tp / d) (setq d (vl-catch-all-apply (quote vla-AddDimAligned) (list ms (vlax-3d-point a) (vlax-3d-point b) (vlax-3d-point tp)))) (if (not (vl-catch-all-error-p d)) (progn (vla-put-Layer d "IBK-DIM") ${dimOpts} (ibk:tag (vlax-vla-object->ename d)))))`);
   out.push('(defun ibk:plan-build ( / ss i n ms o e cnt)');
   out.push('  (vl-load-com) (if (not (tblsearch "APPID" "IBKPLAN")) (regapp "IBKPLAN"))');
+  out.push('  (setq ms (vla-get-ModelSpace (vla-get-ActiveDocument (vlax-get-acad-object))) cnt 0)');
   // نمسح الرسم اللي البرنامج عمله قبل كده بس (عليه علامة IBKPLAN)، ورسم إسلام ما يتلمسش
   out.push('  (if (setq ss (ssget "_X" (quote ((-3 ("IBKPLAN")))))) (progn (setq i 0) (repeat (sslength ss) (entdel (ssname ss i)) (setq i (1+ i)))))');
   for (const [n, c] of Object.entries(LAYERS)) out.push(`  (if (not (tblsearch "LAYER" "${n}")) (entmake (list (quote (0 . "LAYER")) (quote (100 . "AcDbSymbolTableRecord")) (quote (100 . "AcDbLayerTableRecord")) (cons 2 "${n}") (quote (70 . 0)) (cons 62 ${c}) (quote (6 . "Continuous")))))`);
-  for (const w of p.walls) for (const [t0, t1] of wallSegments(w, p.openings, p.walls)) out.push(`  (ibk:pl "IBK-WALL" (list ${wallRect(w, t0, t1).map(P).join(' ')}))`);
+  out.push(`  (if (not (tblsearch "STYLE" "${STYLE}")) (entmake (list (quote (0 . "STYLE")) (quote (100 . "AcDbSymbolTableRecord")) (quote (100 . "AcDbTextStyleTableRecord")) (cons 2 "${STYLE}") (quote (70 . 0)) (quote (40 . 0.0)) (quote (41 . 1.0)) (quote (50 . 0.0)) (quote (71 . 0)) (quote (42 . 2.5)) (quote (3 . "arial.ttf")) (quote (4 . "")))))`);
+  for (const w of p.walls) for (const [t0, t1] of wallSegments(w, p.openings, p.walls)) out.push(`  (ibk:hatch (ibk:pl "IBK-WALL" (list ${wallRect(w, t0, t1).map(P).join(' ')})))`);
   const W = Object.fromEntries(p.walls.map((w) => [w.id, w]));
   for (const o of p.openings) {
     const w = W[o.wall]; if (!w) continue;
-    const d = unit(sub(w.b, w.a)); const nn = perp(d); const t = w.thickness / 2;
-    const s0 = add(w.a, mul(d, o.offset)); const s1 = add(w.a, mul(d, o.offset + o.width));
-    const mid = add(s0, mul(d, o.width / 2));
-    if (o.type === 'window') {
-      out.push(`  (ibk:pl "IBK-WIN" (list ${[add(s0, mul(nn, t)), add(s1, mul(nn, t)), sub(s1, mul(nn, t)), sub(s0, mul(nn, t))].map(P).join(' ')}))`);
-      out.push(`  (ibk:ln "IBK-WIN" ${P(s0)} ${P(s1)})`);
-      out.push(`  (ibk:tx "IBK-TEXT" ${P(add(mid, mul(nn, t + 150)))} ${r1(100 * k)} ${lstr(`W ${r1(o.width / 10)}x${r1(o.height / 10)}`)})`);
-    } else if (o.type === 'door') {
-      const n = mul(nn, o.side);
-      const hinge = o.swing === 'left' ? s0 : s1; const other = o.swing === 'left' ? s1 : s0;
-      const face = mul(n, t);
-      const hp = add(hinge, face); const op = add(other, face);
-      const leafEnd = add(hp, mul(n, o.width));
-      out.push(`  (ibk:ln "IBK-DOOR" ${P(hp)} ${P(leafEnd)})`);
-      const ang = (v) => Math.atan2(v[1], v[0]);
-      let a0 = ang(sub(op, hp)); let a1 = ang(sub(leafEnd, hp));
-      // القوس دايمًا عكس عقارب الساعة في الأوتوكاد
-      const cross = (sub(op, hp)[0] * sub(leafEnd, hp)[1]) - (sub(op, hp)[1] * sub(leafEnd, hp)[0]);
-      if (cross < 0) [a0, a1] = [a1, a0];
-      out.push(`  (ibk:arc "IBK-DOOR" ${P(hp)} ${r1(o.width * k)} ${a0.toFixed(6)} ${a1.toFixed(6)})`);
-      out.push(`  (ibk:tx "IBK-TEXT" ${P(add(mid, mul(n, -t - 150)))} ${r1(100 * k)} ${lstr(`D ${r1(o.width / 10)}x${r1(o.height / 10)}`)})`);
+    const G = openingGeom(o, w);
+    if (G.kind === 'window') {
+      out.push(`  (ibk:pl "IBK-WIN" (list ${G.frame.map(P).join(' ')}))`);
+      for (const [g0, g1] of G.glass) out.push(`  (ibk:ln "IBK-WIN" ${P(g0)} ${P(g1)})`);
+      out.push(`  (ibk:tx "IBK-TEXT" ${P(add(G.mid, mul(G.nn, G.t + 150)))} ${r1(100 * k)} ${lstr(`W ${r1(o.width / 10)}x${r1(o.height / 10)}`)})`);
+    } else if (G.kind === 'door') {
+      out.push(`  (ibk:pl "IBK-DOOR" (list ${G.leaf.map(P).join(' ')}))`);
+      out.push(`  (ibk:arc "IBK-DOOR" ${P(G.hp)} ${r1(o.width * k)} ${G.a0.toFixed(6)} ${G.a1.toFixed(6)})`);
+      out.push(`  (ibk:tx "IBK-TEXT" ${P(add(G.mid, mul(G.n, -G.t - 150)))} ${r1(100 * k)} ${lstr(`D ${r1(o.width / 10)}x${r1(o.height / 10)}`)})`);
     }
   }
   for (const r of p.rooms) {
     out.push(`  (ibk:pl "IBK-ROOM" (list ${r.polygon.map(P).join(' ')}))`);
-    const c = r.polygon.reduce((s, q) => add(s, q), [0, 0]).map((v) => v / r.polygon.length);
-    out.push(`  (ibk:tx "IBK-ROOM" ${P(c)} ${r1(200 * k)} ${lstr(r.name)})`);
+    const B = bounds(r.polygon); const c = centroid(r.polygon);
+    const area = Math.abs(polyArea(r.polygon)) / 1e6;
+    out.push(`  (ibk:mt "IBK-ROOM" ${P(c)} ${r1(200 * k)} ${lstr(r.name)})`);
+    out.push(`  (ibk:mt "IBK-TEXT" ${P(add(c, [0, -320]))} ${r1(110 * k)} ${lstr(`${r1((B.x1 - B.x0) / 1000)} x ${r1((B.y1 - B.y0) / 1000)} m  |  ${area.toFixed(1)} m2`)})`);
+    // عرض × طول الأوضة من جوه
+    if (B.x1 - B.x0 >= 500 && B.y1 - B.y0 >= 500) {
+      out.push(`  (ibk:dim ${P([B.x0, B.y0])} ${P([B.x1, B.y0])} ${P([(B.x0 + B.x1) / 2, B.y0 + 350])})`);
+      out.push(`  (ibk:dim ${P([B.x0, B.y0])} ${P([B.x0, B.y1])} ${P([B.x0 + 350, (B.y0 + B.y1) / 2])})`);
+    }
   }
-  out.push('  (setq ms (vla-get-ModelSpace (vla-get-ActiveDocument (vlax-get-acad-object))) cnt 0)');
+  // الأبعاد الخارجية للمبنى كله
+  const rects = p.walls.flatMap((w) => wallSegments(w, p.openings, p.walls).map(([t0, t1]) => wallRect(w, t0, t1)));
+  if (rects.length) {
+    const B = bounds(rects.flat());
+    out.push(`  (ibk:dim ${P([B.x0, B.y0])} ${P([B.x1, B.y0])} ${P([(B.x0 + B.x1) / 2, B.y0 - 800])})`);
+    out.push(`  (ibk:dim ${P([B.x0, B.y0])} ${P([B.x0, B.y1])} ${P([B.x0 - 800, (B.y0 + B.y1) / 2])})`);
+  }
   for (const a of p.assets) {
     const A = lib[a.asset]; const F = A?.dwg; if (!F?.file) continue;
     const ip = insertionPoint(a, A, F);
     // F.k = كام مللي في وحدة البلوك (بلوك متر = 1000)، و k = كام وحدة رسم في المللي
-    const s = (a.scale * k * (F.k || 1)).toFixed(6); // لازم رقم عشري علشان ActiveX
-    out.push(`  (setq o (vl-catch-all-apply (quote vla-InsertBlock) (list ms (vlax-3d-point ${P(ip)}) ${pstr(F.file)} ${s} ${s} ${s} ${(a.rotation * Math.PI / 180).toFixed(6)})))`);
+    const sc = (a.scale * k * (F.k || 1)).toFixed(6); // لازم رقم عشري علشان ActiveX
+    out.push(`  (setq o (vl-catch-all-apply (quote vla-InsertBlock) (list ms (vlax-3d-point ${P(ip)}) ${pstr(F.file)} ${sc} ${sc} ${sc} ${(a.rotation * Math.PI / 180).toFixed(6)})))`);
     out.push('  (if (not (vl-catch-all-error-p o)) (progn (vla-put-Layer o "IBK-FURN") (setq e (vlax-vla-object->ename o)) (entmod (append (entget e) (list (list -3 (list "IBKPLAN" (cons 1000 "asset")))))) (setq cnt (1+ cnt))))');
   }
+  // الهاتش ورا الخطوط
+  out.push('  (if (setq ss (ssget "_X" (quote ((8 . "IBK-WALL-HATCH"))))) (vl-catch-all-apply (quote command) (list "_.DRAWORDER" ss "" "_B")))');
   out.push(`  (list "walls" ${p.walls.length} "openings" ${p.openings.length} "rooms" ${p.rooms.length} "assets" cnt))`);
   return out.join('\n');
 }
@@ -290,19 +417,20 @@ function toDxf(plan, lib = {}) {
   g(0, 'SECTION'); g(2, 'HEADER'); g(9, '$INSUNITS'); g(70, 4); g(0, 'ENDSEC');
   g(0, 'SECTION'); g(2, 'TABLES'); g(0, 'TABLE'); g(2, 'LAYER'); g(70, Object.keys(LAYERS).length);
   for (const [n, c] of Object.entries(LAYERS)) { g(0, 'LAYER'); g(2, n); g(70, 0); g(62, c); g(6, 'CONTINUOUS'); }
-  g(0, 'ENDTAB'); g(0, 'ENDSEC');
+  g(0, 'ENDTAB');
+  g(0, 'TABLE'); g(2, 'STYLE'); g(70, 1); g(0, 'STYLE'); g(2, STYLE); g(70, 0); g(40, 0); g(41, 1); g(50, 0); g(71, 0); g(42, 2.5); g(3, 'arial.ttf'); g(4, ''); g(0, 'ENDTAB');
+  g(0, 'ENDSEC');
   g(0, 'SECTION'); g(2, 'ENTITIES');
   const poly = (lay, pts) => { g(0, 'POLYLINE'); g(8, lay); g(66, 1); g(70, 1); for (const q of pts) { g(0, 'VERTEX'); g(8, lay); g(10, r1(q[0])); g(20, r1(q[1])); g(30, 0); } g(0, 'SEQEND'); g(8, lay); };
   const line = (lay, a, b) => { g(0, 'LINE'); g(8, lay); g(10, r1(a[0])); g(20, r1(a[1])); g(30, 0); g(11, r1(b[0])); g(21, r1(b[1])); g(31, 0); };
-  const txt = (lay, pt, h, s) => { g(0, 'TEXT'); g(8, lay); g(10, r1(pt[0])); g(20, r1(pt[1])); g(30, 0); g(40, h); g(1, String(s).replace(/[^\x20-\x7e]/g, (c) => `\\U+${c.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')}`)); };
+  const txt = (lay, pt, h, s) => { g(0, 'TEXT'); g(8, lay); g(10, r1(pt[0])); g(20, r1(pt[1])); g(30, 0); g(40, h); g(7, STYLE); g(1, String(s).replace(/[^\x20-\x7e]/g, (c) => `\\U+${c.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')}`)); };
   for (const w of p.walls) for (const [t0, t1] of wallSegments(w, p.openings, p.walls)) poly('IBK-WALL', wallRect(w, t0, t1));
   const W = Object.fromEntries(p.walls.map((w) => [w.id, w]));
   for (const o of p.openings) {
     const w = W[o.wall]; if (!w) continue;
-    const d = unit(sub(w.b, w.a)); const nn = perp(d); const t = w.thickness / 2;
-    const s0 = add(w.a, mul(d, o.offset)); const s1 = add(w.a, mul(d, o.offset + o.width));
-    if (o.type === 'window') poly('IBK-WIN', [add(s0, mul(nn, t)), add(s1, mul(nn, t)), sub(s1, mul(nn, t)), sub(s0, mul(nn, t))]);
-    else if (o.type === 'door') { const n = mul(nn, o.side); const h = add(o.swing === 'left' ? s0 : s1, mul(n, t)); line('IBK-DOOR', h, add(h, mul(n, o.width))); }
+    const G = openingGeom(o, w);
+    if (G.kind === 'window') { poly('IBK-WIN', G.frame); for (const [g0, g1] of G.glass) line('IBK-WIN', g0, g1); }
+    else if (G.kind === 'door') { poly('IBK-DOOR', G.leaf); g(0, 'ARC'); g(8, 'IBK-DOOR'); g(10, r1(G.hp[0])); g(20, r1(G.hp[1])); g(30, 0); g(40, r1(o.width)); g(50, r1(G.a0 * 180 / Math.PI)); g(51, r1(G.a1 * 180 / Math.PI)); }
   }
   for (const r of p.rooms) { poly('IBK-ROOM', r.polygon); const c = r.polygon.reduce((s, q) => add(s, q), [0, 0]).map((v) => v / r.polygon.length); txt('IBK-ROOM', c, 200, r.name); }
   for (const a of p.assets) { const fp = assetFootprint(a, lib); if (fp) { poly('IBK-FURN', fp); txt('IBK-FURN', [a.x, a.y], 80, lib[a.asset]?.name || a.asset); } }
@@ -339,7 +467,7 @@ function toPng(plan, lib = {}, { size = 1200 } = {}) {
   for (const r of p.rooms) { fill(r.polygon, [246, 241, 233]); ring(r.polygon, [190, 180, 170], 1); }
   const issues = check(p, lib).issues;
   for (const a of p.assets) { const fp = assetFootprint(a, lib); if (!fp) continue; const bad = issues.some((s) => s.includes(` ${a.id} `) || s.includes(` ${a.id}:`)); fill(fp, bad ? [255, 205, 205] : [205, 235, 210]); ring(fp, bad ? [210, 30, 30] : [40, 140, 70], 2); const f = rot([0, -(lib[a.asset]?.depth || 0) * a.scale / 2], a.rotation); seg([a.x, a.y], add([a.x, a.y], f), [40, 140, 70], 1); }
-  for (const w of p.walls) for (const [t0, t1] of wallSegments(w, p.openings, p.walls)) { const r = wallRect(w, t0, t1); fill(r, [40, 40, 40]); }
+  for (const w of p.walls) for (const [t0, t1] of wallSegments(w, p.openings, p.walls)) { const r = wallRect(w, t0, t1); fill(r, [150, 150, 150]); ring(r, [30, 30, 30], 1); }
   const W = Object.fromEntries(p.walls.map((w) => [w.id, w]));
   for (const o of p.openings) {
     const w = W[o.wall]; if (!w) continue;
@@ -363,26 +491,27 @@ function toPng(plan, lib = {}, { size = 1200 } = {}) {
 }
 
 // ===== السكتش اب: داتا جاهزة للإضافة (الرسم نفسه بدوال ثابتة في ibtkar_bridge.rb) =====
+// كل حيطة = جسم واحد (بصمة الحيطة كلها مرفوعة لارتفاعها) والفتحات بتتخرم فيه، علشان مفيش خطوط لحام ولا z-fighting.
 function toSkp(plan, lib = {}) {
   const p = normalize(plan);
-  const W = Object.fromEntries(p.walls.map((w) => [w.id, w]));
-  const boxes = [];
-  for (const w of p.walls) {
-    for (const [t0, t1] of wallSegments(w, p.openings, p.walls)) boxes.push({ tag: 'IBK-WALL', pts: wallRect(w, t0, t1), z0: 0, z1: w.height });
-    for (const o of p.openings.filter((x) => x.wall === w.id)) {
-      const r = wallRect(w, o.offset, o.offset + o.width);
-      if (o.sill > 0) boxes.push({ tag: 'IBK-WALL', pts: r, z0: 0, z1: o.sill });
-      const top = o.sill + o.height;
-      if (top < w.height) boxes.push({ tag: 'IBK-WALL', pts: r, z0: top, z1: w.height });
-      if (o.type === 'window') { const d = unit(sub(w.b, w.a)); const n = mul(perp(d), 20); const c0 = add(w.a, mul(d, o.offset)); const c1 = add(w.a, mul(d, o.offset + o.width)); boxes.push({ tag: 'IBK-WIN', pts: [add(c0, n), add(c1, n), sub(c1, n), sub(c0, n)], z0: o.sill, z1: top, glass: true }); }
-    }
-  }
-  const floors = p.rooms.map((r) => ({ name: r.name, pts: r.polygon }));
+  const walls = p.walls.filter((w) => len(sub(w.b, w.a)) > 1).map((w) => {
+    const L = len(sub(w.b, w.a)); const d = unit(sub(w.b, w.a));
+    return {
+      id: w.id, a: w.a, d, n: perp(d), t: w.thickness, h: w.height,
+      s0: -endExt(w, 'a', p.walls), s1: L + endExt(w, 'b', p.walls),
+      openings: p.openings.filter((o) => o.wall === w.id).map((o) => ({
+        id: o.id, type: o.type, t0: Math.max(0, o.offset), t1: Math.min(L, o.offset + o.width),
+        z0: o.type === 'window' ? o.sill : 0, z1: Math.min(w.height - 1, (o.type === 'window' ? o.sill : 0) + o.height),
+        side: o.side, swing: o.swing,
+      })),
+    };
+  });
+  const floors = p.rooms.map((r) => ({ name: r.name, pts: r.polygon, thickness: 20 }));
   const assets = p.assets.filter((a) => lib[a.asset]?.skp?.file).map((a) => {
     const A = lib[a.asset]; const ip = insertionPoint(a, A, A.skp);
     return { id: a.id, file: A.skp.file, x: ip[0], y: ip[1], rotation: a.rotation, scale: a.scale };
   });
-  return { boxes, floors, assets, missing: p.assets.filter((a) => !lib[a.asset]?.skp?.file).map((a) => a.id), walls: Object.keys(W).length };
+  return { version: 3, walls, floors, assets, missing: p.assets.filter((a) => !lib[a.asset]?.skp?.file).map((a) => a.id) };
 }
 
-module.exports = { PLAN_SCHEMA, normalize, check, toLisp, toDxf, toPng, toSkp, wallSegments, assetFootprint };
+module.exports = { PLAN_SCHEMA, normalize, check, toLisp, toDxf, toPng, toSkp, wallSegments, assetFootprint, endExt, snapWalls };

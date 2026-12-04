@@ -1,21 +1,37 @@
 // فهم الكلام بـ Groq: whisper-large-v3-turbo، عربي، ومعاه قاموس مصطلحات الشغل.
-// الصوت بيوصل webm صغير (أو ogg من تليجرام) ويتبعت على طول.
+// الصوت بيوصل webm صغير (أو ogg من تليجرام) ويتبعت على طول، واسم الملف بيطابق نوعه.
 const URL = process.env.IBTKAR_GROQ_URL || 'https://api.groq.com/openai/v1/audio/transcriptions';
 const MODEL = 'whisper-large-v3-turbo';
-const PROMPT = 'أوتوكاد، سكتش أب، شوب دروينج، مقايسة، حصر كميات، جيبسون بورد، محارة، سيراميك، بلان، كاد، موديلينج، AutoCAD, SketchUp, BOQ, 3D, render, layout';
+const PROMPT = 'ابتكار، بوسي، كيرو، مهرة، كريم، سارة، محمود، أوتوكاد، سكتش أب، شوب دروينج، مقايسة، حصر كميات، جيبسون بورد، بيت نور، محارة، نقاشة، سيراميك، بورسلين، رخام كرارة، ألوميتال، شاترز، تكييف كونسيلد، مطبخ، دريسنج، ريسبشن، ماستر، حمام، بلان، كاد، موديلينج، AutoCAD, SketchUp, BOQ, 3D, render, layout, DWG, SKP, PDF';
+const EXT = { 'audio/webm': 'webm', 'audio/ogg': 'ogg', 'audio/wav': 'wav', 'audio/x-wav': 'wav', 'audio/mpeg': 'mp3', 'audio/mp4': 'm4a' };
+// اسم الملف لازم يطابق نوعه، وإلا Groq ممكن يرفضه أو يفهمه غلط
+const fileName = (mime) => `voice.${EXT[String(mime || '').split(';')[0].trim().toLowerCase()] || 'webm'}`;
+const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 
-async function transcribe(buf, { key, mime = 'audio/webm', name = 'voice.webm', prompt = PROMPT } = {}) {
+async function transcribe(buf, { key, mime = 'audio/webm', prompt = PROMPT } = {}) {
   if (!key) throw Object.assign(new Error('مفتاح Groq مش متحط. حطه في الإعدادات ⚙️ أو في ملف .env.'), { code: 'NO_KEY' });
   const { net } = require('electron');
-  const fd = new FormData();
-  fd.append('file', new Blob([buf], { type: mime }), name);
-  fd.append('model', MODEL);
-  fd.append('language', 'ar');
-  fd.append('prompt', prompt);
-  fd.append('response_format', 'json');
-  fd.append('temperature', '0');
+  const type = String(mime || 'audio/webm').split(';')[0].trim();
+  const once = async () => {
+    const fd = new FormData();
+    fd.append('file', new Blob([buf], { type }), fileName(type));
+    fd.append('model', MODEL);
+    fd.append('language', 'ar');
+    fd.append('prompt', prompt);
+    fd.append('response_format', 'json');
+    fd.append('temperature', '0');
+    return net.fetch(URL, { method: 'POST', headers: { Authorization: `Bearer ${key}` }, body: fd });
+  };
   const t0 = Date.now();
-  const res = await net.fetch(URL, { method: 'POST', headers: { Authorization: `Bearer ${key}` }, body: fd });
+  let res;
+  // محاولة واحدة زيادة بعد 800ms لو النت قطع أو Groq رجّع 5xx
+  try {
+    res = await once();
+    if (res.status >= 500) { await sleep(800); res = await once(); }
+  } catch {
+    await sleep(800);
+    res = await once();
+  }
   const ms = Date.now() - t0;
   if (res.status === 401 || res.status === 403) throw Object.assign(new Error('مفتاح Groq غلط.'), { code: 'AUTH' });
   if (res.status === 429) throw new Error('Groq: وصلت للحد المسموح دلوقتي، استنى دقيقة.');
@@ -49,4 +65,4 @@ function wav(pcm, rate = 16000) {
   return buf;
 }
 
-module.exports = { transcribe, readEnv, wav, MODEL, PROMPT };
+module.exports = { transcribe, readEnv, wav, fileName, MODEL, PROMPT };

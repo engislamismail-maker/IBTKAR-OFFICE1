@@ -32,6 +32,46 @@ function Retry([scriptblock]$Block) {
   throw 'BUSY'
 }
 
+# ملف النتيجة: UTF-8 (أوتوكاد 2021+ بيكتب بيه)، ولو البايتات مش UTF-8 سليمة (نسخة قديمة كتبت ANSI) نقراه بالـ ANSI
+function Read-Result([string]$f) {
+  $bytes = [IO.File]::ReadAllBytes($f)
+  $start = 0; if ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF) { $start = 3 }
+  try { return (New-Object System.Text.UTF8Encoding($false, $true)).GetString($bytes, $start, $bytes.Length - $start) }
+  catch { return [Text.Encoding]::Default.GetString($bytes) }
+}
+
+# صورة نضيفة للرسمة نفسها: بلوت لملف PNG (PublishToWeb PNG.pc3) على Extents، من غير الريبون ومن غير مشكلة الشاشة السودا
+function Plot-Png($doc, [string]$file, [int]$maxW) {
+  $lay = Retry { $doc.ModelSpace.Layout }
+  $old = @{ cfg = [string]$lay.ConfigName; media = [string]$lay.CanonicalMediaName; type = [int]$lay.PlotType; std = [bool]$lay.UseStandardScale; center = [bool]$lay.CenterPlot; rot = [int]$lay.PlotRotation }
+  $bg = $doc.GetVariable('BACKGROUNDPLOT')
+  try {
+    $doc.SetVariable('BACKGROUNDPLOT', 0)
+    Retry { $lay.ConfigName = 'PublishToWeb PNG.pc3' } | Out-Null
+    Retry { $lay.RefreshPlotDeviceInfo() } | Out-Null
+    # أكبر مقاس بالبكسل مش أكبر من maxW*1.6
+    $best = $null; $bestW = 0
+    foreach ($m in @($lay.GetCanonicalMediaNames())) {
+      if ([string]$m -match '(\d+)\.00?_x_(\d+)') { $w = [int]$Matches[1]; if ($w -le [Math]::Max(1600, $maxW * 1.6) -and $w -gt $bestW) { $best = $m; $bestW = $w } }
+    }
+    if ($best) { $lay.CanonicalMediaName = $best }
+    $lay.PlotType = 1          # acExtents
+    $lay.UseStandardScale = $true
+    $lay.StandardScale = 0     # acScaleToFit
+    $lay.CenterPlot = $true
+    $lay.PlotRotation = 0
+    if (Test-Path $file) { Remove-Item $file -Force }
+    $ok = Retry { $doc.Plot.PlotToFile($file, 'PublishToWeb PNG.pc3') }
+    $t0 = Get-Date
+    while (-not (Test-Path $file) -and ((Get-Date) - $t0).TotalSeconds -lt 20) { Start-Sleep -Milliseconds 200 }
+    return (Test-Path $file)
+  } catch { return $false }
+  finally {
+    try { $lay.ConfigName = $old.cfg; if ($old.media) { $lay.CanonicalMediaName = $old.media }; $lay.PlotType = $old.type; $lay.UseStandardScale = $old.std; $lay.CenterPlot = $old.center; $lay.PlotRotation = $old.rot } catch { }
+    try { $doc.SetVariable('BACKGROUNDPLOT', $bg) } catch { }
+  }
+}
+
 function Load-Capture {
   Add-Type -ReferencedAssemblies System.Drawing -TypeDefinition @"
 using System; using System.Runtime.InteropServices; using System.Drawing;
@@ -48,6 +88,13 @@ public class IbkWin {
   Bitmap bmp = new Bitmap(w, hh);
   using (Graphics g = Graphics.FromImage(bmp)) { IntPtr dc = g.GetHdc(); PrintWindow(h, dc, 2); g.ReleaseHdc(dc); }
   return bmp;
+  }
+  // نسبة البكسلات السودا تقريبًا (لو الـ viewport اتصور أسود بسبب DirectX)
+  public static double DarkRatio(Bitmap b) {
+    int n = 0, dark = 0;
+    for (int y = b.Height / 5; y < b.Height * 4 / 5; y += 7)
+      for (int x = b.Width / 5; x < b.Width * 4 / 5; x += 7) { Color c = b.GetPixel(x, y); n++; if (c.R + c.G + c.B < 30) dark++; }
+    return n == 0 ? 1 : (double)dark / n;
   }
 }
 "@
@@ -145,7 +192,7 @@ try {
     $wrap = "(progn (vl-load-com) (setq *ibk-echo* (getvar `"CMDECHO`")) (setvar `"CMDECHO`" 0) (command `"_.UNDO`" `"_BE`") " +
       "(setq *ibk-r* (vl-catch-all-apply (function (lambda () $code)))) " +
       "(repeat 4 (if (> (getvar `"CMDACTIVE`") 0) (command `"`"))) (command `"_.UNDO`" `"_E`") (setvar `"CMDECHO`" *ibk-echo*) " +
-      "(setq *ibk-f* (open `"$rf`" `"w`")) " +
+      "(setq *ibk-f* (vl-catch-all-apply (function open) (list `"$rf`" `"w`" `"utf8`"))) (if (vl-catch-all-error-p *ibk-f*) (setq *ibk-f* (open `"$rf`" `"w`"))) " +
       "(if (vl-catch-all-error-p *ibk-r*) (princ (strcat `"ERROR: `" (vl-catch-all-error-message *ibk-r*)) *ibk-f*) (prin1 *ibk-r* *ibk-f*)) " +
       "(close *ibk-f*) (princ))"
     Retry { $doc.SendCommand($wrap + "`r") } | Out-Null
@@ -155,7 +202,7 @@ try {
       Start-Sleep -Milliseconds 150
     }
     Start-Sleep -Milliseconds 100
-    $res = [IO.File]::ReadAllText($OutFile, [Text.Encoding]::Default)
+    $res = Read-Result $OutFile
     if ($res.StartsWith('ERROR: ')) { Say @{ ok = $false; error = $res.Substring(7) } } else { Say @{ ok = $true; result = $res } }
     exit 0
   }
@@ -163,15 +210,23 @@ try {
   if ($Op -eq 'shot') {
     if ($Zoom -eq 1) { Retry { $acad.ZoomExtents() } | Out-Null; Start-Sleep -Milliseconds 500 }
     Load-Capture
+    # ١) الأحسن: بلوت PNG نضيف للرسمة
+    if (Plot-Png $doc $OutFile $MaxW) {
+      $img = [System.Drawing.Image]::FromFile($OutFile); $w = $img.Width; $h = $img.Height; $img.Dispose()
+      Say @{ ok = $true; path = $OutFile; w = $w; h = $h; mode = 'plot' }
+      exit 0
+    }
+    # ٢) احتياطي: صورة الشباك، ولو طلعت سودا بنقول كده علشان البرنامج يستخدم صورة البلان المحسوبة
     $hwnd = [IntPtr][long](Retry { $acad.HWND })
     $bmp = [IbkWin]::Capture($hwnd)
+    $dark = [IbkWin]::DarkRatio($bmp)
     if ($bmp.Width -gt $MaxW) {
       $h2 = [int]($bmp.Height * $MaxW / $bmp.Width)
       $small = New-Object System.Drawing.Bitmap($bmp, $MaxW, $h2)
       $bmp.Dispose(); $bmp = $small
     }
     $bmp.Save($OutFile, [System.Drawing.Imaging.ImageFormat]::Png)
-    Say @{ ok = $true; path = $OutFile; w = $bmp.Width; h = $bmp.Height }
+    Say @{ ok = $true; path = $OutFile; w = $bmp.Width; h = $bmp.Height; mode = 'window'; black = ($dark -gt 0.9) }
     $bmp.Dispose()
     exit 0
   }

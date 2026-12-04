@@ -704,3 +704,6 @@ h3.sec { font-size: 14px; color: var(--red); margin: 14px 0 6px; }
 .sup-stars span { cursor: pointer; color: #8886; font-size: 17px; }
 .sup-stars span.on { color: #f5b400; }
 .sup-why { background: #f5b40022; border-radius: 6px; padding: 4px 6px; }
+
+/* الإملاء اليدوي: شريط مستوى الصوت جوه الزرار + التايمر في النص */
+.mic.rec { animation: none; background: linear-gradient(90deg, #ff6b6b 0 calc(var(--lvl, 0) * 100%), #c73a3a calc(var(--lvl, 0) * 100%) 100%); color: #fff; font-variant-numeric: tabular-nums; }

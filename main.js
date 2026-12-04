@@ -69,7 +69,7 @@ function setTgToken(token, charId) {
   else t.tokenPlain = token;
 }
 
-// ===== فهم الكلام: Azure (مصري) لو إسلام حط المفتاح، وإلا Whisper على الجهاز =====
+// ===== فهم الكلام: Groq whisper-large-v3-turbo (المفتاح من الإعدادات أو .env) =====
 // ===== فهم الكلام: Groq whisper-large-v3-turbo بس =====
 // المفتاح: من الإعدادات (متشفر)، أو GROQ_API_KEY في ملف .env جنب بيانات البرنامج أو جنب الـ exe
 function getGroqKey() {
@@ -89,9 +89,11 @@ function setGroqKey(k) {
   if (!k) return;
   if (safeStorage.isEncryptionAvailable()) s.groqKeyEnc = safeStorage.encryptString(k).toString('base64'); else s.groqKeyPlain = k;
 }
-const groqPrompt = () => String(store.data.settings.sttPrompt || '').trim() || groqStt.PROMPT;
-async function stt(buf, mime = 'audio/webm', name = 'voice.webm') {
-  return groqStt.transcribe(buf, { key: getGroqKey(), mime, name, prompt: groqPrompt() });
+const OLD_STT_PROMPT = 'أوتوكاد، سكتش أب، شوب دروينج، مقايسة، حصر كميات، جيبسون بورد، محارة، سيراميك، بلان، كاد، موديلينج، AutoCAD, SketchUp, BOQ, 3D, render, layout';
+// لو المحفوظ هو القاموس القديم بالظبط، نستخدم الجديد الأكبر
+const groqPrompt = () => { const p = String(store.data.settings.sttPrompt || '').trim(); return p && p !== OLD_STT_PROMPT ? p : groqStt.PROMPT; };
+async function stt(buf, mime = 'audio/webm') {
+  return groqStt.transcribe(buf, { key: getGroqKey(), mime, prompt: groqPrompt() });
 }
 
 
@@ -2137,7 +2139,7 @@ function registerIpc() {
     if (s.waSignOn !== undefined) cur.waSignOn = !!s.waSignOn;
     if (s.groqKey) setGroqKey(String(s.groqKey).trim());
     if (s.clearGroq) setGroqKey('');
-    if (s.sttPrompt !== undefined) cur.sttPrompt = String(s.sttPrompt).trim().slice(0, 800);
+    if (s.sttPrompt !== undefined) cur.sttPrompt = String(s.sttPrompt).trim().slice(0, 1200);
     if (['slow', 'mid1', 'mid2', 'fast'].includes(s.defaultSpeed)) cur.defaultSpeed = s.defaultSpeed;
     if (s.nightStart !== undefined && !isNaN(+s.nightStart)) cur.nightStart = Math.max(0, Math.min(23, +s.nightStart));
     if (s.nightEnd !== undefined && !isNaN(+s.nightEnd)) cur.nightEnd = Math.max(0, Math.min(23, +s.nightEnd));
@@ -2213,13 +2215,11 @@ function registerIpc() {
   // المايك اتداس أو المكالمة اتفتحت: نجهّز فهم الكلام وإسلام لسه بيتكلم
   ipcMain.handle('voice:prepare', () => true);
 
-  // تجربة Azure بثانية سكوت + نغمة: لو المفتاح والمنطقة صح بيرجع Success أو NoMatch
-
   ipcMain.handle('voice:transcribe', async (_e, audio) => {
     try {
       const buf = Buffer.from(audio?.data || audio || []);
       if (buf.length < 1500) return { ok: false, error: 'التسجيل قصير قوي، اتكلم تاني.' };
-      const r = await stt(buf, audio?.mime || 'audio/webm', 'voice.webm');
+      const r = await stt(buf, audio?.mime || 'audio/webm');
       return { ok: true, text: r.text, ms: r.ms, device: 'groq' };
     } catch (err) {
       const net = /fetch failed|ENOTFOUND|ECONN|network|getaddrinfo|ERR_INTERNET/i.test(String(err.message));
@@ -2232,7 +2232,7 @@ function registerIpc() {
     if (!k) return { ok: false, error: 'حط المفتاح الأول.' };
     // ثانية صوت (wav) للتجربة
     const pcm = new Float32Array(16000); for (let i = 0; i < pcm.length; i++) pcm[i] = 0.05 * Math.sin(i / 8);
-    try { const r = await groqStt.transcribe(groqStt.wav(pcm), { key: k, mime: 'audio/wav', name: 't.wav' }); return { ok: true, ms: r.ms }; } catch (e) { return { ok: false, error: e.message }; }
+    try { const r = await groqStt.transcribe(groqStt.wav(pcm), { key: k, mime: 'audio/wav' }); return { ok: true, ms: r.ms }; } catch (e) { return { ok: false, error: e.message }; }
   });
 
   ipcMain.handle('brief:make', async () => ({ ok: true, text: await makeMorningBrief({ manual: true }) }));
@@ -2290,6 +2290,14 @@ app.whenReady().then(() => {
       if (!st.ok) throw new Error(`acad status: ${st.error}`);
       const cap = await b.acad.captest();
       if (process.platform === 'win32' && !cap.captest) throw new Error(`screen capture: ${cap.error}`);
+      // مولّدات البلان: ليسب أقواسه سليمة، و DXF و PNG و داتا السكتش اب
+      const planLib = require(path.join(cadRuntime(), 'plan.js'));
+      const sample = { name: 'selftest', walls: [{ id: 'W1', a: [0, 0], b: [4000, 0], thickness: 250 }, { id: 'W2', a: [4008, 5], b: [4000, 3000], thickness: 250 }, { id: 'W3', a: [4000, 3000], b: [0, 3000], thickness: 250 }, { id: 'W4', a: [0, 3000], b: [0, 0], thickness: 250 }], openings: [{ id: 'D1', type: 'door', wall: 'W1', offset: 300, width: 900 }, { id: 'N1', type: 'window', wall: 'W3', offset: 1000, width: 1200 }], rooms: [{ id: 'R1', name: 'ريسبشن', polygon: [[125, 125], [3875, 125], [3875, 2875], [125, 2875]] }] };
+      const chk = planLib.check(sample, {});
+      if (!chk.ok || chk.snapped.length !== 1) throw new Error(`plan check: ${JSON.stringify(chk)}`);
+      const lsp = planLib.toLisp(sample, {});
+      if (!b.parensOk(b.stripLisp(lsp)) || !lsp.includes('IBK-AR') || !lsp.includes('ibk:dim') || !lsp.includes('ibk:hatch')) throw new Error('plan lisp');
+      if (!planLib.toDxf(sample, {}).includes('IBK-AR') || planLib.toPng(sample, {}).length < 1000 || planLib.toSkp(sample, {}).walls.length !== 4) throw new Error('plan dxf/png/skp');
       const { spawn } = require('child_process');
       const srv = spawn(process.execPath, [path.join(cadRuntime(), 'mcp-server.js')], { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', ...cadEnv() }, stdio: ['pipe', 'pipe', 'pipe'] });
       const got = [];
@@ -2309,7 +2317,7 @@ app.whenReady().then(() => {
       await done;
       srv.kill();
       const tools = got[1].result.tools.map((x) => x.name).join(',');
-      fs.writeFileSync(out, `OK acad=${JSON.stringify(st)} cap=${JSON.stringify(cap)} tools=${tools} status=${got[2].result.content[0].text.replace(/\s+/g, ' ')}`);
+      fs.writeFileSync(out, `OK plan=ok acad=${JSON.stringify(st)} cap=${JSON.stringify(cap)} tools=${tools} status=${got[2].result.content[0].text.replace(/\s+/g, ' ')}`);
       app.exit(0);
     })().catch((e) => { fs.writeFileSync(out, `FAIL ${e.stack || e}`); app.exit(1); });
     return;
@@ -2341,7 +2349,7 @@ app.whenReady().then(() => {
     getToken: getTgToken,
     log: (t) => store.addActivity('boussy', t),
     onText: (text) => telegramText(text),
-    onVoice: async (buf) => (await stt(buf, 'audio/ogg', 'voice.ogg')).text,
+    onVoice: async (buf) => (await stt(buf, 'audio/ogg')).text,
     onFile: async (p, name, caption) => {
       if (isSupCaption(caption)) return supplierFromImage(p, caption, 'telegram');
       const f = library.add(p, { category: 'other', note: caption || 'اتبعت من تليجرام' });
@@ -2366,7 +2374,7 @@ app.whenReady().then(() => {
       trustChat: () => store.data.telegram?.chatId || null,
       log: (t) => store.addActivity(id, t),
       onText: (text) => telegramText(text, id),
-      onVoice: async (buf) => (await stt(buf, 'audio/ogg', 'voice.ogg')).text,
+      onVoice: async (buf) => (await stt(buf, 'audio/ogg')).text,
       onFile: async (p, name, caption) => {
         library.add(p, { category: 'other', note: caption || `اتبعت لـ${c?.name || id} من تليجرام` });
         send('library:changed', {});

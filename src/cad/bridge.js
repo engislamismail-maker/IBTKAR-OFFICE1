@@ -157,6 +157,8 @@ const skp = {
   ruby: (code, label) => skpJob({ op: 'ruby', code: String(code || ''), label: label ? `كريم: ${label}` : 'كريم - مكتب ابتكار' }),
   shot: (zoom, view) => skpJob({ op: 'shot', zoom: !!zoom, view, maxW: 1400, path: path.join(SHOTS, `skp-${stamp()}.png`) }, 60),
   plan: async (data) => {
+    const a = skpAlive();
+    if (a && Number(a.bridge || 0) < 3) return { ok: false, error: 'إضافة السكتش اب قديمة (النسخة الجديدة بتعمل حيطان مقفولة وأبواب وشبابيك). اقفل السكتش اب وافتحه تاني علشان تتحمّل.' };
     const r = await skpJob({ op: 'plan', data }, 300);
     if (r.ok && !String(r.result || '').startsWith('{')) return { ok: false, error: 'إضافة السكتش اب قديمة. اقفل السكتش اب وافتحه تاني علشان النسخة الجديدة تشتغل.' };
     return r.ok ? { ok: true, result: JSON.parse(r.result) } : r;

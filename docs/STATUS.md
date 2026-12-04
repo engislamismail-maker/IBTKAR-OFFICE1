@@ -90,7 +90,14 @@ An Electron 38 Windows app: a virtual office of AI employees on his always-on PC
 - `_shared/suppliers.md` is rewritten on every change; Kareem/Sarah/Boussy/Mahmoud/Mo get a context line pointing to it.
 - Not tested with real Telegram/real screenshots yet.
 
-## Approved next: 0.22 (was "0.21")
+## 0.22 (Dec 4): Islam's audit fixes
+- Voice: dictation 🎤 is manual start/stop (max 3 min, live timer + level bar); call mode keeps VAD with 2200 ms silence and a rolling-minimum noise floor (no 350 ms calibration). Groq: bigger default prompt (team names + finishing vocab; old saved default auto-upgrades), 1 retry after 800 ms on 5xx/network, filename matches mime. voiceChat uses light `buildVoiceSystem()`.
+- CAD: autocad.ps1 `shot` plots a clean PNG (PublishToWeb PNG.pc3, extents) and falls back to window capture with black detection (MCP then returns the 2D plan preview); LISP result file written/read as UTF-8 (ANSI fallback). plan.js: endpoint auto-snap ≤15 mm (end-to-end and T), near-orthogonal warnings (88–92°), rooms must lie inside walls / not inside wall bodies, flush corners by mating wall half-thickness (thicker wall wins), IBK-WALL-HATCH solid hatch, real DIMALIGNED dims (outer extents + each room W×L, mm), 40 mm door leaf rectangles, double-line windows, IBK-AR Arial style for TEXT/MTEXT (room name + size/area). SketchUp bridge v3: one solid per wall with openings cut through, 20 mm floor slabs (z −20..0), materials, 3D door frame + leaf at 35°, aluminium window frame + glass, camera framed from plan bounds. Old bridge (<3) is refused with "restart SketchUp".
+- Kareem chat rules + bio now describe the JSON-plan flow; autocad_lisp/sketchup_ruby removed from mcp-server.js.
+- buildSystem status lines updated (WhatsApp live via approval; social/email future). store.js: fsync + rename with retry, daily backups/office-data-YYYY-MM-DD.json (keep 7), auto-recovery from latest backup if main file is corrupt. scripts/test-voice.js deleted.
+- Not verified on real AutoCAD/SketchUp yet (plot config, hatch, dims, Arabic shaping, Ruby geometry).
+
+## Approved next: 0.23 (was "0.22")
 9. Supplier sites list in Settings + daily morning price update by Boussy & Mahmoud into a growing materials DB (start from /mnt/project-files/boq-methods/supplier-prices.json; bnaia API best).
 10. Calendar notes/deadlines with date+time for a specific person.
 11. BOQ: new project/calc saved; quote includes material specs (ceramic type, pipes...) built together with Islam.
