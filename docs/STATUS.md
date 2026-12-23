@@ -1,4 +1,4 @@
-# Ibtkar Office: status and handoff (v0.26.0, Dec 23 2026)
+# Ibtkar Office: status and handoff (v0.27.0, Dec 23 2026)
 
 Read this first. It's enough for small fixes, so you don't need to re-read the whole codebase.
 
@@ -134,7 +134,15 @@ Islam saw `503 high demand` on the Gemini test. Model IDs re-checked on ai.googl
 **Mic** (audit section 0): Groq 30 s limit covering the body, Gemini STT 25 s with no fallback chain (Groq is the fallback), 75 s renderer limit; `mic` state machine by element id (re-render safe, red pill when its button is not visible, text goes to the clipboard if the screen changed); recorder cleanup on error/unplug; `call.gen` so an old call cannot touch a new one; hang-up while connecting no longer starts a classic call; `logs/voice.log` (timings and errors, no speech text). The audit's "20 s silence watchdog" was NOT used (Gemini Live is silent while the user is quiet); a stuck send buffer closes the call instead.
 NOT tested: real GPU speed on Islam's PC, a real microphone, real Gemini Live.
 
-## Approved next: 0.27 (was "0.26")
+## 0.27.0 (Dec 23): learning from Islam's notes + daily site report
+- **Task notes:** the feedback branch of `taskPrompt` asks the employee to call `save_rule` only when the note is a general way of working. `brain.ruleSource[charId]='feedback'` during that run tags the rule's `from`. `save_rule` skips duplicates.
+- **Hand edits:** `src/learn.js` queues before/after pairs (`store.data.learnQueue`) from outbox sends, WhatsApp assistant drafts (`learnWaDraft`), Instagram captions and site reports. The scheduler digests them once a day after `workEnd`, one low-effort call per employee, only if something is queued. A failed call keeps the queue.
+- Rules show in the work guide with a 💡 badge (`paneRules`), editable and deletable.
+- **Site report:** `src/site-reports.js` (data `siteReports`, `match()` for project names), `renderer/views/site-report.js`, IPC `site:*`. Kareem organises the notes and must not invent facts. One open draft per project per day; new notes join it and keep Islam's edits. Approved reports are locked. PDF has the logo and that day's project photos (max 8).
+- **Telegram:** `#موقع <project> <notes>` on any of the bots; a photo with the same hashtag goes to the project's photos. An unclear project name makes the bot ask. Nothing goes to the client by itself.
+- Tested with a fake Claude CLI and a fake Telegram server. Not tested: the quality of the real model's rules/reports, a real Telegram bot, Telegram voice notes.
+
+## Approved next: 0.28 (was "0.27")
 (Item 10 "calendar deadlines per person" is covered by 0.25's unified calendar.)
 9. Supplier sites list in Settings + daily morning price update by Boussy & Mahmoud into a growing materials DB (start from /mnt/project-files/boq-methods/supplier-prices.json; bnaia API best).
 10. Calendar notes/deadlines with date+time for a specific person.

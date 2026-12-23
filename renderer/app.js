@@ -989,10 +989,10 @@ async function sendChat(c, { quiet = false } = {}) {
 function paneRules(c, pane) {
   const rules = c.state.rules;
   pane.innerHTML = `
-    <p class="hint">دي القواعد اللي ${esc(c.name)} حافظها عن طريقتك وبيطبقها على طول. بتتحفظ لوحدها لما تقوله "بعد كده اعمل كذا"، وتقدر تضيف أو تعدل أو تمسح بإيدك.</p>
+    <p class="hint">دي القواعد اللي ${esc(c.name)} حافظها عن طريقتك وبيطبقها على طول. بتتحفظ لوحدها لما تقوله "بعد كده اعمل كذا"، ومن ملاحظاتك على شغله وتعديلاتك على مسوداته، وتقدر تضيف أو تعدل أو تمسح بإيدك.</p>
     ${rules.length ? rules.map((r, i) => `
       <div class="card rule" data-rule="${r.id}">
-        <span class="n">${i + 1}.</span><span class="t">${esc(r.text)}</span>
+        <span class="n">${i + 1}.</span><span class="t">${esc(r.text)}${r.from === 'feedback' || r.from === 'edits' ? ` <small class="muted">💡 ${r.from === 'feedback' ? 'اتعلمها من ملاحظاتك' : 'اتعلمها من تعديلاتك'}</small>` : ''}</span>
         <button class="btn ghost small" data-act="edit">تعديل</button>
         <button class="btn ghost small" data-act="del">مسح</button>
       </div>`).join('') : '<div class="empty">لسه مفيش قواعد محفوظة.</div>'}
@@ -1572,6 +1572,7 @@ function projectDetail(id) {
     ${p.notes ? `<p class="hint" style="white-space:pre-line">${esc(p.notes)}</p>` : ''}
     ${planHtml(p)}
     <div id="pExtras"><p class="muted">بيحمّل المواعيد والحسبات والعروض...</p></div>
+    <div id="pSite"></div>
     <h3 class="sec">الصور (${p.photos.length})</h3>
     <div class="pphotos">${photos || '<p class="muted">لسه مفيش صور.</p>'}</div>
     <h3 class="sec">اللي حصل</h3>
@@ -1595,6 +1596,7 @@ function projectDetail(id) {
   document.querySelectorAll('[data-rm]').forEach((b) => b.addEventListener('click', () => upd(office.projectsRemovePhoto({ id, path: b.dataset.rm }))));
   wirePlan(p, upd);
   projectExtrasFill(p);
+  siteReportsFill(p);
 }
 
 // ===== خطة العمل في صفحة المشروع =====

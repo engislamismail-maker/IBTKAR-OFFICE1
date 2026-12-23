@@ -348,6 +348,7 @@ class Brain {
     this.getClaudeCli = getClaudeCli; // () => { cmd, args, env } | null
     this.chars = Object.fromEntries(characters.map((c) => [c.id, c]));
     this.onToolEvent = onToolEvent; // (event) => void
+    this.ruleSource = {}; // charId -> القاعدة جاية منين (أثناء تعديل تاسك)
   }
 
   ctxLines(charId) {
@@ -567,7 +568,10 @@ class Brain {
       if (tu.name === 'save_rule') {
         const rule = String(input.rule || '').trim();
         if (!rule) throw new Error('القاعدة فاضية');
-        state.rules.push({ id: `r${Date.now()}${Math.random().toString(36).slice(2, 6)}`, text: rule, at: Date.now() });
+        const same = (t) => String(t).replace(/[\s.،,؛!]+/g, ' ').trim();
+        if (state.rules.some((r) => same(r.text) === same(rule))) return { type: 'tool_result', tool_use_id: tu.id, content: 'القاعدة دي محفوظة عندك من قبل كده.' };
+        // from: feedback = من ملاحظاته على تاسك، edits = من تعديله بإيده على مسودة
+        state.rules.push({ id: `r${Date.now()}${Math.random().toString(36).slice(2, 6)}`, text: rule, at: Date.now(), from: tu.from || this.ruleSource[charId] || 'chat' });
         this.store.save();
         const ev = { type: 'rule', charId, rule };
         events.push(ev);
@@ -1034,6 +1038,7 @@ class Brain {
       lines.push('', '--- ملاحظات إسلام عليها ---');
       task.feedback.forEach((f, i) => lines.push(`${i + 1}. ${f.text}`));
       lines.push('', 'عدّل الشغل بناءً على الملاحظات وسلّم النسخة الجديدة كاملة.');
+      lines.push('', `اتعلم من آخر ملاحظة ("${String(task.feedback[task.feedback.length - 1].text).slice(0, 600)}"): لو بتبين طريقة أو تفضيل ينفع تطبقه في شغلك الجاي كله، احفظه قاعدة قصيرة (save_rule أو save_rules حسب اللي متاح عندك) حتى لو إسلام ما قالش "بعد كده". لو تصحيح للشغلة دي بس (اسم، رقم، ميعاد، معلومة عن عميل) ما تحفظش حاجة. وما تكررش قاعدة موجودة في دليل شغلك.`);
     } else {
       lines.push('', 'نفّذ التاسك وسلّم النتيجة جاهزة لمراجعة إسلام. في الآخر اكتب ملاحظاتك أو أسئلتك لو فيه.');
     }

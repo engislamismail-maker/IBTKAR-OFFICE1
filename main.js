@@ -18,6 +18,8 @@ const { Tts } = require('./src/tts');
 const { WhatsApp } = require('./src/whatsapp');
 const { EmbedView } = require('./src/embed');
 const recur = require('./src/recur');
+const { Learn } = require('./src/learn');
+const { SiteReports } = require('./src/site-reports');
 const { Social, MEDIA: SOCIAL_MEDIA } = require('./src/social');
 const pcapps = require('./src/pcapps');
 const groqStt = require('./src/groq-stt');
@@ -31,6 +33,7 @@ const tts = new Tts();
 let library;
 let quotes;
 let projects;
+let siteReports; let learn;
 let accounts;
 let boq;
 let suppliers;
@@ -589,6 +592,7 @@ async function runTask(task) {
   task.updatedAt = Date.now();
   send('tasks:changed', task);
   send('char:busy', { charId: task.charId, busy: true, label: task.title });
+  if (task.result && task.feedback?.length) brain.ruleSource[task.charId] = 'feedback';
   try {
     let text;
     if (useAgent(task.charId)) {
@@ -606,7 +610,7 @@ async function runTask(task) {
     task.status = 'error';
     task.error = friendlyError(err);
     store.addActivity(task.charId, `اتعطل في "${task.title}"`);
-  }
+  } finally { delete brain.ruleSource[task.charId]; }
   task.updatedAt = Date.now();
   store.save();
   send('tasks:changed', task);
@@ -765,8 +769,63 @@ async function supplierSearchTelegram(q) {
   }
 }
 
+// ===== 📝 تقرير الموقع =====
+const SITE_RE = /^\s*(?:#\s*موقع|\/site|تقرير\s+(?:ال)?موقع)(?=\s|[:،,.]|$)/;
+async function writeSiteReport(r) {
+  send('char:busy', { charId: 'kareem', busy: true, label: 'بيكتب تقرير الموقع' });
+  try {
+    await siteReports.write(brain, r);
+    store.addActivity('kareem', `جهّز مسودة تقرير موقع ${projects.get(r.projectId).name}`);
+    return { ok: true, report: r };
+  } catch (err) {
+    return { ok: false, error: friendlyError(err), report: r };
+  } finally {
+    send('char:busy', { charId: 'kareem', busy: false });
+    send('projects:changed', { id: r.projectId });
+  }
+}
+const siteAsk = () => {
+  const names = projects.list().filter((p) => !p.done).map((p) => `- ${p.name}`);
+  return names.length ? `مش عارف تقصد أنهي مشروع. اكتب #موقع وبعدها اسم المشروع زي ما هو:\n${names.join('\n')}` : 'مفيش مشاريع شغالة في البرنامج. افتح المشروع الأول من شاشة المشاريع.';
+};
+async function siteTelegram(text) {
+  const body = text.replace(SITE_RE, '').replace(/^[\s:،,.]+/, '');
+  const p = siteReports.match(body);
+  if (!p) return siteAsk();
+  if (body.trim().length <= p.name.length + 2) return `تمام، ${p.name}. ابعت #موقع واسم المشروع وبعدهم ملاحظاتك في نفس الرسالة.`;
+  const r = await writeSiteReport(siteReports.addNotes(p.id, body, 'telegram'));
+  if (!r.ok) return `ملاحظاتك على ${p.name} اتحفظت، بس ما اترتبتش دلوقتي: ${r.error}`;
+  return `📝 مسودة تقرير موقع ${p.name}\n\n${siteReports.text(r.report)}\n\nراجعها واعتمدها من صفحة المشروع. ولو عايز تضيف حاجة ابعت #موقع تاني.`;
+}
+function sitePhoto(file, caption) {
+  const cap = String(caption).replace(SITE_RE, '').replace(/^[\s:،,.]+/, '').trim();
+  const p = siteReports.match(cap);
+  if (!p) return siteAsk();
+  projects.addPhotos(p.id, [file], cap === p.name ? '' : cap);
+  send('projects:changed', { id: p.id });
+  return `📷 الصورة دخلت مشروع ${p.name}`;
+}
+const isSitePhoto = (file, caption) => SITE_RE.test(String(caption || '')) && /\.(jpe?g|png|webp)$/i.test(file);
+async function htmlToPdf(html, out) {
+  const tmp = `${out}.html`;
+  fs.writeFileSync(tmp, html, 'utf8');
+  const w = new BrowserWindow({ show: false, webPreferences: { sandbox: true, javascript: false } });
+  try {
+    await w.loadFile(tmp);
+    fs.writeFileSync(out, await w.webContents.printToPDF({ pageSize: 'A4', printBackground: true, margins: { marginType: 'none' }, preferCSSPageSize: true }));
+  } finally { w.destroy(); fs.rm(tmp, { force: true }, () => {}); }
+}
+// صور الموبايل كبيرة: بنصغرها علشان الـ PDF ينفع يتبعت
+function smallImage(file) {
+  const { nativeImage } = require('electron');
+  const im = nativeImage.createFromPath(file);
+  if (im.isEmpty()) return require('url').pathToFileURL(file).href;
+  return `data:image/jpeg;base64,${(im.getSize().width > 1000 ? im.resize({ width: 1000 }) : im).toJPEG(78).toString('base64')}`;
+}
+
 async function telegramText(text, forceId) {
   const t = text.replace(/^\/start\s*/, '').trim();
+  if (SITE_RE.test(t)) return siteTelegram(t);
   if (forceId) return charTelegram(forceId, t);
   const sq = t.match(/^(?:#مورد|\/مورد|\/supplier|مورد:)\s*(.*)$/s);
   if (sq) return supplierSearchTelegram(sq[1].trim());
@@ -1116,6 +1175,12 @@ function startScheduler() {
       try { autoMarketing(now); } catch (err) { store.addActivity('kiro', `البوست اليومي ما اتعملش: ${friendlyError(err)}`); }
     }
     if (now.getHours() >= workEnd && now.getHours() < 23) {
+      if (learn.queue.length && store.data.learnDay !== dayStr(now)) {
+        runJob('learn', async () => {
+          await learn.digest(brain, CHARACTERS.filter((c) => c.real).map((c) => c.id));
+          store.data.learnDay = dayStr(now); store.save();
+        }).catch(() => {});
+      }
       runJob('daily', () => makeDailyReport())
         .catch((err) => store.addActivity('boussy', `التقرير ما اتعملش: ${friendlyError(err)}`))
         .then(() => (now.getDay() === 4 ? runJob('weekly', () => makeWeeklyReport()) : null))
@@ -1560,6 +1625,13 @@ function copyIn(filePaths) {
 // ===== الشاشة المقسومة: واتساب أو Meta Business Suite (ثلثين) + لوحة الموظف (ثلث) =====
 const pageOf = (kind) => (kind === 'meta' ? meta : wa.page);
 let wsKind = null;
+// آخر مسودة الموظف كتبها لكل شات: لو إسلام بعت نسخة معدلة، نتعلم من الفرق
+const waDrafts = new Map();
+function learnWaDraft(charId, to, text) {
+  const key = `${charId}|${to || ''}`;
+  if (waDrafts.has(key)) learn.edit(charId, `wa-${key}-${Date.now()}`, 'رسالة واتساب', waDrafts.get(key), text);
+  waDrafts.delete(key);
+}
 function openWorkspace(kind) {
   if (!win || win.isDestroyed()) return;
   if (win.isMinimized()) win.restore();
@@ -1606,12 +1678,15 @@ function registerWorkspaceIpc() {
         '', 'اكتب الرد جاهز يتبعت زي ما هو، بالمصري، بأسلوبك وشخصيتك ومن غير توقيع (التوقيع بيتحط لوحده). من غير ملاحظات ولا أقواس ولا أسعار أو مواعيد إسلام ما قالهاش.',
       ].filter(Boolean).join('\n');
       const r = await brain.structured(who, prompt, { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] }, { effort: 'low', timeoutMs: 3 * 60 * 1000 });
-      return { ok: true, text: String(r.text || '').trim(), sign: waSign(who) };
+      const text = String(r.text || '').trim();
+      waDrafts.set(`${who}|${chat || ''}`, text);
+      return { ok: true, text, sign: waSign(who) };
     } catch (err) { return { ok: false, error: friendlyError(err) }; }
   });
   ipcMain.handle('wa:schedule', (_e, { charId, to, text, sendAt }) => {
     const d = new Date(sendAt);
     if (!to || !String(text || '').trim() || isNaN(d)) return { ok: false, error: 'لازم الشات والرسالة والميعاد' };
+    learnWaDraft(charId, to, text);
     const o = queueOutbox({ charId, chat: to, text, why: '🕒 جدولتها من شاشة الواتساب' });
     o.sendAt = d.getTime(); o.status = 'scheduled'; store.save(); send('outbox:changed', o);
     return { ok: true, id: o.id };
@@ -1619,7 +1694,7 @@ function registerWorkspaceIpc() {
 
   // طابور ميتا بتاع كيرو
   ipcMain.handle('social:list', () => social.publicList());
-  ipcMain.handle('social:update', (_e, { id, patch }) => { const it = social.update(id, patch || {}); send('social:changed', {}); if (it && patch?.status === 'published') store.addActivity('kiro', `إسلام نشر ${it.kind === 'story' ? 'الستوري' : it.kind === 'reel' ? 'الريلز' : 'البوست'} ✅`); return !!it; });
+  ipcMain.handle('social:update', (_e, { id, patch }) => { const was = social.get(id); if (was && patch?.caption !== undefined) learn.edit('kiro', id, 'كابشن لإنستجرام', was.caption, patch.caption); const it = social.update(id, patch || {}); send('social:changed', {}); if (it && patch?.status === 'published') store.addActivity('kiro', `إسلام نشر ${it.kind === 'story' ? 'الستوري' : it.kind === 'reel' ? 'الريلز' : 'البوست'} ✅`); return !!it; });
   ipcMain.handle('social:remove', (_e, id) => { social.remove(id); send('social:changed', {}); return true; });
   ipcMain.handle('social:folder', (_e, id) => { const it = social.get(id); if (!it) return false; const dir = social.folder(it); if (!process.env.IBTKAR_NO_OPEN) shell.openPath(dir); return dir; });
   ipcMain.handle('social:inbox', () => { fs.mkdirSync(social.inbox, { recursive: true }); if (!process.env.IBTKAR_NO_OPEN) shell.openPath(social.inbox); return social.inbox; });
@@ -2072,6 +2147,26 @@ function registerIpc() {
     projects.addPhotos(id, r.filePaths, caption);
     return projects.state();
   });
+  ipcMain.handle('site:list', (_e, projectId) => siteReports.list(projectId));
+  ipcMain.handle('site:get', (_e, id) => { const r = siteReports.get(id); return r ? { ...r, photos: siteReports.photos(r).map((x) => x.path) } : null; });
+  ipcMain.handle('site:create', async (_e, { projectId, notes }) => { try { return await writeSiteReport(siteReports.addNotes(projectId, notes)); } catch (err) { return { ok: false, error: err.message }; } });
+  ipcMain.handle('site:rewrite', (_e, id) => { const r = siteReports.get(id); return r ? writeSiteReport(r) : { ok: false, error: 'التقرير مش موجود.' }; });
+  ipcMain.handle('site:update', (_e, { id, patch }) => { const r = siteReports.get(id); if (!r || r.status === 'approved') return false; const before = r.written ? siteReports.text(r) : ''; siteReports.update(id, patch); learn.edit('kareem', id, 'تقرير موقع يومي', before, siteReports.text(r)); return true; });
+  ipcMain.handle('site:approve', (_e, id) => { siteReports.approve(id); return projectsState(); });
+  ipcMain.handle('site:text', (_e, id) => { const r = siteReports.get(id); return r ? `تقرير موقع ${projects.get(r.projectId)?.name || ''} · ${r.date}\n\n${siteReports.text(r)}` : ''; });
+  ipcMain.handle('site:remove', (_e, id) => { siteReports.remove(id); return true; });
+  ipcMain.handle('site:pdf', async (_e, id) => {
+    const r = siteReports.get(id);
+    if (!r) return { ok: false, error: 'التقرير مش موجود.' };
+    try {
+      const logo = `data:image/png;base64,${fs.readFileSync(path.join(__dirname, 'assets', 'logo.png')).toString('base64')}`;
+      const name = `تقرير موقع ${projects.get(r.projectId)?.name || ''} ${r.date}`.replace(/[\\/:*?"<>|]/g, ' ').trim();
+      const out = path.join(siteReports.dir, `${name}.pdf`);
+      await htmlToPdf(siteReports.html(r, logo, siteReports.photos(r).map((x) => smallImage(x.path))), out);
+      if (!process.env.IBTKAR_NO_OPEN) shell.openPath(out);
+      return { ok: true, path: out };
+    } catch (err) { return { ok: false, error: String(err.message || err) }; }
+  });
   ipcMain.handle('projects:removePhoto', (_e, { id, path: p }) => { projects.removePhoto(id, p); return projects.state(); });
   ipcMain.handle('projects:openPhoto', (_e, p) => { if (p && p.startsWith(projects.dir)) shell.openPath(p); return true; });
 
@@ -2493,10 +2588,13 @@ function registerIpc() {
         '', 'اكتب الرسالة جاهزة تتبعت زي ما هي بالظبط، بالمصري، بأسلوبك وشخصيتك. من غير ملاحظات ولا أقواس ولا أسعار أو مواعيد إسلام ما قالهاش.',
       ].join('\n');
       const r = await brain.structured(charId, prompt, { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] }, { effort: 'low', timeoutMs: 3 * 60 * 1000 });
-      return { ok: true, text: String(r.text || '').trim() };
+      const text = String(r.text || '').trim();
+      waDrafts.set(`${charId}|${to || ''}`, text);
+      return { ok: true, text };
     } catch (err) { return { ok: false, error: friendlyError(err) }; }
   });
   ipcMain.handle('wa:composeSend', async (_e, { charId, to, text }) => {
+    learnWaDraft(charId, to, text);
     const phone = /^[+\d\s-]{8,}$/.test(String(to || '').trim()) ? String(to).replace(/[^\d+]/g, '') : '';
     const o = queueOutbox({ charId, chat: phone ? '' : to, phone, text, why: '✉️ من شباك رسالة جديدة (وافقت عليها)' });
     return sendOutbox(o);
@@ -2529,7 +2627,7 @@ function registerIpc() {
   ipcMain.handle('outbox:send', async (_e, { id, text }) => {
     const o = (store.data.outbox || []).find((x) => x.id === id);
     if (!o || o.status === 'sent') return { ok: false, error: 'الرسالة دي مش موجودة أو اتبعتت.' };
-    if (text) o.text = String(text);
+    if (text) { learn.edit(o.charId, o.id, `رسالة واتساب${o.why ? ` (${o.why})` : ''}`, o.text, text); o.text = String(text); }
     // رسالة ليها معاد: الموافقة بتجدولها، وتتبعت لوحدها في المعاد
     if (o.sendAt && o.sendAt > Date.now() + 60000) { o.status = 'scheduled'; o.error = ''; store.save(); send('outbox:changed', o); return { ok: true, scheduled: o.sendAt }; }
     return sendOutbox(o);
@@ -2886,6 +2984,8 @@ app.whenReady().then(() => {
   library = new Library(store);
   quotes = new Quotes(store);
   projects = new Projects(store);
+  siteReports = new SiteReports(store, projects);
+  learn = new Learn(store);
   accounts = new Accounts(store);
   boq = new Boq(store);
   suppliers = new Suppliers(store);
@@ -2896,6 +2996,7 @@ app.whenReady().then(() => {
     onText: (text) => telegramText(text),
     onVoice: async (buf) => (await stt(buf, 'audio/ogg')).text,
     onFile: async (p, name, caption) => {
+      if (isSitePhoto(p, caption)) return sitePhoto(p, caption);
       if (isSupCaption(caption)) return supplierFromImage(p, caption, 'telegram');
       const f = library.add(p, { category: 'other', note: caption || 'اتبعت من تليجرام' });
       send('library:changed', {});
@@ -2921,6 +3022,7 @@ app.whenReady().then(() => {
       onText: (text) => telegramText(text, id),
       onVoice: async (buf) => (await stt(buf, 'audio/ogg')).text,
       onFile: async (p, name, caption, info = {}) => {
+        if (isSitePhoto(p, caption)) return sitePhoto(p, caption);
         // كيرو: الصور والفيديوهات بتروح صندوق ميديا إنستجرام (مش ملفات الشركة)
         if (id === 'kiro' && SOCIAL_MEDIA.test(p) && !/#ملف/.test(caption || '')) {
           kiroMediaIn(p, caption, info.group);
