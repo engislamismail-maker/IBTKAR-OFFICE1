@@ -301,7 +301,7 @@ function renderDrawer() {
   const c = byId(selected);
   if (!c) return;
   const tabs = c.real
-    ? [['chat', 'الشات'], ['tasks', tasksLabel(c.id)], ['rules', 'دليل الشغل'], ['control', 'المهارات والمزاج'], ['about', 'الشخصية']]
+    ? [['chat', 'الشات'], ['tasks', tasksLabel(c.id)], ['rules', 'دليل الشغل'], ['skills', '🧠 المهارات'], ['control', 'المهارات والمزاج'], ['about', 'الشخصية']]
     : [['chat', 'الشات'], ['about', 'الشخصية']];
   if (c.id === 'ziko') tabs.splice(1, 0, ['hr', '📁 ملفات الموظفين']);
   if (c.id === 'kareem') tabs.splice(1, 0, ['pc', '🖥️ على الكمبيوتر'], ['review', '📐 مراجعة اللوح']);
@@ -325,7 +325,7 @@ function renderDrawer() {
     <div class="tabs">${tabs.map(([k, l]) => `<button data-tab="${k}" class="${k === tab ? 'active' : ''}">${l}</button>`).join('')}</div>
     <div id="pane" class="tabpane ${tab === 'chat' ? 'chat' : ''}"></div>`;
   $('#drawerBody').querySelectorAll('.tabs button').forEach((b) => b.addEventListener('click', () => { tab = b.dataset.tab; renderDrawer(); }));
-  ({ chat: paneChat, tasks: paneTasks, rules: paneRules, control: paneControl, about: paneAbout, hr: paneHr, review: paneReview, pc: panePc, mood: paneMood, money: paneMoney, wa: paneWa, week: paneWeek, reports: paneReports, meta: paneKiroMeta })[tab](c, $('#pane'));
+  ({ chat: paneChat, tasks: paneTasks, rules: paneRules, control: paneControl, about: paneAbout, hr: paneHr, review: paneReview, pc: panePc, mood: paneMood, money: paneMoney, wa: paneWa, week: paneWeek, reports: paneReports, meta: paneKiroMeta, skills: paneSkills })[tab](c, $('#pane'));
 }
 
 // ===== جروب ابتكار =====
@@ -2010,7 +2010,8 @@ function textOf(id) {
 function renderDock() {
   const d = $('#dock');
   if (!d) return;
-  d.innerHTML = APP_ICONS.map((a) => `<button class="${a.cls}" data-app="${a.id}" title="${esc(a.name)}: ${esc(textOf(a.id))}">${a.icon}<span class="dot light-${lightOf(a.id)}"></span></button>`).join('');
+  d.innerHTML = APP_ICONS.map((a) => `<button class="${a.cls}" data-app="${a.id}" title="${esc(a.name)}: ${esc(textOf(a.id))}">${a.icon}<span class="dot light-${lightOf(a.id)}"></span></button>`).join('')
+    + '<button class="i-wf" data-wfopen="1" title="الـ Workflows والأتمتة">⚡ الـ Workflows</button>';
 }
 async function openPcApp(id) {
   if (id === 'tg') { openTelegram(); return; }
@@ -2849,7 +2850,8 @@ async function init() {
   $('#btnProjects').addEventListener('click', () => openProjects());
   refreshFlags();
   renderDock(); setTimeout(refreshPc, 6000); setInterval(refreshPc, 90 * 1000);
-  $('#dock').addEventListener('click', (e) => { const b = e.target.closest('[data-app]'); if (b) openPcApp(b.dataset.app); });
+  $('#dock').addEventListener('click', (e) => { const b = e.target.closest('[data-app]'); if (b) openPcApp(b.dataset.app); else if (e.target.closest('[data-wfopen]')) openWorkflows(); });
+  office.on('workflows:changed', refreshWorkflows);
   setInterval(refreshFlags, 10 * 60 * 1000);
   $('#btnSettings').addEventListener('click', openSettings);
   $('#bannerSettings').addEventListener('click', openSettings);

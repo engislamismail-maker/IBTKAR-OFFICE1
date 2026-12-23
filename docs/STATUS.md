@@ -1,4 +1,4 @@
-# Ibtkar Office: status and handoff (v0.27.0, Dec 23 2026)
+# Ibtkar Office: status and handoff (v0.28.0, Dec 23 2026)
 
 Read this first. It's enough for small fixes, so you don't need to re-read the whole codebase.
 
@@ -141,6 +141,17 @@ NOT tested: real GPU speed on Islam's PC, a real microphone, real Gemini Live.
 - **Site report:** `src/site-reports.js` (data `siteReports`, `match()` for project names), `renderer/views/site-report.js`, IPC `site:*`. Kareem organises the notes and must not invent facts. One open draft per project per day; new notes join it and keep Islam's edits. Approved reports are locked. PDF has the logo and that day's project photos (max 8).
 - **Telegram:** `#موقع <project> <notes>` on any of the bots; a photo with the same hashtag goes to the project's photos. An unclear project name makes the bot ask. Nothing goes to the client by itself.
 - Tested with a fake Claude CLI and a fake Telegram server. Not tested: the quality of the real model's rules/reports, a real Telegram bot, Telegram voice notes.
+
+
+## 0.28.0 (Dec 23): workflows + skills pack
+Islam's `ibtkar-workflows-skills-pack.zip`, wired on top of 0.27.0.
+- **Skills:** `src/skills.js` `SkillsManager`. `seedAll` copies `assets/knowledge/brain/*` to `workspace/_shared` and `starter-skills/<id>/*` to `workspace/<id>/skills` only when missing (Islam's edits survive updates, so changed starter files do NOT reach an installed copy). `agentRun` gets agent-os + active context + an index of skill paths (`brain.skillLines`); files are read on demand. MCP tools `skill_list`, `skill_update`, `set_active_context` (every agent). `active_context.json` is cleared with the chat. `skills/` and `active_context.json` are ignored by `snapshot()` so they don't show as delivered files.
+- **Workflows:** `src/workflows.js`, 5 fixed flows, `store.data.workflows` (enabled) + `wfRuns` (last 80). Real triggers: the button, `POST /webhook/n8n`, and Sunday 10:00 for `wf_profit_200k` (`wfProfitDay`). The "telegram"/"whatsapp" words in `trigger` are labels only. Runs stay `waiting_approval`; approving in the dock does not update the run.
+- **Webhook:** same local server as `/tool`, 127.0.0.1 only, fixed port 47815 (falls back to a random one if taken), header `x-ibtkar-secret`; 401 bad secret, 409 workflow switched off.
+- **Boardroom mode:** `isBoardroom(m)` in agent.js matches keywords in the meeting topic or Islam's lines (خطة الشركة، تطوير أعمال، بيزنس، أرباح، 200 ألف...), then company-brain + business-dev go in the prompt.
+- **Files in chat:** the last 6 messages always go with an attachment, also on a resumed session.
+- UI: `views/workflows.js` (⚡ in `#dock`), `views/skills.js` (drawer tab 🧠).
+- Tested in the container with a fake Claude CLI. NOT tested: real Claude output, real n8n, real WhatsApp send of these drafts.
 
 ## Approved next: 0.28 (was "0.27")
 (Item 10 "calendar deadlines per person" is covered by 0.25's unified calendar.)

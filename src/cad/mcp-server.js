@@ -64,6 +64,24 @@ const OFFICE_TOOLS = [
     run: (a) => office('save_rule', a),
   },
   {
+    name: 'skill_list',
+    description: 'List your saved skill files (specialist playbooks): name, title, full path and last update. Open the file with Read before doing work it covers.',
+    inputSchema: { type: 'object', properties: {} },
+    run: (a) => office('skill_list', a),
+  },
+  {
+    name: 'skill_update',
+    description: 'Create or REPLACE one of your skill files after new research or a lesson learned. content = the complete markdown body (keep the parts of the old file that are still right). name = existing skill name from skill_list, or a new short english-dashes name. sources = links you really used; the date is added automatically.',
+    inputSchema: { type: 'object', properties: { name: { type: 'string' }, title: { type: 'string', description: 'Arabic title' }, content: { type: 'string' }, sources: { type: 'array', items: { type: 'string' } } }, required: ['name', 'content'] },
+    run: (a) => office('skill_update', a),
+  },
+  {
+    name: 'set_active_context',
+    description: 'Remember what you are working on right now, so you never lose it if the conversation is cut: active project, active file, open goal, pending action, and the detail you are waiting for Islam to send. Only the fields you pass change; pass an empty string to clear a field once it is done.',
+    inputSchema: { type: 'object', properties: { active_project: { type: 'string' }, active_file: { type: 'string' }, open_goal: { type: 'string' }, pending_action: { type: 'string' }, missing_slot: { type: 'string', description: 'e.g. phone number of the client' } } },
+    run: (a) => office('set_active_context', a),
+  },
+  {
     name: 'assign_task',
     only: ['boussy'],
     description: 'Boussy only: hand a task to a working teammate (kiro = marketing, mohra = customer service, kareem = shop drawings/BOQ). Every task goes into the company calendar and MUST have due_at (ISO local deadline like 2026-12-07T17:00) or a recurrence (daily = every day except Friday, weekdays = Sun–Thu, weekly with days_of_week 0=Sun..6=Sat, monthly) with time "HH:MM". One-off tasks start immediately; recurring ones wait for Islam\'s approval. notify_telegram + telegram_message = at each occurrence that employee\'s own Telegram bot messages Islam (e.g. Kiro asking every morning for today\'s story videos).',

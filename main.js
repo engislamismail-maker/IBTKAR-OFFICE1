@@ -2,7 +2,7 @@ const { app, BrowserWindow, ipcMain, dialog, safeStorage, Notification, powerSav
 const fs = require('fs');
 const path = require('path');
 const { Store } = require('./src/store');
-const { Brain, MODELS, runCli, cliError, TONE_DEFAULT, buildVoiceSystem } = require('./src/agent');
+const { Brain, MODELS, chatLine, runCli, cliError, TONE_DEFAULT, buildVoiceSystem } = require('./src/agent');
 const { CHARACTERS } = require('./src/characters');
 const { scriptedReply, suggestionsFor } = require('./src/scripted');
 const { CV } = require('./src/cv');
@@ -20,6 +20,8 @@ const { EmbedView } = require('./src/embed');
 const recur = require('./src/recur');
 const { Learn } = require('./src/learn');
 const { SiteReports } = require('./src/site-reports');
+const { SkillsManager } = require('./src/skills');
+const { WorkflowEngine } = require('./src/workflows');
 const { Social, MEDIA: SOCIAL_MEDIA } = require('./src/social');
 const pcapps = require('./src/pcapps');
 const groqStt = require('./src/groq-stt');
@@ -34,6 +36,8 @@ let library;
 let quotes;
 let projects;
 let siteReports; let learn;
+let skills;    // مهارات الموظفين + عقل الشركة + السياق النشط
+let workflows; // محرك الـ Workflows
 let accounts;
 let boq;
 let suppliers;
@@ -965,8 +969,8 @@ function addFollowup({ charId, chat, phone, when, text, why }) {
   send('followups:changed', {});
   return f;
 }
-function queueOutbox({ charId, chat, phone, text, why, followupId, collectId }) {
-  const o = { id: `wa${Date.now()}${Math.random().toString(36).slice(2, 5)}`, charId, chat: String(chat || ''), phone: String(phone || ''), text: String(text).slice(0, 4000), why: String(why || ''), status: 'pending', at: Date.now(), followupId, collectId };
+function queueOutbox({ charId, chat, phone, text, why, followupId, collectId, files }) {
+  const o = { id: `wa${Date.now()}${Math.random().toString(36).slice(2, 5)}`, charId, chat: String(chat || ''), phone: String(phone || ''), text: String(text).slice(0, 4000), why: String(why || ''), status: 'pending', at: Date.now(), followupId, collectId, ...(files?.length ? { files } : {}) };
   (store.data.outbox || (store.data.outbox = [])).push(o);
   store.save();
   send('outbox:changed', o);
@@ -1166,6 +1170,14 @@ function startScheduler() {
       runJob('wgWeekly', () => wgWeekly()).catch(() => {});
     }
     try { checkFollowups(); } catch { /* ignore */ }
+    // حارس الربحية: كل يوم أحد من 10 الصبح (لو الجهاز كان مقفول، أول ما يفتح في نفس اليوم)، مرة واحدة في الأسبوع
+    if (now.getDay() === 0 && now.getHours() >= 10 && store.data.wfProfitDay !== dayStr(now) && workflows.isEnabled('wf_profit_200k')) {
+      runJob('wfProfit', async () => {
+        const r = await workflows.run('wf_profit_200k', {}, 'schedule');
+        if (!r.ok) throw new Error(r.error);
+        store.data.wfProfitDay = dayStr(now); store.save();
+      }).catch((err) => store.addActivity('mahmoud', `فحص الربحية الأسبوعي ما اتعملش: ${friendlyError(err)}`));
+    }
     const dk = now.toISOString().slice(0, 10);
     if (now.getHours() >= workStart + 2 && now.getHours() < workEnd && store.data.collectDay !== dk && now.getDay() !== 5 && store.data.settings.collectCheck !== false) {
       store.data.collectDay = dk; store.save();
@@ -1394,6 +1406,20 @@ async function officeTool(charId, name, input = {}) {
     if (r.is_error) throw new Error(r.content);
     return r.content;
   }
+  if (name === 'skill_list') {
+    return JSON.stringify(skills.list(charId).map((x) => ({ name: x.id, title: x.title, path: x.path, info: x.meta })));
+  }
+  if (name === 'skill_update') {
+    if (!String(input.name || input.title || '').trim() || !String(input.content || '').trim()) throw new Error('لازم name و content.');
+    const r = skills.update(charId, input);
+    store.addActivity(charId, `حدّث مهارة: ${input.title || r.id}`);
+    return `اتحفظت المهارة ${r.id} في ${r.path}`;
+  }
+  if (name === 'set_active_context') {
+    const map = { active_project: 'activeProject', active_file: 'activeFile', open_goal: 'openGoal', pending_action: 'pendingAction', missing_slot: 'missingSlot' };
+    const patch = Object.fromEntries(Object.entries(map).filter(([k]) => input[k] !== undefined).map(([k, v]) => [v, input[k]]));
+    return `السياق النشط دلوقتي: ${JSON.stringify(skills.setContext(charId, patch))}`;
+  }
   if (name === 'calendar_list') {
     const days = Math.max(1, Math.min(60, Number(input.days) || 14));
     const from = Date.now() - 864e5; const to = Date.now() + days * 864e5;
@@ -1506,14 +1532,23 @@ async function makeImage(charId, { prompt, images = [], name = '', aspect = '' }
   store.addActivity(charId, `عمل صورة بـ Gemini: ${String(prompt).slice(0, 60)}`);
   return r;
 }
+// بورت ثابت علشان لينك n8n ما يتغيرش كل ما البرنامج يفتح (ولو محجوز بناخد أي بورت فاضي)
+const OFFICE_PORT = 47815;
 function startOfficeApi() {
   const http = require('http');
   const token = require('crypto').randomBytes(24).toString('hex');
   const srv = http.createServer((req, res) => {
-    if (req.method !== 'POST' || req.url !== '/tool') { res.writeHead(404).end(); return; }
+    const hook = req.url === '/webhook/n8n';
+    if (req.method !== 'POST' || (req.url !== '/tool' && !hook)) { res.writeHead(404).end(); return; }
     let body = '';
     req.on('data', (d) => { body += d; if (body.length > 5e6) req.destroy(); });
     req.on('end', async () => {
+      if (hook) {
+        let r;
+        try { r = await workflows.handleN8nWebhook(JSON.parse(body || '{}') || {}, req.headers['x-ibtkar-secret']); } catch (e) { r = { status: 400, body: { ok: false, error: String(e?.message || e) } }; }
+        res.writeHead(r.status, { 'content-type': 'application/json' }).end(JSON.stringify(r.body));
+        return;
+      }
       let out;
       try {
         const j = JSON.parse(body);
@@ -1524,7 +1559,10 @@ function startOfficeApi() {
       res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(out));
     });
   });
-  srv.listen(0, '127.0.0.1', () => { officeApi = { url: `http://127.0.0.1:${srv.address().port}`, token }; });
+  let fellBack = false;
+  srv.on('error', () => { if (!fellBack) { fellBack = true; srv.listen(0, '127.0.0.1'); } });
+  srv.on('listening', () => { officeApi = { url: `http://127.0.0.1:${srv.address().port}`, token }; });
+  srv.listen(OFFICE_PORT, '127.0.0.1');
 }
 function agentMcpConfig(charId) {
   const dir = cadRuntime();
@@ -1541,7 +1579,7 @@ function useAgent(charId) {
   const c = CHARACTERS.find((x) => x.id === charId);
   return !!c?.real && brain.engine() === 'subscription';
 }
-async function agentChat(charId, text, files, { session = true, history = [], model = '', effort = '' } = {}) {
+async function agentChat(charId, text, files, { session = true, history, model = '', effort = '' } = {}) {
   const steps = [];
   const pushStep = (st) => { steps.push(st); send('chat:step', { charId, step: st }); };
   const labels = new Map();
@@ -1750,7 +1788,45 @@ function kiroMediaIn(file, caption, group) {
   kiroBatches.set(key, b);
 }
 
+// ===== ⚡ الـ Workflows و 🧠 المهارات =====
+function registerWorkflowIpc() {
+  ipcMain.handle('wf:state', () => ({ workflows: workflows.list(), runs: workflows.runs(), n8n: workflows.n8nInfo(officeApi?.url) }));
+  ipcMain.handle('wf:run', (_e, { id, input } = {}) => {
+    if (workflows.isRunning(id)) return { ok: false, error: 'الـ Workflow ده شغال دلوقتي، استنى لما يخلص.' };
+    return workflows.run(id, input || {}, 'manual');
+  });
+  ipcMain.handle('wf:toggle', (_e, { id, enabled } = {}) => workflows.toggle(id, enabled));
+  ipcMain.handle('skills:list', (_e, charId) => ({ skills: skills.list(charId) }));
+  ipcMain.handle('skills:read', (_e, { charId, name } = {}) => skills.read(charId, name));
+  ipcMain.handle('skills:save', (_e, { charId, name, title, content } = {}) => ({ ok: true, ...skills.update(charId, { name, title, content }) }));
+  ipcMain.handle('skills:research', async (_e, { charId, topic } = {}) => {
+    const t = String(topic || '').trim();
+    if (!t) return { ok: false, error: 'اكتب الموضوع الأول.' };
+    if (!useAgent(charId)) return { ok: false, error: 'البحث الذاتي بيشتغل للموظفين الشغالين بجد وعن طريق اشتراك Claude بس.' };
+    if (agentJobs.has(charId)) return { ok: false, error: `${charName(charId)} شغال على حاجة تانية دلوقتي، جرّب بعد ما يخلص.` };
+    const stamp = () => new Map(skills.list(charId).map((x) => [x.id, x.updatedAt]));
+    const before = stamp();
+    send('char:busy', { charId, busy: true, label: 'بيطوّر مهاراته...' });
+    try {
+      await agentChat(charId, [
+        `إسلام عايزك تطوّر مهاراتك في: ${t}`,
+        '1) شوف skill_list، ولو فيه مهارة قريبة من الموضوع اقرا ملفها بـ Read علشان تحدّثها بدل ما تكررها.',
+        '2) ابحث بـ WebSearch و WebFetch في مصادر موثوقة وحديثة، وركّز على اللي ينفع في السوق المصري.',
+        '3) احفظ الخلاصة العملية (مقاسات، أرقام، خطوات) بأداة skill_update مع sources فيها اللينكات اللي استخدمتها فعلًا. لو بتحدّث مهارة موجودة ابعت المحتوى كامل، القديم الصح والجديد.',
+        'ما تكتبش رقم أو معلومة مش لاقي ليها مصدر.',
+      ].join('\n'), [], { session: false, effort: 'medium' });
+      const updated = [...stamp()].filter(([id, at]) => before.get(id) !== at).map(([id]) => id);
+      return updated.length ? { ok: true, updated } : { ok: false, error: 'البحث خلص بس مفيش مهارة اتحفظت. جرّب تاني بموضوع أوضح.' };
+    } catch (err) {
+      return { ok: false, error: friendlyError(err) };
+    } finally {
+      send('char:busy', { charId, busy: false });
+    }
+  });
+}
+
 function registerIpc() {
+  registerWorkflowIpc();
   registerBoqIpc();
   registerWorkspaceIpc();
   ipcMain.handle('state:get', () => publicState());
@@ -1891,8 +1967,10 @@ function registerIpc() {
     send('char:busy', { charId, busy: true, label: agent ? 'شغال...' : 'بيكتب...' });
     try {
       if (agent) {
-        const history = log.slice(0, -1).slice(-12).map((m) => ({ role: m.role === 'islam' ? 'user' : 'assistant', text: m.text }));
-        const r = await agentChat(charId, text, files || [], { history });
+        const history = log.slice(0, -1).slice(-12).map(chatLine);
+        // إسلام بعت الرقم اللي كان ناقص: نفكّر الموظف يكمّل الأمر المفتوح (لبتوع wa_send بس)
+        const hint = skills.slotFillHint(charId, text, prev);
+        const r = await agentChat(charId, hint ? `${hint}\n\n${text}` : text, files || [], { history });
         log.push({ role: 'char', text: r.text, at: Date.now(), files: r.outputs, steps: r.steps.slice(-40) });
         store.save();
         return { ok: true, reply: r.text, files: r.outputs, steps: r.steps.slice(-40), spentToday: store.spentToday() };
@@ -2386,7 +2464,7 @@ function registerIpc() {
     return { ok: true, responders };
   });
 
-  ipcMain.handle('chat:clear', (_e, charId) => { store.data.chats[charId] = []; if (store.data.sessions) delete store.data.sessions[charId]; store.save(); return true; });
+  ipcMain.handle('chat:clear', (_e, charId) => { store.data.chats[charId] = []; if (store.data.sessions) delete store.data.sessions[charId]; skills.clearContext(charId); store.save(); return true; });
   ipcMain.handle('chat:stop', (_e, charId) => { try { agentJobs.get(charId)?.kill(); } catch { /* ignore */ } return true; });
   // فتح ملف طلّعه موظف (من فولدرات البرنامج بس)
   ipcMain.handle('file:open', (_e, p) => {
@@ -3043,8 +3121,11 @@ app.whenReady().then(() => {
     allowPopup: (u) => { try { return /(^|\.)(facebook|instagram|fb|meta)\.com$/i.test(new URL(u).hostname); } catch { return false; } },
   });
   if (store.data.settings.waOn) setTimeout(() => wa.ensure(false), 4000); // نفتح الجلسة في الخلفية علشان تفضل شغالة
-  brain = new Brain({ store, getApiKey, getClaudeCli, characters: CHARACTERS, onToolEvent, library, projects, accounts, boq, suppliers });
+  skills = new SkillsManager({ storeDir: store.dir, assetsDir: path.join(__dirname, 'assets') });
+  try { skills.seedAll(CHARACTERS.map((c) => c.id)); } catch (err) { store.addActivity('boussy', `المهارات المبدئية ما اتنسختش: ${err.message}`); }
+  brain = new Brain({ store, getApiKey, getClaudeCli, characters: CHARACTERS, onToolEvent, library, projects, accounts, boq, suppliers, skills });
   social = new Social(store, path.join(store.dir, 'workspace', 'kiro', 'instagram-inbox'));
+  workflows = new WorkflowEngine({ store, brain, skills, queueOutbox, addFollowup, projects, accounts, boq, social, tgFrom, notify, emit: send });
   try { boqAutoLink(); } catch { /* ignore */ }
   startOfficeApi();
   // أي تاسك كان شغال والبرنامج اتقفل، نرجّعه "اتعطل" علشان إسلام يعيده

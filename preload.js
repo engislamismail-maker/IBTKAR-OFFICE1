@@ -190,8 +190,16 @@ contextBridge.exposeInMainWorld('office', {
   boqOpenCalc: invoke('boq:openCalc'),
   boqDetails: invoke('boq:details'),
   boqQuoteFrom: invoke('boq:quoteFrom'),
+  // الـ Workflows والمهارات
+  wfState: invoke('wf:state'),
+  wfRun: invoke('wf:run'),
+  wfToggle: invoke('wf:toggle'),
+  skillsList: invoke('skills:list'),
+  skillsRead: invoke('skills:read'),
+  skillsSave: invoke('skills:save'),
+  skillsResearch: invoke('skills:research'),
   on: (channel, fn) => {
-    const allowed = ['tasks:changed', 'char:busy', 'rules:changed', 'report:new', 'voice:progress', 'group:msg', 'group:typing', 'library:changed', 'chat:delta', 'reviews:changed', 'moods:changed', 'cad:event', 'chat:step', 'update:state', 'approvals:changed', 'outbox:changed', 'meeting:msg', 'meeting:typing', 'events:changed', 'event:due', 'quote:open', 'projects:changed', 'followups:changed', 'collects:changed', 'suppliers:changed', 'live:event', 'ws:open', 'social:changed'];
+    const allowed = ['tasks:changed', 'char:busy', 'rules:changed', 'report:new', 'voice:progress', 'group:msg', 'group:typing', 'library:changed', 'chat:delta', 'reviews:changed', 'moods:changed', 'cad:event', 'chat:step', 'update:state', 'approvals:changed', 'outbox:changed', 'meeting:msg', 'meeting:typing', 'events:changed', 'event:due', 'quote:open', 'projects:changed', 'followups:changed', 'collects:changed', 'suppliers:changed', 'live:event', 'ws:open', 'social:changed', 'workflows:changed'];
     if (!allowed.includes(channel)) return;
     ipcRenderer.on(channel, (_e, payload) => fn(payload));
   },
