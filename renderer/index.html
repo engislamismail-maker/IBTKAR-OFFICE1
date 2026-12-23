@@ -5,6 +5,7 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data: file:; media-src 'self' blob: data: mediastream: file:; style-src 'self' 'unsafe-inline'; script-src 'self'" />
   <title>مكتب ابتكار</title>
   <link rel="stylesheet" href="style.css" />
+  <link rel="stylesheet" href="views/workflows.css" />
 </head>
 <body>
   <header class="topbar">
@@ -41,6 +42,14 @@
         <img id="officeImg" src="../assets/office.jpg" alt="مكتب ابتكار" draggable="false" />
         <div id="tokens"></div>
       </div>
+      <div id="o3d" class="o3d" hidden></div>
+      <div class="o3-ctl">
+        <button id="btn3d" class="btn small" title="بدّل بين صورة المكتب والمكتب الـ 3D">🧊 3D</button>
+        <div id="o3Bar" class="o3-bar" hidden>
+          <span id="o3Floor" class="o3-seg"><button data-f="all">المبنى كله</button><button data-f="0">الأرضي</button><button data-f="1">التاني</button></span>
+          <button id="o3Lite" class="o3-lite" title="جودة أقل وسرعة أعلى">وضع خفيف</button>
+        </div>
+      </div>
       <div id="dock" class="dock" title="البرامج اللي على الكمبيوتر"></div>
       <div id="keyBanner" class="banner" hidden>
         <span class="msg-text">مفيش مفتاح API لسه، فالموظفين هيردوا بكلام جاهز بس.</span>
@@ -72,6 +81,10 @@
   <script src="views/calendar.js"></script>
   <script src="views/workspace.js"></script>
   <script src="views/project-boq.js"></script>
+  <script src="views/site-report.js"></script>
+  <script src="views/office3d-view.js"></script>
+  <script src="views/workflows.js"></script>
+  <script src="views/skills.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

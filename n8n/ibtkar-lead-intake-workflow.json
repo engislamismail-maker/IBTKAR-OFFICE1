@@ -1,0 +1,114 @@
+{
+  "name": "Ibtkar Office — Lead Form to Mohra WhatsApp Approval",
+  "nodes": [
+    {
+      "parameters": {
+        "formTitle": "حجز معاينة — ابتكار للتصميم والتشطيب",
+        "formDescription": "املأ بيانات وحدتك وهيتواصل معاك فريق ابتكار فوراً.",
+        "formFields": {
+          "values": [
+            {
+              "fieldLabel": "الاسم",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "رقم الواتساب",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "المنطقة / الكومباوند",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "المساحة وحالة الوحدة",
+              "fieldType": "textarea"
+            }
+          ]
+        }
+      },
+      "id": "form-trigger-1",
+      "name": "On Lead Form Submission",
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2,
+      "position": [
+        240,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "string": [
+            {
+              "value1": "={{ $json['رقم الواتساب'] }}",
+              "operation": "isNotEmpty"
+            }
+          ]
+        }
+      },
+      "id": "if-valid-phone",
+      "name": "Valid Phone?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [
+        480,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://127.0.0.1:REPLACE_OFFICE_PORT/webhook/n8n",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-ibtkar-secret",
+              "value": "REPLACE_WITH_SECRET_FROM_IBTKAR_WORKFLOWS_TAB"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ workflow: 'wf_lead_intake', data: { name: $json['الاسم'], phone: $json['رقم الواتساب'], location: $json['المنطقة / الكومباوند'], details: $json['المساحة وحالة الوحدة'] } }) }}"
+      },
+      "id": "http-ibtkar-office",
+      "name": "Send to Ibtkar Office (Mohra)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        740,
+        240
+      ]
+    }
+  ],
+  "connections": {
+    "On Lead Form Submission": {
+      "main": [
+        [
+          {
+            "node": "Valid Phone?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Valid Phone?": {
+      "main": [
+        [
+          {
+            "node": "Send to Ibtkar Office (Mohra)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

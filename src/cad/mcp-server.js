@@ -40,12 +40,12 @@ function image(r) {
 
 // أدوات المكتب: بتكلم البرنامج الرئيسي على 127.0.0.1
 const CHAR = process.env.IBTKAR_CHAR || '';
-function office(name, input) {
+function office(name, input, timeout = 180000) {
   const http = require('http');
   const body = JSON.stringify({ token: process.env.IBTKAR_TOKEN, char: CHAR, name, input });
   const u = new URL(process.env.IBTKAR_API || 'http://127.0.0.1:1');
   return new Promise((ok) => {
-    const req = http.request({ hostname: u.hostname, port: u.port, path: '/tool', method: 'POST', headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) }, timeout: 180000 }, (res) => {
+    const req = http.request({ hostname: u.hostname, port: u.port, path: '/tool', method: 'POST', headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) }, timeout }, (res) => {
       let d = '';
       res.on('data', (c) => { d += c; });
       res.on('end', () => { try { const j = JSON.parse(d); ok(j.ok ? text(j.text) : fail(j.error || 'خطأ')); } catch { ok(fail(`رد غريب من البرنامج: ${d.slice(0, 200)}`)); } });
@@ -64,6 +64,24 @@ const OFFICE_TOOLS = [
     run: (a) => office('save_rule', a),
   },
   {
+    name: 'skill_list',
+    description: 'List your saved skill files (specialist playbooks): name, title, full path and last update. Open the file with Read before doing work it covers.',
+    inputSchema: { type: 'object', properties: {} },
+    run: (a) => office('skill_list', a),
+  },
+  {
+    name: 'skill_update',
+    description: 'Create or REPLACE one of your skill files after new research or a lesson learned. content = the complete markdown body (keep the parts of the old file that are still right). name = existing skill name from skill_list, or a new short english-dashes name. sources = links you really used; the date is added automatically.',
+    inputSchema: { type: 'object', properties: { name: { type: 'string' }, title: { type: 'string', description: 'Arabic title' }, content: { type: 'string' }, sources: { type: 'array', items: { type: 'string' } } }, required: ['name', 'content'] },
+    run: (a) => office('skill_update', a),
+  },
+  {
+    name: 'set_active_context',
+    description: 'Remember what you are working on right now, so you never lose it if the conversation is cut: active project, active file, open goal, pending action, and the detail you are waiting for Islam to send. Only the fields you pass change; pass an empty string to clear a field once it is done.',
+    inputSchema: { type: 'object', properties: { active_project: { type: 'string' }, active_file: { type: 'string' }, open_goal: { type: 'string' }, pending_action: { type: 'string' }, missing_slot: { type: 'string', description: 'e.g. phone number of the client' } } },
+    run: (a) => office('set_active_context', a),
+  },
+  {
     name: 'assign_task',
     only: ['boussy'],
     description: 'Boussy only: hand a task to a working teammate (kiro = marketing, mohra = customer service, kareem = shop drawings/BOQ). Every task goes into the company calendar and MUST have due_at (ISO local deadline like 2026-12-07T17:00) or a recurrence (daily = every day except Friday, weekdays = Sun–Thu, weekly with days_of_week 0=Sun..6=Sat, monthly) with time "HH:MM". One-off tasks start immediately; recurring ones wait for Islam\'s approval. notify_telegram + telegram_message = at each occurrence that employee\'s own Telegram bot messages Islam (e.g. Kiro asking every morning for today\'s story videos).',
@@ -76,6 +94,13 @@ const OFFICE_TOOLS = [
     description: 'Kiro only: put a ready Instagram/Facebook item in the Meta queue for Islam to approve and publish by hand from Meta Business Suite. kind: post | story | reel. caption in Egyptian Arabic, hashtags list, media = absolute paths of the images/videos (from your out/ or instagram-inbox/ folders). Nothing is ever auto-published.',
     inputSchema: { type: 'object', properties: { kind: { type: 'string', enum: ['post', 'story', 'reel'] }, caption: { type: 'string' }, hashtags: { type: 'array', items: { type: 'string' } }, media: { type: 'array', items: { type: 'string' } }, plan: { type: 'string', description: 'short publishing notes: best time, story stickers, cover frame...' } }, required: ['kind', 'caption'] },
     run: (a) => office('social_draft', a),
+  },
+  {
+    name: 'autocad_export_boq',
+    only: ['kareem'],
+    description: 'Kareem only: full quantity takeoff of the drawing open in AutoCAD (or, if AutoCAD is closed, the latest saved plan) into an Excel .xlsx BOQ + Markdown report in out/, delivered to Islam in your chat. Quantities only, no prices. Pass ceiling_height_m only if Islam gave it or it is written on the drawing; otherwise 3.0 m is used and marked as an assumption. coastal=true for North Coast projects (green gypsum everywhere).',
+    inputSchema: { type: 'object', properties: { project: { type: 'string' }, ceiling_height_m: { type: 'number' }, coastal: { type: 'boolean' } } },
+    run: (a) => office('autocad_export_boq', a, 10 * 60 * 1000), // قراءة اللوحة + المراجعة ممكن يعدّوا ٣ دقايق
   },
   {
     name: 'boq_list',

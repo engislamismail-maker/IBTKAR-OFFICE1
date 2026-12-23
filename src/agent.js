@@ -164,6 +164,16 @@ function fileBlocks(files) {
   return blocks;
 }
 
+// رسالة من سجل الشات للسياق (ومعاها أسامي المرفقات لو فيه)
+const chatLine = (m) => ({
+  role: m.role === 'islam' ? 'user' : 'assistant',
+  text: m.text + (m.files?.length ? `\n[مرفقات: ${m.files.map((f) => f.name).join('، ')}]` : ''),
+});
+
+// اجتماع خطة شركة أو تطوير أعمال = وضع مجلس الإدارة
+const BOARDROOM = /مجلس (?:ال)?[إا]دار[ةه]|خط[ةه] (?:ال)?شرك[ةه]|تطوير (?:ال)?[أا]عمال|استراتيجي|بيزنس|[أا]رباح|ربحي[ةه]|200 ?[أا]لف|200[,،]?000|٢٠٠ ?[أا]لف|business|boardroom|strategy/i;
+const isBoardroom = (m) => BOARDROOM.test([m.topic, ...(m.log || []).filter((x) => x.who === 'islam').map((x) => x.text)].join('\n'));
+
 function cliError(msg) {
   const m = String(msg);
   let e;
@@ -322,6 +332,7 @@ function snapshot(dir) {
     try { list = fs.readdirSync(d, { withFileTypes: true }); } catch { return; }
     for (const e of list) {
       if (e.name.startsWith('.') || e.name === 'knowledge' || e.name === 'memory.md') continue;
+      if (!depth && (e.name === 'skills' || e.name === 'active_context.json')) continue; // مهارات وسياق، مش شغل بيتسلّم
       const p = path.join(d, e.name);
       if (e.isDirectory()) { if (depth < 4) walk(p, depth + 1); } else {
         try { m.set(p, fs.statSync(p).mtimeMs); } catch { /* ignore */ }
@@ -337,8 +348,9 @@ function changed(dir, before) {
 }
 
 class Brain {
-  constructor({ store, getApiKey, getClaudeCli, characters, onToolEvent, library, projects, accounts, boq, suppliers }) {
+  constructor({ store, getApiKey, getClaudeCli, characters, onToolEvent, library, projects, accounts, boq, suppliers, skills }) {
     this.store = store;
+    this.skills = skills;
     this.boq = boq;
     this.suppliers = suppliers;
     this.accounts = accounts;
@@ -348,6 +360,7 @@ class Brain {
     this.getClaudeCli = getClaudeCli; // () => { cmd, args, env } | null
     this.chars = Object.fromEntries(characters.map((c) => [c.id, c]));
     this.onToolEvent = onToolEvent; // (event) => void
+    this.ruleSource = {}; // charId -> القاعدة جاية منين (أثناء تعديل تاسك)
   }
 
   ctxLines(charId) {
@@ -567,7 +580,10 @@ class Brain {
       if (tu.name === 'save_rule') {
         const rule = String(input.rule || '').trim();
         if (!rule) throw new Error('القاعدة فاضية');
-        state.rules.push({ id: `r${Date.now()}${Math.random().toString(36).slice(2, 6)}`, text: rule, at: Date.now() });
+        const same = (t) => String(t).replace(/[\s.،,؛!]+/g, ' ').trim();
+        if (state.rules.some((r) => same(r.text) === same(rule))) return { type: 'tool_result', tool_use_id: tu.id, content: 'القاعدة دي محفوظة عندك من قبل كده.' };
+        // from: feedback = من ملاحظاته على تاسك، edits = من تعديله بإيده على مسودة
+        state.rules.push({ id: `r${Date.now()}${Math.random().toString(36).slice(2, 6)}`, text: rule, at: Date.now(), from: tu.from || this.ruleSource[charId] || 'chat' });
         this.store.save();
         const ev = { type: 'rule', charId, rule };
         events.push(ev);
@@ -662,7 +678,7 @@ class Brain {
     const mem = this.memories(charId);
     const tone = (this.store.data.waTone || {})[charId] || (charId === 'mohra' ? TONE_DEFAULT : '');
     const toneLines = tone ? ['', '## دليل أسلوب الواتساب (اتفقت عليه مع إسلام، التزم بيه في أي رسالة لعميل)', tone] : [];
-    const system = [buildSystem(char, state, Object.values(this.chars), this.ctxLines(charId)), '', ...agentRules(charId, ws), ...toneLines, '', mem].join('\n');
+    const system = [buildSystem(char, state, Object.values(this.chars), this.ctxLines(charId)), '', ...agentRules(charId, ws), ...toneLines, '', ...this.skillLines(charId), mem].join('\n');
     opts = { ...opts, addDirs: [...(opts.addDirs || []), path.join(path.dirname(ws), '_shared')] };
     const work = path.join(this.store.dir, 'claude-work');
     fs.mkdirSync(work, { recursive: true });
@@ -673,11 +689,14 @@ class Brain {
     const before = snapshot(ws);
 
     const body = [];
+    // مع أي صورة أو ملف بنبعت آخر ٦ رسايل دايمًا (حتى لو الجلسة مكمّلة) علشان المرفق ما يقطعش الموضوع
+    const history = opts.history || (files.length ? this.store.chat(charId).slice(-6).map(chatLine) : []);
     const ask = (fresh) => {
       const parts = [];
-      if (fresh && opts.history?.length) {
+      const past = fresh ? history : files.length ? history.slice(-6) : [];
+      if (past.length) {
         parts.push('## آخر كلام بينك وبين إسلام (للسياق بس)');
-        for (const m of opts.history) parts.push(`${m.role === 'user' ? 'إسلام' : char.name}: ${String(m.text).slice(0, 1500)}`);
+        for (const m of past) parts.push(`${m.role === 'user' ? 'إسلام' : char.name}: ${String(m.text).slice(0, 1500)}`);
         parts.push('', '## إسلام بيقولك دلوقتي');
       }
       parts.push(prompt || '(بعتلك ملفات من غير كلام)');
@@ -693,7 +712,7 @@ class Brain {
       const sid = resumeId || (useSession ? crypto.randomUUID() : '');
       const tools = ['Read', 'Write', 'Edit', 'Glob', 'Grep', 'WebSearch', 'WebFetch'];
       const allowed = [...tools, 'mcp__ibtkar_office', 'mcp__ibtkar_cad',
-        ...['save_rule', 'assign_task', 'social_draft', 'boq_list', 'boq_template', 'boq_get', 'boq_save', 'wa_chats', 'wa_read', 'wa_send', 'calendar_list', 'calendar_add', 'project_list', 'project_plan_add', 'followup_add', 'followup_list', 'generate_image'].map((t) => `mcp__ibtkar_office__${t}`),
+        ...['save_rule', 'skill_list', 'skill_update', 'set_active_context', 'autocad_export_boq', 'assign_task', 'social_draft', 'boq_list', 'boq_template', 'boq_get', 'boq_save', 'wa_chats', 'wa_read', 'wa_send', 'calendar_list', 'calendar_add', 'project_list', 'project_plan_add', 'followup_add', 'followup_list', 'generate_image'].map((t) => `mcp__ibtkar_office__${t}`),
         ...['cad_status', 'assets_list', 'assets_scan', 'plan_check', 'plan_build', 'autocad_info', 'autocad_takeoff', 'autocad_screenshot', 'sketchup_info', 'sketchup_screenshot'].map((t) => `mcp__ibtkar_cad__${t}`)];
       const dirs = [...new Set([ws, ...(opts.addDirs || []), ...files.map((f) => path.dirname(f.readPath || f.path))])].filter((d) => d && fs.existsSync(d));
       const args = [
@@ -730,7 +749,7 @@ class Brain {
         },
       });
       if (!result) throw noResultError(out);
-      if (result.subtype === 'error_max_turns') return { text: 'خدت خطوات كتير قوي ولسه ما خلصتش. قولّي أكمل؟', sid: result.session_id || sid };
+      if (result.subtype === 'error_max_turns') return { text: 'خدت خطوات كتير قوي ولسه ما خلصتش. قولّي أكمل؟', incomplete: true, sid: result.session_id || sid };
       if (result.is_error || (result.subtype && result.subtype !== 'success')) throw cliError(String(result.result || result.subtype || 'خطأ'));
       return { text: String(result.result || body[body.length - 1] || '').trim(), sid: result.session_id || sid };
     };
@@ -749,10 +768,16 @@ class Brain {
       }
       if (useSession && r.sid) { sessions[charId] = r.sid; this.store.save(); }
       const outputs = changed(ws, before);
-      return { text: r.text || 'خلصت 👌', outputs, events: [] };
+      return { text: r.text || 'خلصت 👌', incomplete: !!r.incomplete, outputs, events: [] };
     } finally {
       fs.rm(sysFile, { force: true }, () => {});
     }
+  }
+
+  // قواعد التشغيل + السياق النشط + فهرس المهارات (الملفات نفسها بتتقري بـ Read وقت الحاجة)
+  skillLines(charId) {
+    if (!this.skills) return [];
+    return [this.skills.brainText(['agent-os.md']), this.skills.contextPromptBlock(charId), this.skills.promptIndex(charId)].filter(Boolean).flatMap((t) => [t, '']);
   }
 
   // الدفتر الشخصي ودفتر الشركة بيتحطوا في دماغ الموظف كل مرة
@@ -962,10 +987,7 @@ class Brain {
 
   async chat(charId, text, files) {
     // آخر رسالة في السجل هي رسالة إسلام الجديدة نفسها، فبنستبعدها ونبعتها لوحدها بالمرفقات
-    const history = this.store.chat(charId).slice(0, -1).slice(-20).map((m) => ({
-      role: m.role === 'islam' ? 'user' : 'assistant',
-      text: m.text + (m.files?.length ? `\n[مرفقات: ${m.files.map((f) => f.name).join('، ')}]` : ''),
-    }));
+    const history = this.store.chat(charId).slice(0, -1).slice(-20).map(chatLine);
     return this.converse(charId, { history, prompt: text, files }, { effort: 'medium' });
   }
 
@@ -997,10 +1019,14 @@ class Brain {
   }
 
   async meetingReply(charId, m) {
-    const lines = this.meetingContext(m);
+    // عقل الشركة ورادار السوق بيدخلوا كل اجتماع، وهيكل مجلس الإدارة لاجتماعات الخطة والبيزنس بس
+    const board = isBoardroom(m);
+    const context = this.skills?.meetingContext() || '';
+    const lines = [...(context ? [context, ''] : []), ...this.meetingContext(m)];
     lines.push('', `## دورك (${this.chars[charId].name}) تتكلم دلوقتي`);
     lines.push('- اتكلم زي ما بتتكلم في اجتماع حقيقي قدام إسلام: رأيك بصراحة، واقتراحات عملية مرقمة لو ليها لازمة، واسأل لو حاجة مش واضحة.');
-    lines.push('- من ٢ لـ ٦ سطور. ما تكررش كلام حد قاله قبلك؛ كمّل عليه أو اختلف بأدب. ما تكتبش اسمك في الأول.');
+    lines.push(board ? '- إنت في وضع مجلس الإدارة: التزم بقوانينه وهيكل المداخلة اللي فوق (٤ لـ ٨ سطور).' : '- من ٢ لـ ٦ سطور.');
+    lines.push('- ما تكررش كلام حد قاله قبلك؛ كمّل عليه أو اختلف بأدب. ما تكتبش اسمك في الأول.');
     lines.push('- لو اتفقنا على حاجة هتعملها، قولها في نقطة واضحة (إسلام بيحوّلها تاسك).');
     return this.converse(charId, { prompt: lines.join('\n') }, { effort: 'low' });
   }
@@ -1034,6 +1060,7 @@ class Brain {
       lines.push('', '--- ملاحظات إسلام عليها ---');
       task.feedback.forEach((f, i) => lines.push(`${i + 1}. ${f.text}`));
       lines.push('', 'عدّل الشغل بناءً على الملاحظات وسلّم النسخة الجديدة كاملة.');
+      lines.push('', `اتعلم من آخر ملاحظة ("${String(task.feedback[task.feedback.length - 1].text).slice(0, 600)}"): لو بتبين طريقة أو تفضيل ينفع تطبقه في شغلك الجاي كله، احفظه قاعدة قصيرة (save_rule أو save_rules حسب اللي متاح عندك) حتى لو إسلام ما قالش "بعد كده". لو تصحيح للشغلة دي بس (اسم، رقم، ميعاد، معلومة عن عميل) ما تحفظش حاجة. وما تكررش قاعدة موجودة في دليل شغلك.`);
     } else {
       lines.push('', 'نفّذ التاسك وسلّم النتيجة جاهزة لمراجعة إسلام. في الآخر اكتب ملاحظاتك أو أسئلتك لو فيه.');
     }
@@ -1137,4 +1164,4 @@ class Brain {
   }
 }
 
-module.exports = { Brain, MODELS, buildSystem, buildVoiceSystem, costOf, runCli, cliError, TONE_DEFAULT };
+module.exports = { Brain, MODELS, chatLine, isBoardroom, buildSystem, buildVoiceSystem, costOf, runCli, cliError, TONE_DEFAULT };

@@ -332,23 +332,28 @@ h3.sec { font-size: 14px; color: var(--red); margin: 14px 0 6px; }
 .setup .step > b { background: var(--red); color: #fff; border-radius: 50%; width: 22px; height: 22px; display: inline-grid; place-items: center; flex: none; }
 #sTestOut, #sSetupOut { white-space: pre-wrap; user-select: text; display: block; }
 
-/* وضع الـ 3D */
-.office3d-canvas { position: absolute; inset: 0; width: 100% !important; height: 100% !important; display: none; border-radius: inherit; }
-.stage.mode-3d .office3d-canvas { display: block; }
-.stage.mode-3d #officeImg { visibility: hidden; }
+/* ===== المكتب الـ 3D ===== */
 #tokens { pointer-events: none; }
 #tokens .token, #tokens .hotspot { pointer-events: auto; }
-.stage.mode-3d .token { transition: opacity .8s; }
-.room-labels { position: absolute; inset: 0; pointer-events: none; display: none; }
-.stage.mode-3d .room-labels { display: block; }
-.room-label { position: absolute; transform: translate(-50%, -50%); pointer-events: auto; cursor: pointer;
-  background: rgba(20,23,30,.72); color: #fff; border: 1px solid rgba(255,255,255,.2); border-radius: 999px;
-  padding: 2px 10px; font: inherit; font-size: 11px; white-space: nowrap; z-index: 5; }
-.room-label:hover { background: var(--red); }
-.room-nav { position: absolute; top: 8px; left: 8px; right: 8px; display: flex; flex-wrap: wrap; gap: 6px; z-index: 1001; pointer-events: auto; }
-.room-nav[hidden] { display: none; }
-.room-nav .btn { background: rgba(255,255,255,.85); }
-.stage.mode-3d { overflow: hidden; }
+.o3d { position: absolute; inset: 0; overflow: hidden; background: #d9cfc2; touch-action: none; user-select: none; }
+.o3d.night { background: #1a1a2c; }
+.o3d canvas { position: absolute; inset: 0; display: block; }
+.o3-ctl { position: absolute; top: 10px; left: 10px; z-index: 31; display: flex; align-items: center; gap: 8px; direction: rtl; }
+.o3-ctl #btn3d { font-size: 13px; padding: 8px 14px; border-radius: 11px; background: rgba(255,250,244,.94); color: var(--ink); box-shadow: 0 3px 10px rgba(0,0,0,.3); }
+.o3-bar { display: flex; gap: 8px; align-items: center; }
+.o3-bar button { font: inherit; font-size: 13px; border: 0; cursor: pointer; border-radius: 9px; padding: 6px 11px; background: transparent; color: var(--ink); }
+.o3-seg, .o3-lite { background: rgba(255,250,244,.94) !important; border-radius: 11px; padding: 3px; box-shadow: 0 3px 10px rgba(0,0,0,.25); }
+.o3-bar .o3-lite { padding: 8px 12px; }
+.o3-bar [aria-pressed="true"] { background: var(--red) !important; color: #fff; }
+.o3-tags { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+.o3-tag { position: absolute; left: 0; top: 0; direction: rtl; font-size: 12.5px; line-height: 1.35; font-weight: 700; white-space: nowrap; background: rgba(36,18,26,.82); color: #fff; border-radius: 8px; padding: 2px 8px; text-align: center; will-change: transform; }
+.o3-tag.real { background: var(--red); }
+.o3-tag small { display: block; font-size: 12px; font-weight: 600; max-width: 190px; overflow: hidden; text-overflow: ellipsis; }
+.o3-tag.work { background: #ffd166; color: #2a1c08; }
+.o3-tag.say { background: #fff; color: #2a1720; }
+.o3-tag.say small { white-space: normal; width: max-content; max-width: 210px; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; }
+.o3-pin { position: absolute; left: 0; top: 0; pointer-events: auto; cursor: pointer; direction: rtl; white-space: nowrap; font: inherit; font-size: 12.5px; font-weight: 700; color: #fff; background: rgba(20,23,30,.8); border: 1px solid rgba(255,255,255,.35); border-radius: 999px; padding: 4px 12px; }
+.o3-pin:hover { background: var(--red); }
 
 /* ===== المايك والمكالمة ===== */
 .mic.rec { box-shadow: 0 0 0 calc(var(--lvl, 0) * 10px) rgba(224, 72, 72, .35); }
@@ -905,3 +910,7 @@ body.ws-open .toast { inset-inline-start: auto; left: 18px; transform: none; bot
 .pb-link .row { display: flex; align-items: center; gap: 8px; margin: 4px 0; }
 .cal-top { padding-inline-end: 44px; }
 .modal-card.wide h2 { padding-inline-end: 0; }
+
+/* التسجيل شغال والزرار بتاعه مش باين */
+.mic-pill { position: fixed; bottom: 46px; left: 50%; transform: translateX(-50%); z-index: 1200; border: 0; cursor: pointer; font: inherit; font-weight: 700; color: #fff; background: #e04848; border-radius: 999px; padding: 9px 20px; box-shadow: 0 6px 20px rgba(0,0,0,.4); }
+.mic-pill.wait { background: #4a4a55; cursor: default; }

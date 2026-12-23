@@ -23,6 +23,15 @@ contextBridge.exposeInMainWorld('office', {
   reviewsList: invoke('reviews:list'),
   reviewsDelete: invoke('reviews:delete'),
   reviewsStart: invoke('reviews:start'),
+  siteList: invoke('site:list'),
+  siteGet: invoke('site:get'),
+  siteCreate: invoke('site:create'),
+  siteRewrite: invoke('site:rewrite'),
+  siteUpdate: invoke('site:update'),
+  siteApprove: invoke('site:approve'),
+  siteText: invoke('site:text'),
+  siteRemove: invoke('site:remove'),
+  sitePdf: invoke('site:pdf'),
   projectsState: invoke('projects:state'),
   projectsSave: invoke('projects:save'),
   projectsDelete: invoke('projects:delete'),
@@ -132,6 +141,7 @@ contextBridge.exposeInMainWorld('office', {
   openFile: invoke('library:open'),
   transcribe: invoke('voice:transcribe'),
   voicePrepare: invoke('voice:prepare'),
+  voiceLog: (step, info) => ipcRenderer.send('voice:log', { step, info }),
   boqOpenWindow: invoke('boq:window'),
   updateGet: invoke('update:get'),
   updateCheck: invoke('update:check'),
@@ -180,8 +190,16 @@ contextBridge.exposeInMainWorld('office', {
   boqOpenCalc: invoke('boq:openCalc'),
   boqDetails: invoke('boq:details'),
   boqQuoteFrom: invoke('boq:quoteFrom'),
+  // الـ Workflows والمهارات
+  wfState: invoke('wf:state'),
+  wfRun: invoke('wf:run'),
+  wfToggle: invoke('wf:toggle'),
+  skillsList: invoke('skills:list'),
+  skillsRead: invoke('skills:read'),
+  skillsSave: invoke('skills:save'),
+  skillsResearch: invoke('skills:research'),
   on: (channel, fn) => {
-    const allowed = ['tasks:changed', 'char:busy', 'rules:changed', 'report:new', 'voice:progress', 'group:msg', 'group:typing', 'library:changed', 'chat:delta', 'reviews:changed', 'moods:changed', 'cad:event', 'chat:step', 'update:state', 'approvals:changed', 'outbox:changed', 'meeting:msg', 'meeting:typing', 'events:changed', 'event:due', 'quote:open', 'projects:changed', 'followups:changed', 'collects:changed', 'suppliers:changed', 'live:event', 'ws:open', 'social:changed'];
+    const allowed = ['tasks:changed', 'char:busy', 'rules:changed', 'report:new', 'voice:progress', 'group:msg', 'group:typing', 'library:changed', 'chat:delta', 'reviews:changed', 'moods:changed', 'cad:event', 'chat:step', 'update:state', 'approvals:changed', 'outbox:changed', 'meeting:msg', 'meeting:typing', 'events:changed', 'event:due', 'quote:open', 'projects:changed', 'followups:changed', 'collects:changed', 'suppliers:changed', 'live:event', 'ws:open', 'social:changed', 'workflows:changed'];
     if (!allowed.includes(channel)) return;
     ipcRenderer.on(channel, (_e, payload) => fn(payload));
   },
