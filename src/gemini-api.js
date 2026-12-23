@@ -83,7 +83,28 @@ async function generate({ key, model, body, timeoutMs = 120000, noFallback = fal
   return { json: j || {}, ms, model };
 }
 
+// JSON schema العادي لصيغة responseSchema بتاعة Gemini (الأنواع بحروف كبيرة، ومن غير additionalProperties)
+function schemaOf(x) {
+  if (!x || typeof x !== 'object') return x;
+  const o = { type: String(x.type || 'string').toUpperCase() };
+  for (const k of ['description', 'enum', 'required']) if (x[k]) o[k] = x[k];
+  if (x.items) o.items = schemaOf(x.items);
+  if (x.properties) o.properties = Object.fromEntries(Object.entries(x.properties).map(([k, v]) => [k, schemaOf(v)]));
+  return o;
+}
+
+// المفتاح شغال والخدمة واصلة؟ (GET ببلاش، من غير توكنز)
+async function ping({ key, model }) {
+  const ctl = new AbortController();
+  const t = setTimeout(() => ctl.abort(), 15000);
+  try {
+    const r = await getFetch()(`${BASE}/models/${encodeURIComponent(model)}`, { headers: { 'x-goog-api-key': key }, signal: ctl.signal });
+    const j = await r.json().catch(() => null);
+    return { ok: r.ok, status: r.status, error: j?.error?.message || '' };
+  } catch (e) { return { ok: false, status: 0, error: ctl.signal.aborted ? 'ما ردش في الوقت' : String(e?.message || e) }; } finally { clearTimeout(t); }
+}
+
 const partsOf = (j) => j?.candidates?.[0]?.content?.parts || [];
 const textOf = (j) => partsOf(j).filter((p) => typeof p.text === 'string' && !p.thought).map((p) => p.text).join('').trim();
 
-module.exports = { BASE, WS_BASE, MODELS, FALLBACK, PRICE, costOf, generate, partsOf, textOf, NET_RE };
+module.exports = { BASE, WS_BASE, MODELS, FALLBACK, PRICE, costOf, generate, schemaOf, ping, partsOf, textOf, NET_RE };

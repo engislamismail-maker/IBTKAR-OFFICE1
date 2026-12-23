@@ -9,6 +9,29 @@ const WET_TYPES = new Set(['حمام', 'مطبخ', 'غسيل']);
 const TILE_WASTE = 0.10;
 const AC_TABLE = [[16, 1.5], [24, 2.25], [32, 3], [45, 4], [60, 5]]; // [لحد كام م²، حصان]
 const OUTDOOR_TYPES = new Set(['بلكونة']);
+// برا الباقة الأساسية: بتتحط في ورقة لوحدها علشان هامش التشطيب الأساسي يفضل واضح
+const EXTRA_CATS = new Set(['الألوميتال والشاترز', 'أعمال إضافية']);
+
+// الأسعار الإرشادية من supplier-prices.json. بنحط سعر بس للبند اللي سعره بنفس وحدته بالظبط، والباقي بيفضل فاضي
+function loadPrices(file) {
+  try {
+    const j = JSON.parse(fs.readFileSync(file || path.join(__dirname, '..', '..', 'assets', 'knowledge', 'supplier-prices.json'), 'utf8'));
+    return { updated: j.updated || '', get: (tab, key) => Number(j.items.find((x) => x.tab === tab && x.key === key)?.price) || 0 };
+  } catch { return null; }
+}
+function refPrice(prices, tab, key, basis) {
+  const price = prices?.get(tab, key) || 0;
+  return price ? { ref: r2(price), basis: `${basis} · ${prices.updated}` } : {};
+}
+function acRef(prices, breakdown) {
+  let sum = 0; let n = 0;
+  for (const [hp, count] of breakdown) {
+    const price = prices?.get('hvmp', `سبليت|${hp}`) || prices?.get('hvmp', `كونسيلد|${hp}`) || 0;
+    if (!price) return {};
+    sum += price * count; n += count;
+  }
+  return n ? { ref: r2(sum / n), basis: `متوسط الأجهزة (سبليت لحد 3 حصان، وكونسيلد للأكبر) من غير تركيب · ${prices.updated}` } : {};
+}
 
 // قدرة التكييف (حصان) للوحدة الواحدة حسب المساحة. أكبر من 60 م² بتتقسم على أكتر من وحدة (acUnits)
 function estimateAcHp(areaM2, type) {
@@ -79,6 +102,7 @@ function computeBoq(takeoff, opts = {}) {
   const heightM = Number(opts.ceilingHeightM) || 3.0;
   const heightAssumed = !opts.ceilingHeightM;
   const coastal = !!opts.coastal;
+  const prices = loadPrices(opts.pricesFile);
   const rooms = takeoff?.rooms || [];
   const assumptions = [];
   if (heightAssumed) assumptions.push(`ارتفاع السقف الصافي مفترض ${heightM} متر (افتراضي — يرجى التأكيد).`);
@@ -199,17 +223,18 @@ function computeBoq(takeoff, opts = {}) {
     { cat: 'الأرضيات والسيراميك', item: 'سيراميك أرضيات حمامات ومطبخ', unit: 'م²', qty: wetFloorWithWasteM2, waste: `${TILE_WASTE * 100}%`, note: `صافي ${r2(wetFloorM2)} م²` },
     { cat: 'الأرضيات والسيراميك', item: 'سيراميك حوائط حمامات ومطبخ (حتى 2.8 م)', unit: 'م²', qty: wetWallTileWithWasteM2, waste: `${TILE_WASTE * 100}%`, note: `صافي ${r2(wetWallsNetM2)} م²` },
     ...(outdoorFloorM2 > 0 ? [{ cat: 'الأرضيات والسيراميك', item: 'سيراميك بلكونات وتراس (خارجي مانع للانزلاق)', unit: 'م²', qty: outdoorFloorWithWasteM2, waste: `${TILE_WASTE * 100}%`, note: `صافي ${r2(outdoorFloorM2)} م²` }] : []),
-    ...(gypsumWhiteM2 > 0 ? [{ cat: 'الأسقف والجبس بورد', item: 'جبس بورد أبيض عادي (ريسبشن وغرف)', unit: 'م²', qty: gypsumWhiteM2, waste: '10%', note: ceilDrawnM2 ? 'من ليرة الأسقف' : 'افتراضي لكامل المسطح الجاف' }] : []),
-    ...(gypsumGreenM2 > 0 ? [{ cat: 'الأسقف والجبس بورد', item: 'جبس بورد أخضر مقاوم للرطوبة (حمامات/غسيل/ساحل)', unit: 'م²', qty: gypsumGreenM2, waste: '10%', note: coastal ? 'ساحل شمالي: كامل الوحدة أخضر' : 'مناطق رطبة' }] : []),
-    ...(gypsumRedM2 > 0 ? [{ cat: 'الأسقف والجبس بورد', item: 'جبس بورد أحمر مقاوم للحريق (مطبخ)', unit: 'م²', qty: gypsumRedM2, waste: '10%', note: 'المطبخ' }] : []),
+    ...(gypsumWhiteM2 > 0 ? [{ cat: 'الأسقف والجبس بورد', item: 'جبس بورد أبيض عادي (ريسبشن وغرف)', unit: 'م²', qty: gypsumWhiteM2, waste: '10%', note: ceilDrawnM2 ? 'من ليرة الأسقف' : 'افتراضي لكامل المسطح الجاف', ...refPrice(prices, 'gyp', 'أبيض', 'سعر اللوح بس') }] : []),
+    ...(gypsumGreenM2 > 0 ? [{ cat: 'الأسقف والجبس بورد', item: 'جبس بورد أخضر مقاوم للرطوبة (حمامات/غسيل/ساحل)', unit: 'م²', qty: gypsumGreenM2, waste: '10%', note: coastal ? 'ساحل شمالي: كامل الوحدة أخضر' : 'مناطق رطبة', ...refPrice(prices, 'gyp', 'أخضر (ضد الرطوبة)', 'سعر اللوح بس') }] : []),
+    ...(gypsumRedM2 > 0 ? [{ cat: 'الأسقف والجبس بورد', item: 'جبس بورد أحمر مقاوم للحريق (مطبخ)', unit: 'م²', qty: gypsumRedM2, waste: '10%', note: 'المطبخ', ...refPrice(prices, 'gyp', 'أحمر (ضد الحريق)', 'سعر اللوح بس') }] : []),
     { cat: 'الأسقف والجبس بورد', item: 'بيوت نور ومجاري إضاءة مخفية (LED Cove)', unit: 'م.ط', qty: lightCoveM, waste: '—', note: ceilLinesM ? 'من ليرة الأسقف' : 'تقديري 75% من محيط الجاف (افتراضي)' },
     { cat: 'أعمال الدهانات', item: 'دهانات حوائط جافة (تأسيس سيلر + 3 معجون + بطانة + وشين)', unit: 'م²', qty: paintWallsM2, waste: '—', note: 'دهانات الجزيرة / جوتن — بعد خصم الفتحات والمناطق الرطبة' },
     { cat: 'أعمال الدهانات', item: 'دهانات أسقف (داخلي كامل)', unit: 'م²', qty: paintCeilingsM2, waste: '—', note: 'إجمالي مسطح الأسقف' },
-    { cat: 'أعمال الدهانات', item: 'إجمالي مسطح الدهانات (حوائط + أسقف)', unit: 'م²', qty: paintTotalM2, waste: '—', note: 'للمراجعة بس: مجموع البندين اللي فوق، ما يتسعرش معاهم' },
+    { cat: 'أعمال الدهانات', item: 'إجمالي مسطح الدهانات (حوائط + أسقف)', unit: 'م²', qty: paintTotalM2, waste: '—', note: 'للمراجعة بس: مجموع البندين اللي فوق، ما يتسعرش معاهم', review: true },
     { cat: 'الألوميتال والشاترز', item: 'شبابيك وبلكونات ألوميتال (إجمالي المسطح)', unit: 'م²', qty: r2(winAreaM2), waste: '—', note: `العدد: ${winCount} شباك` },
     { cat: 'النجارة والأبواب', item: 'أبواب خشب / مصفحة (إجمالي العدد)', unit: 'عدد', qty: doorCount, waste: '—', note: `إجمالي مسطح ${r2(doorAreaM2)} م²` },
     { cat: 'الكهرباء والإضاءة', item: 'سبوتات إضاءة LED غاطسة (تقديري حسب الـ Lux)', unit: 'عدد', qty: totalSpots, waste: '—', note: 'تقدير أولي لحين اعتماد لوحة الكهرباء (افتراضي)' },
-    { cat: 'التكييفات', item: 'تكييفات (توزيع القدرات التقديري حسب المساحة)', unit: 'وحدة', qty: Object.values(acBreakdown).reduce((a, b) => a + b, 0), waste: '—', note: Object.entries(acBreakdown).map(([k, v]) => `${v} × ${k}`).join(' ، ') || '—' },
+    { cat: 'التكييفات', item: 'تكييفات (توزيع القدرات التقديري حسب المساحة)', unit: 'وحدة', qty: Object.values(acBreakdown).reduce((a, b) => a + b, 0), waste: '—', note: Object.entries(acBreakdown).map(([k, v]) => `${v} × ${k}`).join(' ، ') || '—', ...acRef(prices, Object.entries(acBreakdown).map(([k, v]) => [parseFloat(k), v])) },
+    { cat: 'الألوميتال والشاترز', item: 'شاترز للشبابيك (لو العميل طلبها)', unit: 'م²', qty: r2(winAreaM2), waste: '—', note: 'نفس مسطح الشبابيك' },
   ];
 
   return {
@@ -242,25 +267,39 @@ function exportBoqFiles(boqData, outDir) {
   const xlsxPath = path.join(outDir, `${baseName}.xlsx`);
   const mdPath = path.join(outDir, `${baseName}.md`);
 
+  const core = boqData.boqItems.filter((x) => !EXTRA_CATS.has(x.cat));
+  const extras = [...boqData.boqItems.filter((x) => EXTRA_CATS.has(x.cat)), { cat: 'أعمال إضافية', item: 'أي أعمال تانية خارج الباقة (اكتبها هنا)', unit: '', qty: '', waste: '—', note: '' }];
+
   // 1. Excel Workbook via xlsx (موجود في package.json)
   let xlsxOk = false;
   let xlsxError = '';
   try {
     const XLSX = require('xlsx');
     const wb = XLSX.utils.book_new();
-    const s1 = XLSX.utils.json_to_sheet(boqData.boqItems.map((x, i) => ({
-      'م': i + 1,
-      'التصنيف': x.cat,
-      'البند': x.item,
-      'الوحدة': x.unit,
-      'الكمية': x.qty,
-      'نسبة الهالك': x.waste,
-      'سعر الوحدة (ج.م)': '',
-      'الإجمالي (ج.م)': '',
-      'ملاحظات': x.note,
-    })));
-    s1['!cols'] = [{ wch: 5 }, { wch: 20 }, { wch: 46 }, { wch: 8 }, { wch: 12 }, { wch: 10 }, { wch: 16 }, { wch: 16 }, { wch: 38 }];
-    XLSX.utils.book_append_sheet(wb, s1, 'حصر الكميات BOQ');
+    // عمود "سعر الوحدة" فاضي لإسلام، والإجمالي بيتحسب لوحده أول ما يكتب السعر. الإرشادي جنبه للمقارنة بس.
+    const priced = (items) => {
+      const ws = XLSX.utils.json_to_sheet(items.map((x, i) => ({
+        'م': i + 1,
+        'التصنيف': x.cat,
+        'البند': x.item,
+        'الوحدة': x.unit,
+        'الكمية': x.qty,
+        'نسبة الهالك': x.waste,
+        'إرشادي (ج.م)': x.ref || '',
+        'إجمالي إرشادي (ج.م)': x.ref ? r2(x.ref * x.qty) : '',
+        'سعر الوحدة (ج.م)': '',
+        'الإجمالي (ج.م)': '',
+        'ملاحظات': x.note,
+        'أساس السعر الإرشادي': x.ref ? `خامات بس: ${x.basis}` : '',
+      })));
+      items.forEach((x, i) => { if (!x.review) ws[`J${i + 2}`] = { t: 's', v: '', f: `IF(I${i + 2}="","",E${i + 2}*I${i + 2})` }; });
+      const end = items.length + 1;
+      XLSX.utils.sheet_add_aoa(ws, [['', '', 'الإجمالي (الإرشادي مجموع البنود اللي ليها سعر بس)', '', '', '', '', r2(items.reduce((t, x) => t + (x.ref ? x.ref * x.qty : 0), 0)) || '', '', { t: 'n', v: 0, f: `SUM(J2:J${end})` }]], { origin: -1 });
+      ws['!cols'] = [{ wch: 5 }, { wch: 20 }, { wch: 46 }, { wch: 8 }, { wch: 12 }, { wch: 10 }, { wch: 14 }, { wch: 18 }, { wch: 16 }, { wch: 16 }, { wch: 38 }, { wch: 46 }];
+      return ws;
+    };
+    XLSX.utils.book_append_sheet(wb, priced(core), 'حصر الكميات BOQ');
+    XLSX.utils.book_append_sheet(wb, priced(extras), 'خارج الباقة الأساسية');
 
     const s2 = XLSX.utils.json_to_sheet(boqData.rooms.map((rm, i) => ({
       'م': i + 1,
@@ -305,9 +344,14 @@ function exportBoqFiles(boqData, outDir) {
     `> التاريخ: ${stamp} | إجمالي المسطح المرصود: **${boqData.totalRoomAreaM2} م²** | ارتفاع السقف: **${boqData.ceilingHeightM} م**`,
     '',
     '## 1. ملخص البنود والكميات',
-    '| # | التصنيف | البند | الوحدة | الكمية | الهالك | ملاحظات |',
-    '|---|---|---|---|---:|---|---|',
-    ...boqData.boqItems.map((x, i) => `| ${i + 1} | ${x.cat} | ${x.item} | ${x.unit} | **${x.qty}** | ${x.waste} | ${x.note} |`),
+    '| # | التصنيف | البند | الوحدة | الكمية | الهالك | إرشادي ج.م (خامات بس) | ملاحظات |',
+    '|---|---|---|---|---:|---|---:|---|',
+    ...core.map((x, i) => `| ${i + 1} | ${x.cat} | ${x.item} | ${x.unit} | **${x.qty}** | ${x.waste} | ${x.ref || '—'} | ${x.note} |`),
+    '',
+    '### خارج الباقة الأساسية',
+    '| التصنيف | البند | الوحدة | الكمية | ملاحظات |',
+    '|---|---|---|---:|---|',
+    ...extras.filter((x) => x.qty !== '').map((x) => `| ${x.cat} | ${x.item} | ${x.unit} | ${x.qty} | ${x.note} |`),
     '',
     '## 2. تفاصيل الفراغات',
     '| الفراغ | النوع | المساحة م² | المحيط م.ط | التكييف المقترح | سبوتات | الجبس |',

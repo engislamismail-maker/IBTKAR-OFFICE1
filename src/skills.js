@@ -2,9 +2,17 @@
 // Pure JS — zero native modules.
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 
 const BRAIN_FILES = ['company-brain.md', 'business-dev.md', 'agent-os.md', 'market-intelligence-sop.md'];
 const SAFE_NAME = (s) => String(s || 'skill').toLowerCase().replace(/\.md$/i, '').replace(/[^a-z0-9\u0600-\u06ff_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'skill';
+
+// ملفات اتغيرت في نسخة جديدة: لو اللي على الجهاز هو القديم بالحرف (محدش عدّله) بيتحدّث، غير كده بيفضل زي ما هو
+const OLD_SHIPPED = {
+  'kiro/competitor-trend-radar.md': '070ac339e9fd5c3732783c8759866b8c8b6408ad', // 0.28
+  'mohra/lead-qualification-sop.md': '30545f7851c63352cce565f0972c146bb9c93404', // 0.28
+};
+const sha = (f) => crypto.createHash('sha1').update(fs.readFileSync(f, 'utf8').replace(/\r/g, '')).digest('hex');
 
 class SkillsManager {
   constructor({ storeDir, assetsDir }) {
@@ -33,7 +41,7 @@ class SkillsManager {
         fs.mkdirSync(destDir, { recursive: true });
         for (const f of fs.readdirSync(srcDir).filter((x) => x.endsWith('.md'))) {
           const dest = path.join(destDir, f);
-          if (!fs.existsSync(dest)) fs.copyFileSync(path.join(srcDir, f), dest);
+          if (!fs.existsSync(dest) || (OLD_SHIPPED[`${id}/${f}`] && sha(dest) === OLD_SHIPPED[`${id}/${f}`])) fs.copyFileSync(path.join(srcDir, f), dest);
         }
       }
     }

@@ -103,7 +103,7 @@ function wfInputForm(wf) {
       <textarea id="wfReq" rows="2" placeholder="المطلوب بالتفصيل (مثلاً: تقسيمة مطبخ 4x3.5م + دريسنج ماستر 3x2.6م مع توزيع كهرباء)"></textarea>
     </div>`;
   }
-  return '<p class="hint">يشتغل تلقائياً على بيانات الحسابات والـ BOQ الحالية بدون مدخلات.</p>';
+  return '<p class="hint">يشتغل على بيانات البرنامج الحالية من غير مدخلات.</p>';
 }
 
 function wfCollectInput(wf) {

@@ -56,6 +56,7 @@ function office(name, input, timeout = 180000) {
   });
 }
 
+const TEAM = ['kiro', 'mohra', 'kareem', 'sarah', 'mahmoud', 'mo']; // نفس REAL_TEAM في agent.js (الملف ده بيتنسخ لوحده برا البرنامج)
 const OFFICE_TOOLS = [
   {
     name: 'save_rule',
@@ -84,8 +85,8 @@ const OFFICE_TOOLS = [
   {
     name: 'assign_task',
     only: ['boussy'],
-    description: 'Boussy only: hand a task to a working teammate (kiro = marketing, mohra = customer service, kareem = shop drawings/BOQ). Every task goes into the company calendar and MUST have due_at (ISO local deadline like 2026-12-07T17:00) or a recurrence (daily = every day except Friday, weekdays = Sun–Thu, weekly with days_of_week 0=Sun..6=Sat, monthly) with time "HH:MM". One-off tasks start immediately; recurring ones wait for Islam\'s approval. notify_telegram + telegram_message = at each occurrence that employee\'s own Telegram bot messages Islam (e.g. Kiro asking every morning for today\'s story videos).',
-    inputSchema: { type: 'object', properties: { to: { type: 'string', enum: ['kiro', 'mohra', 'kareem'] }, title: { type: 'string' }, details: { type: 'string' }, due_at: { type: 'string', description: 'ISO local deadline, or empty string when recurrence is set' }, recurrence: { type: 'string', enum: ['none', 'daily', 'weekdays', 'weekly', 'monthly'] }, time: { type: 'string', description: 'HH:MM for recurring tasks' }, days_of_week: { type: 'array', items: { type: 'number' } }, notify_telegram: { type: 'boolean' }, telegram_message: { type: 'string' } }, required: ['to', 'title', 'details', 'due_at'] },
+    description: 'Boussy only: hand a task to a working teammate (kiro = marketing, mohra = customer service, kareem = shop drawings/BOQ, sarah = interior design/mood boards, mahmoud = accounting/collections, mo = sales/new leads). Every task goes into the company calendar and MUST have due_at (ISO local deadline like 2026-12-07T17:00) or a recurrence (daily = every day except Friday, weekdays = Sun–Thu, weekly with days_of_week 0=Sun..6=Sat, monthly) with time "HH:MM". One-off tasks start immediately; recurring ones wait for Islam\'s approval. notify_telegram + telegram_message = at each occurrence that employee\'s own Telegram bot messages Islam (e.g. Kiro asking every morning for today\'s story videos).',
+    inputSchema: { type: 'object', properties: { to: { type: 'string', enum: TEAM }, title: { type: 'string' }, details: { type: 'string' }, due_at: { type: 'string', description: 'ISO local deadline, or empty string when recurrence is set' }, recurrence: { type: 'string', enum: ['none', 'daily', 'weekdays', 'weekly', 'monthly'] }, time: { type: 'string', description: 'HH:MM for recurring tasks' }, days_of_week: { type: 'array', items: { type: 'number' } }, notify_telegram: { type: 'boolean' }, telegram_message: { type: 'string' } }, required: ['to', 'title', 'details', 'due_at'] },
     run: (a) => office('assign_task', a),
   },
   {
@@ -98,9 +99,23 @@ const OFFICE_TOOLS = [
   {
     name: 'autocad_export_boq',
     only: ['kareem'],
-    description: 'Kareem only: full quantity takeoff of the drawing open in AutoCAD (or, if AutoCAD is closed, the latest saved plan) into an Excel .xlsx BOQ + Markdown report in out/, delivered to Islam in your chat. Quantities only, no prices. Pass ceiling_height_m only if Islam gave it or it is written on the drawing; otherwise 3.0 m is used and marked as an assumption. coastal=true for North Coast projects (green gypsum everywhere).',
+    description: 'Kareem only: full quantity takeoff of the drawing open in AutoCAD (or, if AutoCAD is closed, the latest saved plan) into an Excel .xlsx BOQ + Markdown report in out/, delivered to Islam in your chat. Every item has an indicative supplier price where one is known (material only) next to an empty price column for Islam. If project is given, a summary calculation is also saved in the BOQ calculator. Pass ceiling_height_m only if Islam gave it or it is written on the drawing; otherwise 3.0 m is used and marked as an assumption. coastal=true for North Coast projects (green gypsum everywhere).',
     inputSchema: { type: 'object', properties: { project: { type: 'string' }, ceiling_height_m: { type: 'number' }, coastal: { type: 'boolean' } } },
     run: (a) => office('autocad_export_boq', a, 10 * 60 * 1000), // قراءة اللوحة + المراجعة ممكن يعدّوا ٣ دقايق
+  },
+  {
+    name: 'lead_list',
+    only: ['mo', 'mohra', 'boussy'],
+    description: 'The sales pipeline (leads): name, phone, chat, stage, details, last update. stage filters by one stage.',
+    inputSchema: { type: 'object', properties: { stage: { type: 'string' } } },
+    run: (a) => office('lead_list', a),
+  },
+  {
+    name: 'lead_update',
+    only: ['mo', 'mohra', 'boussy'],
+    description: 'Add a lead or update an existing one (pass id from lead_list to update; without id it matches by phone or chat, or creates a new lead). stage: جديد | تواصل | معاينة | عرض سعر | متابعة | تعاقد | مرفوض. notes = what happened, short.',
+    inputSchema: { type: 'object', properties: { id: { type: 'string' }, name: { type: 'string' }, phone: { type: 'string' }, chat: { type: 'string' }, location: { type: 'string' }, details: { type: 'string' }, notes: { type: 'string' }, stage: { type: 'string', enum: ['جديد', 'تواصل', 'معاينة', 'عرض سعر', 'متابعة', 'تعاقد', 'مرفوض'] } } },
+    run: (a) => office('lead_update', a),
   },
   {
     name: 'boq_list',
@@ -134,20 +149,20 @@ const OFFICE_TOOLS = [
   },
   {
     name: 'calendar_add',
-    description: 'PROPOSE an item in the company calendar (Islam must approve it on his board). Either an event: at = ISO local date-time like 2026-12-07T11:00, kind: meeting | visit (site visit/معاينة) | deadline | call | post | other. Or a recurring task for one employee: set assignee (kiro | mohra | kareem) + recurrence (daily | weekdays | weekly | monthly) + time "HH:MM" (+ days_of_week for weekly, 0=Sun..6=Sat; Friday is skipped unless included), optionally notify_telegram + telegram_message.',
-    inputSchema: { type: 'object', properties: { title: { type: 'string' }, at: { type: 'string' }, kind: { type: 'string', enum: ['meeting', 'visit', 'deadline', 'call', 'post', 'other'] }, members: { type: 'array', items: { type: 'string' } }, notes: { type: 'string' }, assignee: { type: 'string', enum: ['kiro', 'mohra', 'kareem'] }, recurrence: { type: 'string', enum: ['none', 'daily', 'weekdays', 'weekly', 'monthly'] }, time: { type: 'string' }, days_of_week: { type: 'array', items: { type: 'number' } }, notify_telegram: { type: 'boolean' }, telegram_message: { type: 'string' } }, required: ['title', 'kind'] },
+    description: 'PROPOSE an item in the company calendar (Islam must approve it on his board). Either an event: at = ISO local date-time like 2026-12-07T11:00, kind: meeting | visit (site visit/معاينة) | deadline | call | post | other. Or a recurring task for one employee: set assignee (kiro | mohra | kareem | sarah | mahmoud | mo) + recurrence (daily | weekdays | weekly | monthly) + time "HH:MM" (+ days_of_week for weekly, 0=Sun..6=Sat; Friday is skipped unless included), optionally notify_telegram + telegram_message.',
+    inputSchema: { type: 'object', properties: { title: { type: 'string' }, at: { type: 'string' }, kind: { type: 'string', enum: ['meeting', 'visit', 'deadline', 'call', 'post', 'other'] }, members: { type: 'array', items: { type: 'string' } }, notes: { type: 'string' }, assignee: { type: 'string', enum: TEAM }, recurrence: { type: 'string', enum: ['none', 'daily', 'weekdays', 'weekly', 'monthly'] }, time: { type: 'string' }, days_of_week: { type: 'array', items: { type: 'number' } }, notify_telegram: { type: 'boolean' }, telegram_message: { type: 'string' } }, required: ['title', 'kind'] },
     run: (a) => office('calendar_add', a),
   },
   {
     name: 'followup_add',
-    only: ['mohra'],
+    only: ['mohra', 'mo'],
     description: 'Schedule a WhatsApp follow-up to a client (chat = exact WhatsApp chat name, or phone). when = ISO local date-time like 2026-12-07T11:00. text = the ready message in the agreed tone. At that time it goes to Islam for approval; it is never sent on its own.',
     inputSchema: { type: 'object', properties: { chat: { type: 'string' }, phone: { type: 'string' }, when: { type: 'string' }, text: { type: 'string' }, why: { type: 'string' } }, required: ['when', 'text'] },
     run: (a) => office('followup_add', a),
   },
   {
     name: 'followup_list',
-    only: ['mohra', 'boussy'],
+    only: ['mohra', 'mo', 'boussy'],
     description: 'The WhatsApp follow-up schedule (who, when, message, status). all=true includes sent/cancelled.',
     inputSchema: { type: 'object', properties: { all: { type: 'boolean' } } },
     run: (a) => office('followup_list', a),
@@ -166,21 +181,21 @@ const OFFICE_TOOLS = [
   },
   {
     name: 'wa_chats',
-    only: ['kiro', 'mohra', 'boussy'],
+    only: ['kiro', 'mohra', 'mo', 'mahmoud', 'boussy'],
     description: 'Company WhatsApp (open inside the office app): list the most recent chats with last message, time and unread count.',
     inputSchema: { type: 'object', properties: { limit: { type: 'number' } } },
     run: (a) => office('wa_chats', a),
   },
   {
     name: 'wa_read',
-    only: ['kiro', 'mohra', 'boussy'],
+    only: ['kiro', 'mohra', 'mo', 'mahmoud', 'boussy'],
     description: 'Company WhatsApp: open a chat by its exact name (as in wa_chats) and read its last messages (time, sender, text; image=true for photos).',
     inputSchema: { type: 'object', properties: { chat: { type: 'string' }, limit: { type: 'number' } }, required: ['chat'] },
     run: (a) => office('wa_read', a),
   },
   {
     name: 'wa_send',
-    only: ['kiro', 'mohra'],
+    only: ['kiro', 'mohra', 'mo', 'mahmoud'],
     description: 'Company WhatsApp: PREPARE a message to a chat (exact name) or a phone number. It is NOT sent: it goes to Islam\'s approval list and is sent only when he presses Send. Write the final ready-to-send text in Egyptian Arabic.',
     inputSchema: { type: 'object', properties: { chat: { type: 'string' }, phone: { type: 'string', description: 'Egyptian mobile like 01xxxxxxxxx, only for a new contact' }, text: { type: 'string' }, why: { type: 'string', description: 'one line for Islam: why this message' } }, required: ['text'] },
     run: (a) => office('wa_send', a),

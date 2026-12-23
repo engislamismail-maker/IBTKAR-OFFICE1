@@ -27,7 +27,7 @@ function renderBoard() {
   const todayEv = (S.events || []).filter((e) => e.status === 'ok' && dkDay(e.at) === dkDay(now));
   const todayDue = tasks.filter((t) => !isTpl(t) && t.dueAt && dkDay(t.dueAt) === dkDay(now) && t.status !== 'approved');
   const todayRec = tasks.filter((t) => isTpl(t) && t.status === 'scheduled' && !t.paused && t.nextAt && dkDay(t.nextAt) === dkDay(now));
-  const running = tasks.filter((t) => t.status === 'running');
+  const running = tasks.filter((t) => t.status === 'running' || (t.status === 'queued' && t.bg));
   const busyOnly = [...busy.entries()].filter(([id]) => !running.some((t) => t.charId === id));
   const late = tasks.filter((t) => !isTpl(t) && t.dueAt && t.dueAt < now && !['approved', 'review'].includes(t.status));
   const dayAgo = now - 3 * 864e5;
@@ -64,7 +64,7 @@ function renderBoard() {
       ${needN ? '' : '<div class="be">مفيش حاجة مستنياك 👌</div>'}
     </section>
     <section class="bs run"><h4>⏳ شغال دلوقتي <span>${running.length + busyOnly.length + sched.length + socialReady.length}</span></h4>
-      ${running.map((t) => `<div class="bi" data-task="${t.id}"><div><b>${esc(dkWho(t.charId))}</b>: ${esc(t.title)}</div><small>بدأ ${dkAgo(t.createdAt)}${t.dueAt ? ` · التسليم ${dkAgo(t.dueAt)}` : ''}</small></div>`).join('')}
+      ${running.map((t) => `<div class="bi" data-task="${t.id}"><div><b>${esc(dkWho(t.charId))}</b>: ${esc(t.title)}</div><small>${t.status === 'queued' ? '🕒 مستني دوره من' : 'بدأ'} ${dkAgo(t.createdAt)}${t.dueAt ? ` · التسليم ${dkAgo(t.dueAt)}` : ''}</small></div>`).join('')}
       ${busyOnly.map(([id, label]) => `<div class="bi" data-char="${id}"><div><b>${esc(dkWho(id))}</b>: ${esc(label)}</div></div>`).join('')}
       ${socialReady.map((x) => `<div class="bi so ready" data-so="${x.id}">${thumb(x)}<div>📸 ${SOCIAL_KIND[x.kind] || 'بوست'} جاهز تنشره</div><small>${esc((x.caption || '').slice(0, 70))}</small><div class="ba"><button data-s="open">افتح ميتا</button><button data-s="pub">✅ اتنشر</button></div></div>`).join('')}
       ${sched.map((o) => `<div class="bi" data-wsch="${o.id}"><div>🕒 📱 ${esc(dkWho(o.charId))} ← <b>${esc(o.chat || o.phone)}</b> · ${dkAgo(o.sendAt)}</div><small>${esc(o.text.slice(0, 80))}</small><div class="ba"><button data-ws="now">ابعت دلوقتي</button><button data-ws="cancel">إلغاء</button></div></div>`).join('')}
