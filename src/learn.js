@@ -1,11 +1,13 @@
 // التعلم من ملاحظات إسلام: لما يعدّل بإيده مسودة موظف قبل ما تتبعت، بنحفظ "قبل وبعد" في طابور،
 // ومرة واحدة آخر اليوم الموظف يقارن ويطلّع قواعد عامة لدليل شغله. لو مفيش تعديلات، مفيش أي استهلاك.
+// وكل تعديل بيتسجل كمان في learned-edits.json (style-learning.js) علشان الموظف يقلّد صيغة إسلام من أول رسالة بعدها.
+const { squash } = require('./style-learning');
 const MAX_PER_CHAR = 12;
-const squash = (s) => String(s || '').replace(/\s+/g, ' ').trim();
 
 class Learn {
-  constructor(store) {
+  constructor(store, style) {
     this.store = store;
+    this.style = style;
     if (!Array.isArray(store.data.learnQueue)) store.data.learnQueue = [];
   }
 
@@ -17,7 +19,7 @@ class Learn {
     const from = old ? old.before : String(before || '');
     if (!squash(from) || !squash(after)) return false;
     if (squash(from) === squash(after)) {
-      if (old) { this.store.data.learnQueue = this.queue.filter((x) => x !== old); this.store.save(); }
+      if (old) { this.store.data.learnQueue = this.queue.filter((x) => x !== old); this.store.save(); this.style?.dropEdit(charId, key); }
       return false;
     }
     if (old) { old.after = String(after).slice(0, 2500); old.at = Date.now(); } else {
@@ -26,6 +28,7 @@ class Learn {
       if (mine.length > MAX_PER_CHAR) this.store.data.learnQueue = this.queue.filter((x) => x !== mine[0]);
     }
     this.store.save();
+    try { this.style?.addEdit(charId, { key, kind, before: from, after }); } catch { /* الطابور اتحفظ، والملف مش شرط */ }
     return true;
   }
 
@@ -55,7 +58,7 @@ class Learn {
       '- ما تكررش قاعدة موجودة في دليل شغلك.',
       '- بحد أقصى ٣ قواعد، كل واحدة جملة قصيرة، ومن غير أسماء عملاء ولا أرقام. لو مفيش تفضيل واضح رجّع قايمة فاضية.',
     ].join('\n');
-    const r = await brain.structured(charId, prompt, { type: 'object', properties: { rules: { type: 'array', items: { type: 'string' } } }, required: ['rules'] }, { effort: 'low', timeoutMs: 3 * 60 * 1000 });
+    const r = await brain.fastStructured(charId, prompt, { type: 'object', properties: { rules: { type: 'array', items: { type: 'string' } } }, required: ['rules'] }, { timeoutMs: 3 * 60 * 1000 });
     const events = [];
     for (const rule of (r?.rules || []).slice(0, 3)) brain.runTool(charId, { id: 'learn', name: 'save_rule', input: { rule }, from: 'edits' }, events);
     return events.length;

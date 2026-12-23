@@ -33,7 +33,7 @@ function md(text) {
 }
 
 const EMOTIONS = ['مبسوط', 'عادي', 'متحمس', 'مضغوط', 'متضايق', 'تعبان'];
-const STATUS = { queued: '🌙 مستني بالليل', running: 'شغال عليه', review: 'مستني مراجعتك', approved: 'تمام ✅', error: 'اتعطل' };
+const STATUS = { queued: '🕒 مستني دوره', running: 'شغال عليه', review: 'مستني مراجعتك', approved: 'تمام ✅', error: 'اتعطل' };
 
 let S = null;               // الحالة من البرنامج الأساسي
 let selected = null;        // id الشخصية المفتوحة
@@ -310,6 +310,7 @@ function renderDrawer() {
   if (c.id === 'mohra') tabs.splice(1, 0, ['week', '🗓️ جروبات العملاء'], ['wa', '💬 الواتساب والفولو اب']);
   if (c.id === 'boussy') tabs.splice(1, 0, ['reports', '🗂️ التقارير']);
   if (c.id === 'kiro') tabs.splice(1, 0, ['meta', '📸 إنستجرام']);
+  if (c.id === 'mo') tabs.splice(1, 0, ['leads', '💼 المبيعات (Leads)']);
   const ti = tabs.findIndex(([k]) => k === 'tasks');
   if (ti > 1) tabs.splice(1, 0, ...tabs.splice(ti, 1)); // التاسكات دايمًا جنب الشات
   if (!tabs.some(([k]) => k === tab)) tab = tabs[0][0];
@@ -325,7 +326,7 @@ function renderDrawer() {
     <div class="tabs">${tabs.map(([k, l]) => `<button data-tab="${k}" class="${k === tab ? 'active' : ''}">${l}</button>`).join('')}</div>
     <div id="pane" class="tabpane ${tab === 'chat' ? 'chat' : ''}"></div>`;
   $('#drawerBody').querySelectorAll('.tabs button').forEach((b) => b.addEventListener('click', () => { tab = b.dataset.tab; renderDrawer(); }));
-  ({ chat: paneChat, tasks: paneTasks, rules: paneRules, control: paneControl, about: paneAbout, hr: paneHr, review: paneReview, pc: panePc, mood: paneMood, money: paneMoney, wa: paneWa, week: paneWeek, reports: paneReports, meta: paneKiroMeta, skills: paneSkills })[tab](c, $('#pane'));
+  ({ chat: paneChat, tasks: paneTasks, rules: paneRules, control: paneControl, about: paneAbout, hr: paneHr, review: paneReview, pc: panePc, mood: paneMood, money: paneMoney, wa: paneWa, week: paneWeek, reports: paneReports, meta: paneKiroMeta, skills: paneSkills, leads: paneLeads })[tab](c, $('#pane'));
 }
 
 // ===== جروب ابتكار =====
@@ -1604,7 +1605,7 @@ const PLAN_ST = { todo: '⚪ لسه', doing: '⏳ شغال', done: '✅ خلص' 
 function ownerName(o) { return byId(o)?.name || o || 'من غير مسؤول'; }
 function planHtml(p) {
   const plan = (p.plan || []).slice().sort((a, b) => a.stage - b.stage || (a.dueAt || 9e15) - (b.dueAt || 9e15));
-  const real = S.characters.filter((c) => c.real || c.id === 'mahmoud');
+  const real = S.characters.filter((c) => c.real);
   const who = {};
   for (const it of plan) { const w = (who[it.owner || ''] = who[it.owner || ''] || { open: 0, done: 0 }); if (it.status === 'done') w.done++; else w.open++; }
   const whoHtml = Object.entries(who).map(([o, n]) => `<span class="pwho">${byId(o) ? `<img src="${face(o)}" alt="">` : '👷'} <b>${esc(ownerName(o))}</b> ${n.open ? `${n.open} شغال عليه` : ''}${n.open && n.done ? ' · ' : ''}${n.done ? `${n.done} خلص` : ''}</span>`).join('');
@@ -1936,7 +1937,7 @@ function speedPicker(id) {
 function speedOf(id) { return document.querySelector(`input[name="${id}"]:checked`)?.value || 'mid2'; }
 
 // ===== بوسي على تليجرام =====
-const TG_WHO = { boussy: 'بوسي (المكتب كله)', kiro: 'كيرو', mohra: 'مهرة', kareem: 'كريم' };
+const TG_WHO = { boussy: 'بوسي (المكتب كله)', kiro: 'كيرو', mohra: 'مهرة', kareem: 'كريم', sarah: 'سارة', mahmoud: 'محمود', mo: 'مو' };
 async function openTelegram(charId = 'boussy') {
   const t = await office.tgState(charId);
   const st = { on: '🟢 شغال', connecting: '⏳ بيتوصل...', retrying: '🟠 بيحاول يتوصل تاني', error: '🔴 مش شغال', off: '⚪ مقفول' }[t.status] || t.status;
@@ -1970,7 +1971,9 @@ async function openTelegram(charId = 'boussy') {
     ${main ? `<div class="card"><h4>بتعمل إيه من هناك؟</h4><ul class="plain">
       <li>اكتب عادي → بوسي ترد.</li><li>ابدأ باسم حد → هو اللي يرد (مثلاً: "كيرو فكرة بوست للجمعة").</li>
       <li>🎤 فويس → يتكتب ويترد عليه.</li><li>📷 صور وملفات → تتحفظ في ملفات الشركة والمسؤول يقراها.</li>
-      <li><code dir="ltr">/report</code> تقرير النهارده · <code dir="ltr">/projects</code> تنبيهات المشاريع</li></ul></div>` : ''}`);
+      <li>✅ أي رسالة أو بوست مستني موافقتك بيوصلك بزراير: تمام، عدّل (كتابة أو فويس)، أو الغي.</li>
+      <li><code dir="ltr">/status</code> حالة البرنامج · <code dir="ltr">/pending</code> اللي مستني موافقتك · <code dir="ltr">/run</code> شغّل أي Workflow</li>
+      <li><code dir="ltr">/report</code> حصاد النهارده · <code dir="ltr">/projects</code> تنبيهات المشاريع</li></ul></div>` : ''}`);
   document.querySelectorAll('[data-tgc]').forEach((b) => b.addEventListener('click', () => openTelegram(b.dataset.tgc)));
   $('#tgSave').addEventListener('click', async () => {
     const v = $('#tgToken').value.trim();
@@ -2095,12 +2098,20 @@ function openSettings() {
       <div style="display:grid;grid-template-columns:2fr 1fr 1fr;gap:8px">
         <label class="field"><span>السرعة الافتراضية</span><select id="sSpeed">${SPEED_OPTS.map(([k, l, h]) => `<option value="${k}" ${k === (s.defaultSpeed || 'mid2') ? 'selected' : ''}>${l} · ${h}</option>`).join('')}</select></label>
         <label class="field"><span>الليل يبدأ الساعة</span><input id="sNightS" type="number" min="0" max="23" value="${s.nightStart ?? 1}" /></label>
-        <label class="field"><span>ويخلص الساعة</span><input id="sNightE" type="number" min="0" max="23" value="${s.nightEnd ?? 7}" /></label>
+        <label class="field"><span>ويخلص الساعة</span><input id="sNightE" type="number" min="0" max="23" value="${s.nightEnd ?? 6}" /></label>
       </div>
       <p class="hint">"بطيء" = التاسك تستنى لحد الليل وتشتغل وإنت نايم، فما تزاحمش استهلاكك من الموبايل.</p>
     </div>
-    <label class="field" style="display:flex;gap:8px;align-items:center"><input id="sBrief" type="checkbox" ${s.morningBrief ? 'checked' : ''} style="width:auto" /><span style="margin:0">بوسي تقول صباح الخير في الجروب أول ما المكتب يفتح</span></label>
-    <label class="field" style="display:flex;gap:8px;align-items:center"><input id="sPost" type="checkbox" ${s.dailyPost ? 'checked' : ''} style="width:auto" /><span style="margin:0">كيرو يجهّز بوست كل يوم الصبح ويستنى موافقتك</span></label>
+    <div class="card"><b>🤖 الشغل التلقائي</b>
+      <p class="hint">السبت للخميس: ٨:٣٠ ملخص الصبح، ٩:٣٠ تقرير كيرو، ١ الضهر فحص الفلوس، ٥ حصاد اليوم. تقدر توقف أي واحد من ⚡ الـ Workflows.</p>
+      <label class="field" style="display:flex;gap:8px;align-items:center"><input id="sWatch" type="checkbox" ${s.waWatch ? 'checked' : ''} style="width:auto" /><span style="margin:0">مهرة تبص على الواتساب كل ٢٠ دقيقة (٩ الصبح لـ ٦) وتجهّز رد على الرسايل الجديدة، وما تبعتش غير بموافقتك</span></label>
+      <p class="hint">لما بتقرا رسالة جديدة الشات بيتفتح، فعلامة "غير مقروء" بتروح وممكن العميل يشوف العلامتين الزرق.</p>
+      <label class="field"><span>شاتات ما تقربش منها (اسم في كل سطر: العيلة، الأصحاب...)</span><textarea id="sWatchIgnore" rows="3">${esc(s.waWatchIgnore || '')}</textarea></label>
+      <label class="field"><span>أقصى عدد شغل تلقائي على اشتراك Claude في اليوم (٠ = من غير حد)</span><input id="sAutoMax" type="number" min="0" max="500" value="${s.autoMaxRuns}" /></label>
+      <label class="field" style="display:flex;gap:8px;align-items:center"><input id="sNightRes" type="checkbox" ${s.nightResearch ? 'checked' : ''} style="width:auto" /><span style="margin:0">كل ليلة موظف واحد يدور على الويب ويحدّث مهارة من مهاراته</span></label>
+    </div>
+    <label class="field" style="display:flex;gap:8px;align-items:center"><input id="sBrief" type="checkbox" ${s.morningBrief ? 'checked' : ''} style="width:auto" /><span style="margin:0">بوسي تبعت ملخص الصبح ٨:٣٠ على تليجرام والجروب</span></label>
+    <label class="field" style="display:flex;gap:8px;align-items:center"><input id="sPost" type="checkbox" ${s.dailyPost ? 'checked' : ''} style="width:auto" /><span style="margin:0">كيرو يجهّز بوست النهارده مع تقرير ٩:٣٠ ويستنى موافقتك</span></label>
     <label class="field" style="display:flex;gap:8px;align-items:center"><input id="sPlan" type="checkbox" ${s.monthlyPlan ? 'checked' : ''} style="width:auto" /><span style="margin:0">كيرو يعمل استراتيجية ماركتينج أول كل شهر</span></label>
     <p class="hint">صرفت النهارده: ${S.spentToday.toFixed(3)}$ من ${s.dailyCapUsd}$.</p>
     <div class="btns">
@@ -2121,6 +2132,7 @@ function openSettings() {
       geminiKey: $('#sGemKey')?.value.trim() || undefined, sttProvider: $('#sSttProv')?.value, callMode: $('#sCallMode')?.value,
       geminiModels: { stt: $('#sGmStt')?.value, live: $('#sGmLive')?.value, image: $('#sGmImg')?.value },
       defaultSpeed: $('#sSpeed')?.value, nightStart: $('#sNightS')?.value, nightEnd: $('#sNightE')?.value,
+      waWatch: $('#sWatch').checked, waWatchIgnore: $('#sWatchIgnore').value, autoMaxRuns: $('#sAutoMax').value, nightResearch: $('#sNightRes').checked,
     });
     closeModal(); renderTop(); toast('اتحفظ ✅');
   });
@@ -2490,6 +2502,24 @@ function openSupEditor(s) {
   });
 }
 
+// ===== 🩺 لمبة صحة البرنامج =====
+const HEALTH_RANK = { err: 3, warn: 2, on: 1, off: 0 };
+function renderHealth(h) {
+  const items = h?.items || [];
+  const worst = items.reduce((a, x) => (HEALTH_RANK[x.light] > HEALTH_RANK[a] ? x.light : a), 'off');
+  const bad = items.filter((x) => x.light === 'err' || x.light === 'warn');
+  $('#healthDot').className = `dot light-${worst}`;
+  $('#btnHealth').title = !items.length ? 'بيفحص البرنامج...' : bad.length ? bad.map((x) => `${x.label}: ${x.text}`).join('\n') : 'كل حاجة شغالة';
+  if ($('#healthList')) $('#healthList').innerHTML = healthRows(items);
+}
+const healthRows = (items) => items.map((x) => `<div class="conn-row"><span class="dot light-${x.light}"></span><b>${esc(x.label)}</b><span class="spacer"></span><span class="muted">${esc(x.text)}</span></div>`).join('') || '<div class="empty">⏳ بيفحص...</div>';
+async function openHealth() {
+  const h = await office.watchdogGet();
+  openModal(`<h2>🩺 صحة البرنامج</h2><p class="hint">بيتفحص لوحده كل ٥ دقايق وبيصلّح اللي يقدر عليه، ولو محتاجك بيبعتلك على تليجرام.</p>
+    <div id="healthList" style="display:grid;gap:6px">${healthRows(h.items || [])}</div><div class="btns"><button class="btn small ghost" id="healthNow">🔄 افحص دلوقتي</button></div>`);
+  $('#healthNow').addEventListener('click', async (e) => { e.target.disabled = true; renderHealth(await office.watchdogGet({ run: true })); if ($('#healthNow')) $('#healthNow').disabled = false; });
+}
+
 function openModal(html) { $('#modal .modal-card').className = 'modal-card'; $('#modalBody').innerHTML = html; $('#modal').hidden = false; }
 function closeModal() { $('#modal').hidden = true; sup.open = false; }
 
@@ -2532,7 +2562,7 @@ function ambientLoop() {
       if (roll < 0.25) faridaRound();
       else if (roll < 0.4) ambientTalk();
       else {
-        const amb = S.characters.filter((c) => !c.real && c.lines?.length && !tokenEl(c.id)?.classList.contains('away'));
+        const amb = S.characters.filter((c) => c.lines?.length && !busy.has(c.id) && !tokenEl(c.id)?.classList.contains('away'));
         if (amb.length) {
           const c = pick(amb);
           const line = pick(c.lines);
@@ -2556,7 +2586,7 @@ function faridaRound() {
 function ambientTalk() {
   const free = S.characters.filter((c) => !tokenEl(c.id)?.classList.contains('away') && !talking.has(c.id) && !busy.has(c.id) && !(c.id === 'farida' && faridaBusy));
   if (free.length < 2) return;
-  const a = pick(free.filter((c) => !c.real) .length ? free.filter((c) => !c.real) : free);
+  const a = pick(free.filter((c) => c.lines?.length).length ? free.filter((c) => c.lines?.length) : free);
   const b = pick(free.filter((c) => c.id !== a.id));
   const situation = `إنت قمت رحت لـ${b.name} عند مكانه في المكتب. افتح معاه دردشة قصيرة.`;
   if (is3D()) { V3.o.visit(a.id, b.id, () => talk(a.id, b.id, situation, () => V3.o?.release(a.id))); return; }
@@ -2862,6 +2892,10 @@ async function init() {
   renderDock(); setTimeout(refreshPc, 6000); setInterval(refreshPc, 90 * 1000);
   $('#dock').addEventListener('click', (e) => { const b = e.target.closest('[data-app]'); if (b) openPcApp(b.dataset.app); else if (e.target.closest('[data-wfopen]')) openWorkflows(); });
   office.on('workflows:changed', refreshWorkflows);
+  office.on('leads:changed', async () => { await reload(); if (selected === 'mo' && tab === 'leads') refreshLeads($('#pane')); });
+  office.on('watchdog:state', renderHealth);
+  renderHealth(S.health);
+  $('#btnHealth').addEventListener('click', openHealth);
   setInterval(refreshFlags, 10 * 60 * 1000);
   $('#btnSettings').addEventListener('click', openSettings);
   $('#bannerSettings').addEventListener('click', openSettings);

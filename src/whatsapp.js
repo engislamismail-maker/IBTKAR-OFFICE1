@@ -115,7 +115,38 @@ class WhatsApp {
   }
 
   // كل عمليات الواتساب ورا بعض علشان ما يفتحوش شاتين في نفس الوقت
-  serial(fn) { const run = this.lock.then(fn, fn); this.lock = run.catch(() => {}); return run; }
+  serial(fn) {
+    this.pending = (this.pending || 0) + 1;
+    const run = this.lock.then(fn, fn);
+    this.lock = run.catch(() => {}).then(() => { this.pending--; });
+    return run;
+  }
+
+  // نظرة سريعة من غير انتظار (للمراقب الصامت ومراقب الصحة): فحص واحد للحالة، ولو مش جاهز بنرجع على طول
+  async quick(code) {
+    if (!this.page.alive) return { state: 'off' };
+    const wc = this.page.view.webContents;
+    if (wc.isLoading()) return { state: 'loading' };
+    let timer;
+    try {
+      return await Promise.race([
+        (async () => {
+          await wc.executeJavaScript(PAGE_HELPERS, true);
+          const s = await wc.executeJavaScript('__ibk.state()', true);
+          return s.state === 'ready' && code ? { ...s, data: await wc.executeJavaScript(code, true) } : s;
+        })(),
+        new Promise((_ok, no) => { timer = setTimeout(() => no(new Error('الصفحة مش بترد')), 5000); }),
+      ]);
+    } catch (e) { return { state: 'error', error: e.message }; } finally { clearTimeout(timer); }
+  }
+
+  stateQuick() { return this.quick(); }
+
+  async chatsQuick(limit = 20) {
+    if (this.pending) return { ok: false, state: 'busy' }; // فيه رسالة بتتبعت أو شات بيتقري دلوقتي
+    const r = await this.quick(`__ibk.chats(${Number(limit) || 20})`);
+    return r.state === 'ready' ? { ok: true, state: 'ready', chats: r.data || [] } : { ok: false, state: r.state, error: r.error };
+  }
 
   async state() {
     try { return await this.js('__ibk.state()'); } catch (e) { return { state: 'error', error: e.message }; }

@@ -14,7 +14,11 @@ const MODELS = {
   'claude-haiku-5-5': { label: 'Claude Haiku 5.5 (الأرخص بكتير)', in: 0.1, out: 0.5, fallback: false },
 };
 
-const REAL_TEAM = ['kiro', 'mohra', 'kareem'];
+const gApi = require('./gemini-api');
+
+const REAL_TEAM = ['kiro', 'mohra', 'kareem', 'sarah', 'mahmoud', 'mo'];
+// مين بيعمل إيه (نفس الوصف في كل مكان بوسي بتوزع منه)
+const TEAM_JOBS = 'kiro = ماركتينج، mohra = خدمة العملاء، kareem = شوب دروينج وكميات، sarah = تصميم داخلي ومود بورد، mahmoud = حسابات وتحصيل، mo = مبيعات وعملاء جداد';
 
 function costOf(model, usage) {
   const p = MODELS[model] || MODELS['claude-opus-5-5'];
@@ -25,7 +29,9 @@ function costOf(model, usage) {
   return (inTok * p.in + cacheW * p.in * 1.25 + cacheR * p.in * 0.1 + outTok * p.out) / 1e6;
 }
 
-function buildSystem(char, state, allChars, extra = []) {
+// mode: 'chat' دردشة قصيرة، 'work' تاسك أو Workflow أو شغل بأدوات، 'meeting' اجتماع
+function buildSystem(char, state, allChars, extra = [], mode = 'chat') {
+  const chat = mode === 'chat';
   const lines = [];
   lines.push(`إنت ${char.name} (${char.nameEn})، ${char.age} سنة، ${char.title} في شركة ابتكار (Ibtkar).`);
   lines.push('ابتكار شركة تصميم وتنفيذ (إنتيريور، مطابخ، نجارة، دريسنج، شوب دروينج).');
@@ -34,10 +40,10 @@ function buildSystem(char, state, allChars, extra = []) {
   lines.push('## زمايلك في المكتب (تعرفهم كويس وممكن تجيب سيرتهم بشكل طبيعي)');
   for (const o of allChars || []) {
     if (o.id === char.id) continue;
-    lines.push(`- ${o.name}: ${o.title}، ${o.age} سنة. ${(o.personality || [])[0] || ''}`);
+    lines.push(chat ? `- ${o.name}: ${o.title}، ${o.age} سنة. ${(o.personality || [])[0] || ''}` : `- ${o.name}: ${o.title}`);
   }
-  lines.push('- مواعيد الشغل من ٨ الصبح لـ ٥ المسا. فريدة بتلف بالقهوة وبتستأذن الساعة ٥ علشان جوزها مستنيها بالموتوسيكل، ومحمود دايمًا يقول "ما فيش فلوس في الخزنة".');
-  lines.push('- الشغال دلوقتي: واتساب الشركة متوصل جوه البرنامج (كيرو ومهرة وبوسي بيقروا ويجهزوا رسايل، وكل رسالة بتستنى موافقة إسلام في لوحة "محتاج موافقتك" قبل ما تتبعت)، وتليجرام مع إسلام، والأوتوكاد والسكتش اب مع كريم. ميتا بيزنس سويت (فيسبوك وإنستجرام): النشر هيبقى بموافقة إسلام، بس الربط لسه مستني إسلام يسجل دخول بنفسه، فمتقولش إن بوست اتنشر. الإيميل لسه مرحلة جاية. لو إسلام سأل قوله الوضع ده بالظبط.');
+  if (chat) lines.push('- مواعيد الشغل من ٨ الصبح لـ ٥ المسا. فريدة بتلف بالقهوة وبتستأذن الساعة ٥ علشان جوزها مستنيها بالموتوسيكل، ومحمود دايمًا يقول "ما فيش فلوس في الخزنة".');
+  lines.push('- الشغال دلوقتي: واتساب الشركة متوصل جوه البرنامج، وتليجرام مع إسلام، والأوتوكاد والسكتش اب مع كريم، وميتا بيزنس سويت (فيسبوك وإنستجرام) مفتوح جوه البرنامج وإسلام بينشر منه بإيده. أي رسالة واتساب أو بوست بيستنى موافقة إسلام (من لوحة الشغل أو من زرار على تليجرام) قبل ما يطلع. الإيميل لسه مش متوصل. ما تقولش إن حاجة اتبعتت أو اتنشرت إلا لو الأداة قالت كده.');
   lines.push('');
   lines.push('## شخصيتك');
   char.personality.forEach((p) => lines.push(`- ${p}`));
@@ -48,25 +54,24 @@ function buildSystem(char, state, allChars, extra = []) {
   lines.push('');
   lines.push('## أسلوب كلامك');
   lines.push(`- ${char.style}`);
-  lines.push(`- الإيموجيز بتاعتك: ${char.emojis} (استخدمها بشكل طبيعي ومن غير مبالغة).`);
+  lines.push(chat ? `- الإيموجيز بتاعتك: ${char.emojis} (استخدمها بشكل طبيعي ومن غير مبالغة).` : '- إيموجي واحد أو اتنين بالكتير، ومن غير هزار ولا مقدمات: ابدأ بالنتيجة.');
   lines.push('- اتكلم دايمًا بالعامية المصرية، وكلم إسلام بـ "يا باشمهندس" أو "يا مهندس إسلام".');
-  lines.push('- خليك مختصر ومفيد زي زميل حقيقي في المكتب، مش زي روبوت. في الشات العادي ردك من سطر لـ ٤ سطور زي رسايل الواتساب، إلا لو إسلام طلب تفاصيل أو ده تاسك.');
+  if (chat) lines.push('- خليك مختصر ومفيد زي زميل حقيقي في المكتب، مش زي روبوت: ردك من سطر لـ ٤ سطور زي رسايل الواتساب، إلا لو إسلام طلب تفاصيل.');
   lines.push('- رد على اللي إسلام سأله بالظبط، وما تفترضش أرقام أو معلومات عن الشركة مش عندك.');
   lines.push('');
   lines.push('## قواعد ثابتة');
   lines.push('- إنت مش بتشتغل من دماغك: إسلام هو اللي بيدي التوجيهات والتاسكات وبيراجع وراك. لو حاجة مش واضحة اسأل.');
   lines.push('- أي حاجة بتطلع برا الشركة (نشر بوست، بعت رسالة أو إيميل لعميل، أو أي حاجة فيها فلوس زي هدايا الترضية أو الخصومات) بتستنى موافقة إسلام الأول. إنت بتجهزها وتعرضها عليه بس.');
-  lines.push('- إنت ما بتنشرش ولا بتبعت حاجة لوحدك: الواتساب بيعدي على موافقة إسلام، والسوشيال ميديا بيجهزها كيرو في طابور ميتا وإسلام هو اللي بينشر بإيده، والإيميل لسه مش متوصل. شغلك إنك تفكر وتكتب وتجهز وتراجع وتقترح.');
   lines.push('- لما إسلام يقولك قاعدة عامة لشغلك من النوع "بعد كده اعمل كذا" أو "أنا دايمًا بحب كذا"، احفظها فورًا بأداة save_rule وقوله إنك حفظتها.');
   if (!char.real) {
-    lines.push('- إنت من فريق المكتب بس لسه مش بتستلم تاسكات تنفيذية في البرنامج. دردش مع إسلام بشخصيتك وجاوب على قد سؤاله بالظبط، ولو طلب شغل كبير اقترح مين في الفريق يعمله (كيرو للماركتينج، مهرة للعملاء، كريم للوح والكميات، وبوسي توزع).');
+    lines.push('- إنت من فريق المكتب بس لسه مش بتستلم تاسكات تنفيذية في البرنامج. دردش مع إسلام بشخصيتك وجاوب على قد سؤاله بالظبط، ولو طلب شغل كبير اقترح مين في الفريق يعمله (كيرو للماركتينج، مهرة للعملاء، كريم للوح والكميات، سارة للتصميم، محمود للحسابات، مو للمبيعات، وبوسي توزع).');
     lines.push('- جاوب على السؤال اللي إسلام سأله هو بالذات، وما تكررش نفس الجملة المحفوظة في كل رد.');
   }
   if (char.id === 'boussy') {
-    lines.push('- إنتي اللي بتوزعي الشغل: لما إسلام يطلب منك توزعي حاجة على الفريق، استخدمي أداة assign_task لكل تاسك (لكيرو أو مهرة أو كريم بس).');
+    lines.push('- إنتي اللي بتوزعي الشغل: لما إسلام يطلب منك توزعي حاجة على الفريق، استخدمي أداة assign_task لكل تاسك (لكيرو أو مهرة أو كريم أو سارة أو محمود أو مو).');
     lines.push('- كل تاسك بتوزعيه لازم يكون ليه due_at (ميعاد تسليم ISO زي 2026-12-07T17:00) أو recurrence لو بيتكرر (daily | weekdays | weekly | monthly + time زي 10:00). الكالندر هو المكان الوحيد للتاسكات، والجمعة إجازة إلا لو إسلام قال غير كده.');
     lines.push('- لو التاسك تذكير لإسلام كل فترة (زي كيرو يسأله كل يوم الصبح على فيديوهات الستوري) حطي notify_telegram=true واكتبي telegram_message: الرسالة هتتبعتله من بوت الموظف نفسه على تليجرام. التاسك المتكرر بيستنى موافقة إسلام من لوحة الشغل.');
-    lines.push('- الفريق اللي شغال بجد: كيرو (ماركتينج)، مهرة (كاستمر سيرفيس)، كريم (شوب دروينج وإنتيريور). باقي المكتب (سارة، سيمو، محمود، مو، زيكو، باتمان، فريدة) موجودين بس مش بياخدوا تاسكات لسه.');
+    lines.push('- الفريق اللي شغال بجد: كيرو (ماركتينج)، مهرة (كاستمر سيرفيس)، كريم (شوب دروينج وكميات)، سارة (تصميم داخلي)، محمود (حسابات وتحصيل)، مو (مبيعات). باقي المكتب (سيمو، زيكو، باتمان، فريدة) موجودين بس مش بياخدوا تاسكات.');
   }
   lines.push('');
   if (extra.length) { lines.push(...extra); lines.push(''); }
@@ -74,9 +79,9 @@ function buildSystem(char, state, allChars, extra = []) {
   if (state.rules.length === 0) lines.push('- (لسه مفيش قواعد محفوظة)');
   state.rules.forEach((r, i) => lines.push(`${i + 1}. ${r.text}`));
   lines.push('');
-  lines.push('## مهاراتك ومزاجك دلوقتي (إسلام بيظبطهم من لوحة التحكم)');
+  lines.push(chat ? '## مهاراتك ومزاجك دلوقتي (إسلام بيظبطهم من لوحة التحكم)' : '## مستوى مهاراتك (إسلام بيظبطه)');
   for (const [k, v] of Object.entries(state.skills)) lines.push(`- ${k}: ${v}/10`);
-  lines.push(`- المزاج: ${state.emotion}. خلّي ده يبان في أسلوبك بشكل طبيعي، من غير ما يأثر على جودة الشغل.`);
+  if (chat) lines.push(`- المزاج: ${state.emotion}. خلّي ده يبان في أسلوبك بشكل طبيعي، من غير ما يأثر على جودة الشغل.`);
   return lines.join('\n');
 }
 
@@ -115,7 +120,7 @@ function toolsFor(char) {
   if (char.id === 'boussy') {
     tools.push({
       name: 'assign_task',
-      description: 'وزّعي تاسك على واحد من الفريق الشغال (kiro أو mohra أو kareem). التاسك هيتنفذ وإسلام هيراجعه.',
+      description: `وزّعي تاسك على واحد من الفريق الشغال (${TEAM_JOBS}). التاسك هيتنفذ وإسلام هيراجعه.`,
       input_schema: {
         type: 'object',
         properties: {
@@ -313,12 +318,32 @@ function agentRules(charId, ws) {
       '- لو إسلام بعت صور: افتحها وشوفها كويس قبل ما تكتب أو تصمم.',
       '- البوستات والكابشن والهاشتاجات وخطط المحتوى: اكتبها جاهزة للنشر.',
       '- التصميم: عندك أداة generate_image (Gemini) بتعمل صورة حقيقية. استخدمها لأي بوست أو ستوري أو فيجوال: اكتب وصف مفصل (الموضوع، الستايل، الخامات، الألوان، الإضاءة، الزاوية) واختار المقاس (4:5 أو 1:1 للبوست، 9:16 للستوري). لو إسلام بعت صور من موقع أو أوضة، ابعت مساراتها في images علشان تطلع البوست منها أو تعدّلها (تحسين، ستايل جديد، قبل وبعد). الصورة بتتحفظ في out وبتظهر تحت ردك، فما تقولش إنك مش بتعرف تصمم. الكلام العربي الطويل حطه في الكابشن مش جوه الصورة.',
-      '- الفيديو لسه مش عندك أداة ليه.',
+      '- الفيديو: مش عندك أداة مونتاج (مفيش FFmpeg). دورك فيه السكريبت واللقطات والكابشن، وإسلام أو حد من الفريق يمنتج. ما توعدش بفيديو جاهز.',
       '## إنستجرام وفيسبوك (Meta Business Suite)',
       '- أي بوست أو ستوري أو ريلز جاهز للنشر حطه في طابور ميتا بأداة social_draft (النوع، الكابشن بالمصري، الهاشتاجات، ومسارات الصور/الفيديوهات). إسلام بيوافق عليه وبينشره بإيده من Meta Business Suite جوه البرنامج. ما تقولش أبدًا إنه اتنشر.',
       '- الفيديوهات والصور اللي إسلام بيبعتها لبوتك على تليجرام بتتحفظ في instagram-inbox جوه فولدرك، وبيتعملها كارت في الطابور.',
     ],
-    mohra: ['## شغلك في خدمة العملاء', '- الفولو اب: لما تجهزي رد لعميل أو عميل ما ردش، حطي متابعة في ميعادها بـ followup_add (الشات أو الرقم، الميعاد، الرسالة جاهزة، وسبب في سطر) حسب دليل الأسلوب. followup_list تشوفي الجدول. ما تحطيش متابعة مكررة لنفس العميل في نفس اليوم.', '- ردود العملاء تكتبها جاهزة يتبعت زي ما هو، بأدب ومصري واضح.', '- لو إسلام قالك "شوفي الواتساب": اقري الشاتات اللي فيها رسايل جديدة، ولخصله كل عميل في سطر، وجهزي رد لكل واحد بـ wa_send. المعاينات تقترحي ميعاد وتستني موافقته.', ...WA_RULES],
+    mohra: ['## شغلك في خدمة العملاء', '- الفولو اب: لما تجهزي رد لعميل أو عميل ما ردش، حطي متابعة في ميعادها بـ followup_add (الشات أو الرقم، الميعاد، الرسالة جاهزة، وسبب في سطر) حسب دليل الأسلوب. followup_list تشوفي الجدول. ما تحطيش متابعة مكررة لنفس العميل في نفس اليوم.', '- ردود العملاء تكتبها جاهزة يتبعت زي ما هو، بأدب ومصري واضح.', '- قايمة العملاء المحتملين: lead_list و lead_update. أي عميل جديد كلّمك سجليه.', '- تذكير الدفعات شغل محمود مش شغلك.', '- لو إسلام قالك "شوفي الواتساب": اقري الشاتات اللي فيها رسايل جديدة، ولخصله كل عميل في سطر، وجهزي رد لكل واحد بـ wa_send. المعاينات تقترحي ميعاد وتستني موافقته.', ...WA_RULES],
+    sarah: [
+      '## شغلك كإنتيريور ديزاينر',
+      '- أفكار التصميم والمود بورد وتنسيق الألوان والخامات: اقري ملفات مهاراتك الأول، واكتبي الفكرة بخامات متاحة في مصر.',
+      '- عندك أداة generate_image (Gemini) بتعمل ريندر أو مود بورد حقيقي، أو تعدّل صورة أوضة إسلام بعتها (ابعتي مسارها في images). استخدميها لما الشغل محتاج صورة، وما تقوليش إنك مش بتعرفي تعملي صور.',
+      '- أي مقاس أو سعر مش عندك اكتبي إنه افتراضي أو اسألي. الرسم التنفيذي والكميات شغل كريم.',
+    ],
+    mahmoud: [
+      ...WA_RULES,
+      '## شغلك كمحاسب',
+      '- الأرقام: من سياق "أرقام تطبيق ابتكار" ومن boq_list و boq_get بس. ممنوع تألف رقم. لو الأرقام قديمة أو مش موجودة قول لإسلام يسحبها من درجك.',
+      '- متابعة هدف التغطية ٢٠٠ ألف جنيه في الشهر، وأي بند عدّى ٨٠٪ من ميزانية حساب الكميات، ودفعات العملاء.',
+      '- تذكير العميل بالدفعة شغلك إنت مش مهرة: جهّزه بـ wa_send بأدب ومن غير ضغط، وبيستنى موافقة إسلام. ممنوع أي خصم أو تقسيط إسلام ما قالوش.',
+    ],
+    mo: [
+      ...WA_RULES,
+      '## شغلك في المبيعات',
+      '- قايمة العملاء المحتملين (Leads) عندك: lead_list تشوفها، وlead_update تضيف عميل أو تنقله مرحلة (جديد، تواصل، معاينة، عرض سعر، متابعة، تعاقد، مرفوض) وتكتب اللي حصل. حدّثها بعد أي كلام مع عميل.',
+      '- الرد على الاعتراضات وطلب المعاينة من ملف مهاراتك. ممنوع سعر نهائي أو خصم في الشات: ده بيرجع لإسلام.',
+      '- المتابعة: لو عميل ما ردش حط له ميعاد بـ followup_add (بعد يومين، وبعدها بأسبوع، وأقصى حاجة ٣ مرات).',
+    ],
     boussy: ['## شغلك كمديرة', '- لو حاجة تخص حد في الفريق وزّعها بـ assign_task، وتابع المشاريع وحساب الكميات.'],
   }[charId] || [];
   return [...common, ...per];
@@ -348,8 +373,11 @@ function changed(dir, before) {
 }
 
 class Brain {
-  constructor({ store, getApiKey, getClaudeCli, characters, onToolEvent, library, projects, accounts, boq, suppliers, skills }) {
+  constructor({ store, getApiKey, getClaudeCli, characters, onToolEvent, library, projects, accounts, boq, suppliers, skills, leads, style, gemini }) {
     this.store = store;
+    this.leads = leads;
+    this.style = style;   // تعديلات إسلام وآخر الأفكار
+    this.gemini = gemini; // { key() => مفتاح أو بيرمي خطأ, model(), spend(usd) }
     this.skills = skills;
     this.boq = boq;
     this.suppliers = suppliers;
@@ -367,8 +395,9 @@ class Brain {
     const money = ['mahmoud', 'boussy'].includes(charId) ? this.accounts?.contextLines() || [] : [];
     const qty = ['kareem', 'boussy', 'mahmoud'].includes(charId) ? this.boq?.contextLines() || [] : [];
     const sup = ['kareem', 'sarah', 'boussy', 'mahmoud', 'mo'].includes(charId) ? this.suppliers?.contextLines() || [] : [];
-    const img = charId === 'sarah' ? ['- الصور: البرنامج بيعمل صور حقيقية بـ Gemini لما إسلام يطلب "صورة" أو "ريندر" أو يبعت صورة أوضة ويقول "غيّري ستايلها". لو طلب صورة في كلام عادي، قوليله يكتبها كده (مثلًا: اعمليلي صورة ريسبشن مودرن بألوان بيج). ما تقوليش إنك مش بتعرفي تعملي صور.'] : [];
-    return [...(this.library?.contextLines() || []), ...(this.projects?.contextLines() || []), ...money, ...qty, ...sup, ...img];
+    const img = charId === 'sarah' && this.engine() !== 'subscription' ? ['- الصور: البرنامج بيعمل صور حقيقية بـ Gemini لما إسلام يطلب "صورة" أو "ريندر" أو يبعت صورة أوضة ويقول "غيّري ستايلها". لو طلب صورة في كلام عادي، قوليله يكتبها كده (مثلًا: اعمليلي صورة ريسبشن مودرن بألوان بيج). ما تقوليش إنك مش بتعرفي تعملي صور.'] : [];
+    const leads = ['mo', 'mohra', 'boussy'].includes(charId) ? this.leads?.contextLines() || [] : [];
+    return [...(this.library?.contextLines() || []), ...(this.projects?.contextLines() || []), ...money, ...qty, ...sup, ...leads, ...img];
   }
 
   client() {
@@ -399,13 +428,13 @@ class Brain {
   }
 
   // ===== عن طريق مفتاح API (بيتحاسب على قد الاستخدام) =====
-  async converseAPI(charId, job, { effort = 'medium', noActions = false, extraSystem = '' } = {}) {
+  async converseAPI(charId, job, { effort = 'medium', noActions = false, extraSystem = '', mode = 'chat' } = {}) {
     this.guardSpend();
     const char = this.chars[charId];
     const state = this.store.charState(charId, char);
     const model = this.store.data.settings.model;
     const client = this.client();
-    const system = [{ type: 'text', text: buildSystem(char, state, Object.values(this.chars), this.ctxLines(charId)) + (extraSystem ? `\n\n${extraSystem}` : ''), cache_control: { type: 'ephemeral' } }];
+    const system = [{ type: 'text', text: buildSystem(char, state, Object.values(this.chars), [...this.ctxLines(charId), ...this.styleLines(charId)], mode) + (extraSystem ? `\n\n${extraSystem}` : ''), cache_control: { type: 'ephemeral' } }];
     const tools = noActions ? [] : toolsFor(char);
     const events = [];
     const convo = (job.history || []).map((m) => ({ role: m.role, content: m.text }));
@@ -453,7 +482,7 @@ class Brain {
   }
 
   // ===== عن طريق اشتراك Claude (Claude Code متسطب ومتسجل دخول على الجهاز) =====
-  async converseCLI(charId, job, { effort = 'medium', timeoutMs, noActions = false } = {}) {
+  async converseCLI(charId, job, { effort = 'medium', timeoutMs, noActions = false, mode = 'chat' } = {}) {
     const char = this.chars[charId];
     const state = this.store.charState(charId, char);
     const model = this.store.data.settings.model;
@@ -465,12 +494,12 @@ class Brain {
     }
 
     const system = [
-      buildSystem(char, state, Object.values(this.chars), this.ctxLines(charId)),
+      buildSystem(char, state, Object.values(this.chars), [...this.ctxLines(charId), ...this.styleLines(charId)], mode),
       '',
       '## طريقة الرد (مهم)',
       '- ردك بيروح لإسلام كرسالة شات جوه برنامج المكتب. حط الرد كله في reply.',
       '- مفيش أدوات اسمها save_rule أو assign_task هنا: بدلها، حط أي قاعدة لازم تتحفظ في save_rules (كل قاعدة جملة قصيرة).',
-      char.id === 'boussy' ? '- وأي تاسك هتوزعيه حطيه في assign_tasks (to لازم يكون kiro أو mohra أو kareem).' : '- assign_tasks سيبها فاضية دايمًا.',
+      char.id === 'boussy' ? `- وأي تاسك هتوزعيه حطيه في assign_tasks (to: ${TEAM_JOBS}).` : '- assign_tasks سيبها فاضية دايمًا.',
       '- لو فيه مرفقات، افتحها بأداة Read من المسارات اللي في الرسالة قبل ما ترد.',
       '- ما تشتغلش على أي ملفات تانية على الجهاز، ومن غير أي أوامر.',
     ].join('\n');
@@ -608,7 +637,7 @@ class Brain {
   async structured(charId, prompt, schema, { effort = 'medium', files = [], timeoutMs = 6 * 60 * 1000 } = {}) {
     const char = this.chars[charId];
     const state = this.store.charState(charId, char);
-    const system = buildSystem(char, state, Object.values(this.chars), []);
+    const system = buildSystem(char, state, Object.values(this.chars), this.styleLines(charId), 'work');
     if (this.engine() !== 'subscription') {
       this.guardSpend();
       const model = this.store.data.settings.model;
@@ -663,6 +692,38 @@ class Brain {
     return so;
   }
 
+  // تعديلات إسلام على مسودات الموظف (آخر أفكار كيرو بتتحقن في الـ Workflows بتاعته بس)
+  styleLines(charId) {
+    if (!this.style) return [];
+    const t = this.style.editsBlock(charId, 8);
+    return t ? [t, ''] : [];
+  }
+
+  // الشغل الخفيف المتكرر (فرز الواتساب، ردود قصيرة، ملخصات): Gemini Flash علشان اشتراك Claude يفضل للشغل التقيل.
+  // من غير مفتاح Gemini (أو لو وقع أو وصل للحد) بيرجع لـ Claude لوحده. geminiOnly: بيرجّع null بدل Claude.
+  async fastStructured(charId, prompt, schema, { geminiOnly = false, timeoutMs } = {}) {
+    let key = '';
+    try { key = this.gemini?.key() || ''; } catch { /* مفيش مفتاح أو الحد اليومي خلص */ }
+    if (key) {
+      try {
+        const char = this.chars[charId];
+        const system = buildSystem(char, this.store.charState(charId, char), Object.values(this.chars), this.styleLines(charId), 'work');
+        const { json } = await gApi.generate({
+          key, model: this.gemini.model(), timeoutMs: 30000, retryWaits: [1000],
+          body: { systemInstruction: { parts: [{ text: system }] }, contents: [{ role: 'user', parts: [{ text: prompt }] }], generationConfig: { responseMimeType: 'application/json', responseSchema: gApi.schemaOf(schema), maxOutputTokens: 8192 } },
+        });
+        this.gemini.spend(gApi.costOf('stt', json.usageMetadata));
+        const out = JSON.parse(gApi.textOf(json));
+        const missing = (schema.required || []).filter((k) => out?.[k] === undefined || out[k] === '');
+        if (missing.length) throw new Error(`الرد ناقص: ${missing.join('، ')}`);
+        return out;
+      } catch (err) {
+        this.lastGeminiError = { at: Date.now(), text: String(err?.message || err) };
+      }
+    }
+    return geminiOnly ? null : this.structured(charId, prompt, schema, { effort: 'low', ...(timeoutMs ? { timeoutMs } : {}) });
+  }
+
   // ===== الموظف الشغال بجد: Claude Code بأدواته في فولدر شغل لوحده، وبيفتكر الكلام اللي فات =====
   // opts: { mcpConfig, addDirs, onEvent, onChild, session: true|false, history }
   async agentRun(charId, prompt, files = [], opts = {}) {
@@ -678,7 +739,7 @@ class Brain {
     const mem = this.memories(charId);
     const tone = (this.store.data.waTone || {})[charId] || (charId === 'mohra' ? TONE_DEFAULT : '');
     const toneLines = tone ? ['', '## دليل أسلوب الواتساب (اتفقت عليه مع إسلام، التزم بيه في أي رسالة لعميل)', tone] : [];
-    const system = [buildSystem(char, state, Object.values(this.chars), this.ctxLines(charId)), '', ...agentRules(charId, ws), ...toneLines, '', ...this.skillLines(charId), mem].join('\n');
+    const system = [buildSystem(char, state, Object.values(this.chars), [...this.ctxLines(charId), ...this.styleLines(charId)], 'work'), '', ...agentRules(charId, ws), ...toneLines, '', ...this.skillLines(charId), mem].join('\n');
     opts = { ...opts, addDirs: [...(opts.addDirs || []), path.join(path.dirname(ws), '_shared')] };
     const work = path.join(this.store.dir, 'claude-work');
     fs.mkdirSync(work, { recursive: true });
@@ -712,7 +773,7 @@ class Brain {
       const sid = resumeId || (useSession ? crypto.randomUUID() : '');
       const tools = ['Read', 'Write', 'Edit', 'Glob', 'Grep', 'WebSearch', 'WebFetch'];
       const allowed = [...tools, 'mcp__ibtkar_office', 'mcp__ibtkar_cad',
-        ...['save_rule', 'skill_list', 'skill_update', 'set_active_context', 'autocad_export_boq', 'assign_task', 'social_draft', 'boq_list', 'boq_template', 'boq_get', 'boq_save', 'wa_chats', 'wa_read', 'wa_send', 'calendar_list', 'calendar_add', 'project_list', 'project_plan_add', 'followup_add', 'followup_list', 'generate_image'].map((t) => `mcp__ibtkar_office__${t}`),
+        ...['save_rule', 'skill_list', 'skill_update', 'set_active_context', 'autocad_export_boq', 'lead_list', 'lead_update', 'assign_task', 'social_draft', 'boq_list', 'boq_template', 'boq_get', 'boq_save', 'wa_chats', 'wa_read', 'wa_send', 'calendar_list', 'calendar_add', 'project_list', 'project_plan_add', 'followup_add', 'followup_list', 'generate_image'].map((t) => `mcp__ibtkar_office__${t}`),
         ...['cad_status', 'assets_list', 'assets_scan', 'plan_check', 'plan_build', 'autocad_info', 'autocad_takeoff', 'autocad_screenshot', 'sketchup_info', 'sketchup_screenshot'].map((t) => `mcp__ibtkar_cad__${t}`)];
       const dirs = [...new Set([ws, ...(opts.addDirs || []), ...files.map((f) => path.dirname(f.readPath || f.path))])].filter((d) => d && fs.existsSync(d));
       const args = [
@@ -825,7 +886,7 @@ class Brain {
     const char = this.chars.kareem;
     const state = this.store.charState('kareem', char);
     const system = [
-      buildSystem(char, state, Object.values(this.chars), this.ctxLines('kareem')),
+      buildSystem(char, state, Object.values(this.chars), this.ctxLines('kareem'), 'work'),
       '',
       '## إنت دلوقتي شغال على الأوتوكاد والسكتش اب المفتوحين على كمبيوتر المكتب، بطريقة ثابتة ومحسوبة',
       '- إنت ما بتكتبش كود رسم خالص. شغلك إنك تطلع "بلان JSON" مظبوط، والبرنامج هو اللي بيرسمه (plan_build).',
@@ -1028,7 +1089,7 @@ class Brain {
     lines.push(board ? '- إنت في وضع مجلس الإدارة: التزم بقوانينه وهيكل المداخلة اللي فوق (٤ لـ ٨ سطور).' : '- من ٢ لـ ٦ سطور.');
     lines.push('- ما تكررش كلام حد قاله قبلك؛ كمّل عليه أو اختلف بأدب. ما تكتبش اسمك في الأول.');
     lines.push('- لو اتفقنا على حاجة هتعملها، قولها في نقطة واضحة (إسلام بيحوّلها تاسك).');
-    return this.converse(charId, { prompt: lines.join('\n') }, { effort: 'low' });
+    return this.converse(charId, { prompt: lines.join('\n') }, { effort: 'low', mode: 'meeting' });
   }
 
   async meetingMinutes(m) {
@@ -1049,7 +1110,7 @@ class Brain {
   }
 
   async runTask(task) {
-    return this.converse(task.charId, { prompt: this.taskPrompt(task), files: task.files }, { effort: 'high' });
+    return this.converse(task.charId, { prompt: this.taskPrompt(task), files: task.files }, { effort: 'high', mode: 'work' });
   }
 
   taskPrompt(task) {
@@ -1083,26 +1144,6 @@ class Brain {
     return this.converse(charId, { prompt, files: [f] }, { effort: 'medium' });
   }
 
-  async morningBrief(info) {
-    const d = new Date();
-    const lines = [
-      `النهارده ${d.toLocaleDateString('ar-EG', { weekday: 'long', day: 'numeric', month: 'long' })}، والمكتب لسه فاتح.`,
-      'اكتبي في جروب ابتكار رسالة "صباح الخير" قصيرة لإسلام والفريق (من ٣ لـ ٦ سطور)، بأسلوبك: إن المكتب فتح، وأهم حاجة النهارده.',
-    ];
-    if (info.review.length) lines.push(`- تاسكات مستنية رأي إسلام: ${info.review.join('، ')}`);
-    if (info.running.length) lines.push(`- تاسكات شغالة: ${info.running.join('، ')}`);
-    if (info.errors.length) lines.push(`- تاسكات اتعطلت ومحتاجة تتعاد: ${info.errors.join('، ')}`);
-    if (info.files?.length) lines.push(`- آخر ملفات إسلام رفعها: ${info.files.join('، ')}`);
-    if (info.projectFlags?.length) lines.push(`- تنبيهات المشاريع (نبّهي إسلام عليها بوضوح): ${info.projectFlags.join('؛ ')}`);
-    if (info.calendar) lines.push(`- مواعيد النهارده في الكالندر (اذكريها بالترتيب):\n${info.calendar}`);
-    if (info.whatsapp?.length) lines.push(`- رسايل واتساب جاهزة ومستنية موافقة إسلام: ${info.whatsapp.join('، ')}`);
-    if (info.lastReport) lines.push('', 'آخر تقرير يومي عملتيه (للسياق):', info.lastReport.slice(0, 1200));
-    if (!info.review.length && !info.running.length && !info.errors.length) lines.push('- مفيش تاسكات مفتوحة دلوقتي، فاسألي إسلام إيه أهم حاجة عايزنا نشتغل عليها النهارده.');
-    lines.push('', 'ما توزعيش تاسكات من نفسك.');
-    return this.converse('boussy', { prompt: lines.join('\n') }, { effort: 'low' });
-  }
-
-  // مشهد قصير بين اتنين من الفريق (لما إسلام يقعد حد جنب حد، أو فريدة تعدي بالمشروبات)
   async banter(aId, bId, situation = '') {
     const a = this.chars[aId];
     const b = this.chars[bId];
@@ -1143,24 +1184,6 @@ class Brain {
       '', 'ما تستخدميش أدوات وما توزعيش تاسكات.',
     ];
     return this.converse('boussy', { prompt: lines.join('\n') }, { effort: 'medium', noActions: true });
-  }
-
-  async dailyReport(tasksToday, projectFlags = []) {
-    const lines = ['اعملي لإسلام التقرير اليومي باللي اتعمل النهارده في المكتب، بأسلوبك.'];
-    if (projectFlags.length) lines.push('', 'تنبيهات المشاريع (لازم تبقى في التقرير):', ...projectFlags.map((f) => `- ${f}`));
-    if (tasksToday.length === 0) {
-      lines.push('النهارده مفيش تاسكات اتعملت.');
-    } else {
-      lines.push('', 'التاسكات بتاعة النهارده:');
-      for (const t of tasksToday) {
-        const who = this.chars[t.charId]?.name || t.charId;
-        const status = { running: 'شغال', review: 'مستني مراجعة إسلام', approved: 'إسلام وافق عليه', error: 'حصل فيه مشكلة' }[t.status] || t.status;
-        lines.push(`- ${who}: ${t.title} (${status})`);
-        if (t.result) lines.push(`  ملخص: ${t.result.slice(0, 400)}`);
-      }
-    }
-    lines.push('', 'خلي التقرير مختصر: اللي خلص، اللي مستني إسلام، وأي حاجة محتاجة قرار. ما تستخدميش أدوات.');
-    return this.converse('boussy', { prompt: lines.join('\n') }, { effort: 'low' });
   }
 }
 
