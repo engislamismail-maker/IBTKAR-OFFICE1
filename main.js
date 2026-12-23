@@ -1170,14 +1170,7 @@ function startScheduler() {
       runJob('wgWeekly', () => wgWeekly()).catch(() => {});
     }
     try { checkFollowups(); } catch { /* ignore */ }
-    // حارس الربحية: كل يوم أحد من 10 الصبح (لو الجهاز كان مقفول، أول ما يفتح في نفس اليوم)، مرة واحدة في الأسبوع
-    if (now.getDay() === 0 && now.getHours() >= 10 && store.data.wfProfitDay !== dayStr(now) && workflows.isEnabled('wf_profit_200k')) {
-      runJob('wfProfit', async () => {
-        const r = await workflows.run('wf_profit_200k', {}, 'schedule');
-        if (!r.ok) throw new Error(r.error);
-        store.data.wfProfitDay = dayStr(now); store.save();
-      }).catch((err) => store.addActivity('mahmoud', `فحص الربحية الأسبوعي ما اتعملش: ${friendlyError(err)}`));
-    }
+    try { workflows.tickSchedule(now); } catch { /* ignore */ }
     const dk = now.toISOString().slice(0, 10);
     if (now.getHours() >= workStart + 2 && now.getHours() < workEnd && store.data.collectDay !== dk && now.getDay() !== 5 && store.data.settings.collectCheck !== false) {
       store.data.collectDay = dk; store.save();
@@ -1419,6 +1412,13 @@ async function officeTool(charId, name, input = {}) {
     const map = { active_project: 'activeProject', active_file: 'activeFile', open_goal: 'openGoal', pending_action: 'pendingAction', missing_slot: 'missingSlot' };
     const patch = Object.fromEntries(Object.entries(map).filter(([k]) => input[k] !== undefined).map(([k, v]) => [v, input[k]]));
     return `السياق النشط دلوقتي: ${JSON.stringify(skills.setContext(charId, patch))}`;
+  }
+  if (name === 'autocad_export_boq') {
+    if (charId !== 'kareem') throw new Error('الأداة دي لكريم بس.');
+    if (workflows.isRunning('wf_kareem_cad_boq')) throw new Error('الحصر شغال دلوقتي، استنى لما يخلص.');
+    const r = await workflows.run('wf_kareem_cad_boq', { project: input.project, ceilingHeightM: input.ceiling_height_m, coastal: input.coastal }, 'chat');
+    if (!r.ok) throw new Error(r.error);
+    return `الحصر خلص والملفات اتبعتت لإسلام في الشات:\n${r.run.outputs.join('\n')}\n\n${r.run.summary}`;
   }
   if (name === 'calendar_list') {
     const days = Math.max(1, Math.min(60, Number(input.days) || 14));
@@ -3125,7 +3125,7 @@ app.whenReady().then(() => {
   try { skills.seedAll(CHARACTERS.map((c) => c.id)); } catch (err) { store.addActivity('boussy', `المهارات المبدئية ما اتنسختش: ${err.message}`); }
   brain = new Brain({ store, getApiKey, getClaudeCli, characters: CHARACTERS, onToolEvent, library, projects, accounts, boq, suppliers, skills });
   social = new Social(store, path.join(store.dir, 'workspace', 'kiro', 'instagram-inbox'));
-  workflows = new WorkflowEngine({ store, brain, skills, queueOutbox, addFollowup, projects, accounts, boq, social, tgFrom, notify, emit: send });
+  workflows = new WorkflowEngine({ store, brain, agentChat, cadBridge, skills, queueOutbox, addFollowup, projects, accounts, boq, social, tgFrom, notify, emit: send });
   try { boqAutoLink(); } catch { /* ignore */ }
   startOfficeApi();
   // أي تاسك كان شغال والبرنامج اتقفل، نرجّعه "اتعطل" علشان إسلام يعيده

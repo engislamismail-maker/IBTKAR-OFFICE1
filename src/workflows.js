@@ -1,9 +1,58 @@
 // محرك الـ Workflows الحتمي جوه مكتب ابتكار + جسر n8n المحلي (/webhook/n8n)
-// الخطوات الثابتة بتتنفذ بكود JS (0 توكنز، 0 هبد)، والـ AI بيشتغل بس في الخطوة المحتاجة ذكاء،
-// وأي إرسال خارجي بيقف إلزامياً عند بوابة موافقة إسلام (لوحة الشغل / تليجرام).
+// يضم الآن 8 Workflows جاهزة، منها:
+// 1) رادار المنافسين والترند اليومي لكيرو
+// 2) حصر كميات الأوتوكاد وإخراج ملف Excel BOQ لكريم
+// 3) رادار البيزنس والسوق المستمر لكل الفريق (قبل الاجتماعات)
+// + Workflows الـ Leads والريلز وتقرير الموقع والربحية والـ CAD.
 const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
+const boqExport = require('./cad/boq-export');
 
 const BUILTIN_WORKFLOWS = [
+  {
+    id: 'wf_kiro_competitor_radar',
+    name: '🔍 رادار المنافسين والترند اليومي (كيرو)',
+    description: 'يومياً 9:30 صباحاً (أو يدوياً): كيرو يبحث على الويب في منافسين التشطيب والديكور في مصر والخليج، ويطلعلك تقرير يومي بأحلى البوستات والترندات + فكرتين جاهزين لابتكار.',
+    owner: 'kiro',
+    trigger: 'schedule:daily-09:30 | manual',
+    enabled: true,
+    nodes: [
+      { id: 'trigger', kind: 'trigger', label: 'تقرير يومي (9:30 ص) أو تشغيل فوري' },
+      { id: 'search', kind: 'ai', charId: 'kiro', label: 'كيرو: بحث ويب في المنافسين وترندات الديكور' },
+      { id: 'save_report', kind: 'action', label: 'حفظ التقرير اليومي في ملف (out/) وتحديث سجل كيرو' },
+      { id: 'deliver', kind: 'approval', label: 'إرسال الملخص لتليجرام + شات كيرو' },
+    ],
+  },
+  {
+    id: 'wf_kareem_cad_boq',
+    name: '📊 حصر كميات الأوتوكاد ← ملف BOQ إكسيل (كريم)',
+    description: 'يقرأ لوحة الأوتوكاد المفتوحة (أو آخر بلان JSON)، يحسب الكميات هندسياً بالكود (دهانات، محارة، حوائط، سيراميك، جبس، ألوميتال، أبواب، تكييفات، سبوتات)، ويطلعلك ملف Excel (.xlsx) وتقرير Markdown جاهز.',
+    owner: 'kareem',
+    trigger: 'manual | autocad',
+    enabled: true,
+    nodes: [
+      { id: 'trigger', kind: 'trigger', label: 'فحص لوحة الأوتوكاد المفتوحة (أو بلان JSON)' },
+      { id: 'takeoff', kind: 'action', label: 'سحب المساحات والمحيط والحوائط والفتحات (takeoff)' },
+      { id: 'calc_export', kind: 'action', label: 'حساب الـ BOQ بالهالك + توليد ملف Excel (.xlsx) وتقرير' },
+      { id: 'review', kind: 'ai', charId: 'kareem', label: 'كريم: مراجعة هندسية وكشف أي افتراضات أو بنود ناقصة' },
+      { id: 'approve', kind: 'approval', label: 'تسليم ملف الـ BOQ في شات كريم ولوحة الشغل' },
+    ],
+  },
+  {
+    id: 'wf_business_radar',
+    name: '🌍 رادار البيزنس والسوق المستمر (لكل الفريق)',
+    description: 'مرتين أسبوعياً (الأحد والأربعاء 8:30 ص) أو قبل أي اجتماع: الفريق يبحث في جديد سوق التشطيب والخامات والكومباوندات والمنافسين ويحدّث ملف market-radar.md المشترك عشان يدخلوا الاجتماعات بحلول حقيقية.',
+    owner: 'boussy',
+    trigger: 'schedule:sun-wed-08:30 | manual',
+    enabled: true,
+    nodes: [
+      { id: 'trigger', kind: 'trigger', label: 'تحديث رادار السوق (أسبوعي أو قبل اجتماع)' },
+      { id: 'research', kind: 'ai', charId: 'boussy', label: 'بحث ويب: سوق العقار، أسعار الخامات، ترندات العملاء' },
+      { id: 'update_brain', kind: 'action', label: 'تحديث ذاكرة الشركة المشتركة (market-radar.md)' },
+      { id: 'brief', kind: 'approval', label: 'إشعار إسلام + تجهيز الموظفين لوضع مجلس الإدارة' },
+    ],
+  },
   {
     id: 'wf_lead_intake',
     name: '🎯 اصطياد وتأهيل الـ Leads والمتابعة',
@@ -16,27 +65,27 @@ const BUILTIN_WORKFLOWS = [
       { id: 'dedupe', kind: 'condition', label: 'فحص التكرار في الـ Pipeline' },
       { id: 'draft', kind: 'ai', charId: 'mohra', label: 'مهرة/مو: صياغة رد دافئ + قعدة البيت القديم' },
       { id: 'approve', kind: 'approval', label: 'بوابة موافقة إسلام (لوحة الشغل / تليجرام)' },
-      { id: 'followup', kind: 'action', label: 'جدولة متابعة تلقائية بعد 24 ساعة و3 أيام' },
+      { id: 'followup', kind: 'action', label: 'جدولة متابعة تلقائية بعد 24 ساعة' },
     ],
   },
   {
     id: 'wf_kiro_reel',
-    name: '🎬 مصنع ريلز وستوريز كيرو (تمبلت ← MP4)',
-    description: 'يستقبل لينك ريل أو فيديوهات موقع، يطلع خريطة اللقطات، يجمع الميديا، يمنتج 9:16 باللوجو، ويسلمك الفيديو والكابشن جاهز للرفع على تليجرام.',
+    name: '🎬 مصنع ريلز وستوريز كيرو (تمبلت ← باكيدج إنتاج)',
+    description: 'يستقبل فكرة أو لينك ريل، يطلع Hook ودليل لقطات بالثواني وستوريز وكابشن جاهز، ويبعتهولك على تليجرام وطابور ميتا.',
     owner: 'kiro',
     trigger: 'telegram | manual',
     enabled: true,
     nodes: [
-      { id: 'trigger', kind: 'trigger', label: 'وصول لينك ريل أو ميديا من تليجرام' },
-      { id: 'analyze', kind: 'ai', charId: 'kiro', label: 'كيرو: تحليل التمبلت وكتابة باكيدج الإنتاج' },
-      { id: 'assemble', kind: 'action', label: 'تجهيز الكابشن والميديا في طابور ميتا' },
-      { id: 'approve', kind: 'approval', label: 'مراجعة إسلام + تسليم على تليجرام' },
+      { id: 'trigger', kind: 'trigger', label: 'وصول فكرة أو لينك تمبلت' },
+      { id: 'analyze', kind: 'ai', charId: 'kiro', label: 'كيرو: كتابة باكيدج الإنتاج واللقطات' },
+      { id: 'assemble', kind: 'action', label: 'حفظ في طابور كيرو (شاشة ميتا)' },
+      { id: 'approve', kind: 'approval', label: 'مراجعة إسلام + إرسال دليل التصوير على تليجرام' },
     ],
   },
   {
     id: 'wf_site_update',
     name: '🏗️ تقرير الموقع الأسبوعي للعميل',
-    description: 'من صور الموقع (#موقع) ← حفظ في فولدر المشروع ← كريم ومهرة يكتبوا تقرير مطمّن باللي خلص والأسبوع الجاي ← موافقتك ← جروب العميل.',
+    description: 'من صور وملاحظات الموقع ← كريم ومهرة يكتبوا تقرير أسبوعي شيك ومطمّن ← موافقتك ← جروب العميل على الواتساب.',
     owner: 'kareem',
     trigger: 'telegram | manual',
     enabled: true,
@@ -63,23 +112,23 @@ const BUILTIN_WORKFLOWS = [
   },
   {
     id: 'wf_cad_plan_boq',
-    name: '📐 خطة التنفيذ الهندسي (بلان ← كاد ← BOQ)',
-    description: 'فحص صورة البلان ← تحميل ستاندردز المطبخ/الدريسنج/الفرش ← فحص مكتبة البلوكات بصدق ← بناء الكاد والاسكتش أب ← حصر الكميات.',
+    name: '📐 مراجعة الفرش والستاندردز قبل الرسم (كريم)',
+    description: 'يحمّل ستاندردز المطابخ والدريسنج والفرش والكهرباء تلقائياً + يفحص مكتبة البلوكات بصدق قبل ما يبدأ الرسم.',
     owner: 'kareem',
     trigger: 'manual | chat',
     enabled: true,
     nodes: [
-      { id: 'trigger', kind: 'trigger', label: 'استلام طلب/صورة بلان من إسلام' },
+      { id: 'trigger', kind: 'trigger', label: 'استلام طلب تصميم/فرش فراغ' },
       { id: 'load_skills', kind: 'action', label: 'تحميل ستاندردز المطابخ والدريسنج والفرش' },
-      { id: 'check_assets', kind: 'condition', label: 'فحص مكتبة البلوكات (assets_list) بدون تخمين' },
-      { id: 'build_cad', kind: 'ai', charId: 'kareem', label: 'كريم: فحص JSON وبناء الكاد والمقايسة' },
-      { id: 'approve', kind: 'approval', label: 'مراجعة إسلام النهائية' },
+      { id: 'check_assets', kind: 'condition', label: 'فحص مكتبة البلوكات (assets_list) بصدق' },
+      { id: 'build_cad', kind: 'ai', charId: 'kareem', label: 'كريم: تقديم التوزيع والأبعاد ونقاط الكهرباء' },
+      { id: 'approve', kind: 'approval', label: 'مراجعة إسلام قبل plan_build' },
     ],
   },
 ];
 
 class WorkflowEngine {
-  // deps: { store, brain, skills, queueOutbox, addFollowup, projects, accounts, boq, social, tgFrom, notify, emit }
+  // deps: { store, brain, agentChat, cadBridge, skills, queueOutbox, addFollowup, projects, accounts, boq, social, tgFrom, notify, emit }
   constructor(deps) {
     this.deps = deps;
     this.store = deps.store;
@@ -98,7 +147,6 @@ class WorkflowEngine {
     this.syncBuiltins();
   }
 
-  isEnabled(id) { return this.store.data.workflows[id]?.enabled !== false; }
   isRunning(id) { return this.store.data.wfRuns.some((r) => r.workflowId === id && r.status === 'running'); }
 
   syncBuiltins() {
@@ -108,16 +156,19 @@ class WorkflowEngine {
     }
   }
 
+  isEnabled(id) {
+    return this.store.data.workflows?.[id]?.enabled !== false;
+  }
+
   list() {
-    const cfg = this.store.data.workflows || {};
     const runs = this.store.data.wfRuns || [];
     return BUILTIN_WORKFLOWS.map((wf) => {
       const last = [...runs].reverse().find((r) => r.workflowId === wf.id) || null;
-      return { ...wf, enabled: cfg[wf.id]?.enabled !== false, lastRun: last };
+      return { ...wf, enabled: this.isEnabled(wf.id), lastRun: last };
     });
   }
 
-  runs(limit = 30) {
+  runs(limit = 40) {
     return (this.store.data.wfRuns || []).slice(-limit).reverse();
   }
 
@@ -137,6 +188,29 @@ class WorkflowEngine {
     };
   }
 
+  // استدعاء دوري من startScheduler() كل دقيقة لتشغيل الـ Workflows المجدولة
+  tickSchedule(now = new Date()) {
+    const day = now.getDay(); // 0=Sun..5=Fri..6=Sat
+    const t = now.getHours() * 60 + now.getMinutes();
+    // رادار المنافسين لكيرو: السبت-الخميس 9:30 (سماحية لحد 12 الضهر لو الجهاز اتفتح متأخر)
+    if (day !== 5 && t >= 570 && t < 720) this._fire('kiroRadar', 'wf_kiro_competitor_radar', now);
+    // رادار السوق لكل الفريق: الأحد والأربعاء 8:30
+    if ((day === 0 || day === 3) && t >= 510 && t < 720) this._fire('bizRadar', 'wf_business_radar', now);
+    // حارس الربحية: الأحد 10:00
+    if (day === 0 && t >= 600 && t < 840) this._fire('profit200k', 'wf_profit_200k', now);
+  }
+
+  // مرة واحدة في اليوم. بيتسجل إنه اتعمل بعد ما ينجح بس، ولو فشل بيحاول تاني بعد نص ساعة
+  _fire(key, id, now) {
+    const meta = this.store.data.wfSched || (this.store.data.wfSched = {});
+    const today = `${now.getFullYear()}-${now.getMonth() + 1}-${now.getDate()}`;
+    this.retryAt = this.retryAt || {};
+    if (meta[key] === today || !this.isEnabled(id) || this.isRunning(id) || now.getTime() < (this.retryAt[key] || 0)) return;
+    this.run(id, {}, 'schedule').then((r) => {
+      if (r.ok) { meta[key] = today; this.store.save(); } else this.retryAt[key] = now.getTime() + 30 * 60 * 1000;
+    });
+  }
+
   async run(workflowId, input = {}, source = 'manual') {
     const wf = BUILTIN_WORKFLOWS.find((x) => x.id === workflowId);
     if (!wf) return { ok: false, error: `الـ Workflow غير موجود: ${workflowId}` };
@@ -151,6 +225,7 @@ class WorkflowEngine {
       input,
       steps: wf.nodes.map((n) => ({ ...n, status: 'pending', note: '', ms: 0 })),
       summary: '',
+      outputs: [],
       error: '',
     };
     this.store.data.wfRuns.push(run);
@@ -166,20 +241,23 @@ class WorkflowEngine {
         const res = await fn();
         st.ms = Date.now() - t0;
         st.status = res?.skipped ? 'skipped' : res?.waiting ? 'waiting' : 'done';
-        st.note = String(res?.note || '').slice(0, 300);
+        st.note = String(res?.note || '').slice(0, 350);
         this.saveAndEmit(run);
         return res || {};
       } catch (err) {
         st.ms = Date.now() - t0;
         st.status = 'error';
-        st.note = String(err?.message || err).slice(0, 300);
+        st.note = String(err?.message || err).slice(0, 350);
         this.saveAndEmit(run);
         throw err;
       }
     };
 
     try {
-      if (wf.id === 'wf_lead_intake') await this._runLeadIntake(run, input, execNode);
+      if (wf.id === 'wf_kiro_competitor_radar') await this._runKiroCompetitorRadar(run, input, execNode);
+      else if (wf.id === 'wf_kareem_cad_boq') await this._runKareemCadBoq(run, input, execNode);
+      else if (wf.id === 'wf_business_radar') await this._runBusinessRadar(run, input, execNode);
+      else if (wf.id === 'wf_lead_intake') await this._runLeadIntake(run, input, execNode);
       else if (wf.id === 'wf_kiro_reel') await this._runKiroReel(run, input, execNode);
       else if (wf.id === 'wf_site_update') await this._runSiteUpdate(run, input, execNode);
       else if (wf.id === 'wf_profit_200k') await this._runProfit200k(run, input, execNode);
@@ -199,7 +277,204 @@ class WorkflowEngine {
     }
   }
 
-  // ===== Workflow 1: Lead Intake =====
+  // ===== NEW Workflow 1: Kiro Daily Competitor & Trend Intelligence =====
+  async _runKiroCompetitorRadar(run, input, execNode) {
+    const focus = String(input.focus || 'شركات التشطيب والتصميم الداخلي في مصر والخليج، ريلز ديكور، مطابخ، دريسنج، وفيلات').trim();
+    const today = new Date().toISOString().slice(0, 10);
+    await execNode(0, async () => ({ note: `تاريخ التقرير: ${today} · التركيز: ${focus.slice(0, 100)}` }));
+
+    let reportText = '';
+    await execNode(1, async () => {
+      const skill = this.deps.skills?.read('kiro', 'competitor-trend-radar')?.content || '';
+      const brain = this.deps.skills?.brainText(['company-brain.md']) || '';
+      const prompt = [
+        brain, skill,
+        `المطلوب الآن (تاريخ اليوم ${today}): اعمل بحث ويب حقيقي بـ WebSearch عن أحدث ترندات المحتوى وبوستات/ريلز المنافسين في مجال: ${focus}.`,
+        'اكتب تقرير يومي منظم بالعربي المصري للمهندس إسلام يشمل بالظبط:',
+        '1) 🔥 أقوى 3–5 بوستات/أفكار ريلز لمنافسين أو شركات شبيهة (اسم الشركة/المصدر + الفكرة/الهوك + ليه نجحت + الرابط لو متاح — ممنوع تأليف روابط).',
+        '2) 📈 إيه الترند الماشي دلوقتي في الديكور والتشطيب في مصر (3 نقط عملية).',
+        '3) 💡 فكرتين جاهزين نعملهم لابتكار الأسبوع ده (بروح قعدة البيت القديم أو سابقة أعمالنا) مع Hook مقترح وCTA للواتساب.',
+        'قبل ما تكتب بص على آخر تقارير competitor-trend-report-*.md في فولدر out بتاعك علشان ما تكررش نفس الأفكار.',
+        'لو لقيت ترند جديد مهم يفضل نحتفظ بيه، حدّث مهارتك reels-and-hooks-egypt بـ skill_update.',
+      ].filter(Boolean).join('\n\n');
+
+      if (this.deps.agentChat) {
+        const r = await this.deps.agentChat('kiro', prompt, [], { session: false, model: 'sonnet', effort: 'medium' });
+        if (r.incomplete) throw new Error('كيرو خد خطوات كتير وما خلصش التقرير. جرّب محور أضيق.');
+        reportText = String(r.text || '').trim();
+      } else {
+        const r = await this.deps.brain.structured('kiro', prompt, { type: 'object', properties: { report: { type: 'string' } }, required: ['report'] }, { effort: 'medium', timeoutMs: 180000 });
+        reportText = String(r.report || '').trim();
+      }
+      if (!reportText) throw new Error('كيرو ما طلعش نص للتقرير.');
+      return { note: reportText.slice(0, 150) };
+    });
+
+    let filePath = '';
+    await execNode(2, async () => {
+      const outDir = path.join(this.store.dir, 'workspace', 'kiro', 'out');
+      fs.mkdirSync(outDir, { recursive: true });
+      filePath = path.join(outDir, `competitor-trend-report-${today}.md`);
+      fs.writeFileSync(filePath, `# تقرير المنافسين والترند اليومي — ${today}\n\n${reportText}\n`, 'utf8');
+      run.outputs.push(filePath);
+      return { note: `اتحفظ التقرير في: ${path.basename(filePath)}` };
+    });
+
+    await execNode(3, async () => {
+      this.store.chat('kiro').push({ role: 'char', text: `🔍 **تقرير المنافسين والترند اليومي (${today}):**\n\n${reportText}`, at: Date.now(), via: 'workflow', files: [{ name: path.basename(filePath), path: filePath }] });
+      this.store.save();
+      await this.deps.tgFrom?.('kiro', `🔍 تقرير المنافسين والترند النهارده (${today}):\n\n${reportText.slice(0, 3400)}`).catch(() => {});
+      this.deps.notify?.('🔍 تقرير كيرو اليومي جاهز', 'أحلى بوستات المنافسين والترندات النهارده وصلت في شات كيرو وتليجرام');
+      return { note: 'وصل على تليجرام وشات كيرو بنجاح' };
+    });
+
+    run.summary = reportText;
+  }
+
+  // ===== NEW Workflow 2: Kareem AutoCAD Takeoff -> Excel BOQ File =====
+  async _runKareemCadBoq(run, input, execNode) {
+    const project = String(input.project || '').trim();
+    const ceilingHeightM = Number(input.ceilingHeightM) || 0; // 0 = إسلام ما حددش، فيتحسب 3 م ويتكتب إنه افتراضي
+    const coastal = !!input.coastal;
+    let rawTakeoff = null;
+    let sourceLabel = '';
+
+    await execNode(0, async () => {
+      const bridge = this.deps.cadBridge?.();
+      if (bridge?.acad) {
+        const st = await bridge.acad.status().catch(() => ({ open: false }));
+        if (st?.open) {
+          sourceLabel = `أوتوكاد مفتوح: ${st.active || st.path || 'رسمة حالية'}`;
+          return { note: sourceLabel };
+        }
+      }
+      // بديل: آخر plan.json محفوظ في cad/plans لو الأوتوكاد مقفول
+      const plansDir = path.join(this.store.dir, 'cad', 'plans');
+      if (fs.existsSync(plansDir)) {
+        const jsons = fs.readdirSync(plansDir).filter((f) => f.endsWith('.json')).sort().reverse();
+        if (jsons.length) {
+          sourceLabel = `آخر بلان محفوظ: ${jsons[0]}`;
+          run._fallbackPlan = path.join(plansDir, jsons[0]);
+          return { note: `الأوتوكاد مقفول — هستخدم ${sourceLabel}` };
+        }
+      }
+      throw new Error('الأوتوكاد مش مفتوح ومفيش بلان محفوظ. افتح اللوحة في الأوتوكاد وجرب تاني.');
+    });
+
+    await execNode(1, async () => {
+      if (run._fallbackPlan) {
+        const plan = JSON.parse(fs.readFileSync(run._fallbackPlan, 'utf8'));
+        rawTakeoff = boqExport.takeoffFromPlan(plan);
+        return { note: `تم قراءة ${rawTakeoff.rooms.length} فراغ بإجمالي ${rawTakeoff.rooms_total_m2} م² من البلان` };
+      }
+      const bridge = this.deps.cadBridge();
+      const r = await bridge.acad.takeoff();
+      if (!r.ok) throw new Error(r.error || 'ما قدرتش أسحب العناصر من لوحة الأوتوكاد.');
+      rawTakeoff = r.result;
+      if (!(rawTakeoff.rooms || []).length && !(rawTakeoff.walls?.total_line_length_m > 0)) {
+        throw new Error('اللوحة المفتوحة مفيهاش بوليلاين غرف مقفولة أو ليرات حوائط مفهومة. راجع الليرات (IBK-ROOM / IBK-WALL).');
+      }
+      return { note: `تم سحب ${rawTakeoff.rooms.length} فراغ (${rawTakeoff.rooms_total_m2} م²) · فتحات: ${(rawTakeoff.openings || []).length} · طول خطوط حوائط: ${rawTakeoff.walls?.total_line_length_m || 0} م` };
+    });
+
+    let boqData = null;
+    let exported = null;
+    await execNode(2, async () => {
+      boqData = boqExport.computeBoq(rawTakeoff, { project: project || rawTakeoff.file, ceilingHeightM, coastal });
+      if (run._fallbackPlan) boqData.assumptions.unshift(`الأوتوكاد كان مقفول، فالحصر من ${sourceLabel}. اتأكد إنه نفس المشروع.`);
+      const outDir = path.join(this.store.dir, 'workspace', 'kareem', 'out');
+      exported = boqExport.exportBoqFiles(boqData, outDir);
+      if (exported.xlsxPath) run.outputs.push(exported.xlsxPath);
+      run.outputs.push(exported.mdPath);
+      return { note: exported.xlsxPath ? `اتعمل ملف Excel (${path.basename(exported.xlsxPath)}) فيه ${boqData.boqItems.length} بند` : `ملف الـ Excel ما اتعملش (${exported.xlsxError})، والتقرير بس جاهز: ${path.basename(exported.mdPath)}` };
+    });
+
+    let reviewText = '';
+    await execNode(3, async () => {
+      const sop = this.deps.skills?.read('kareem', 'autocad-takeoff-boq-sop')?.content || '';
+      const mat = this.deps.skills?.read('kareem', 'finishing-materials-boq')?.content || '';
+      const compactItems = boqData.boqItems.map((x) => `- ${x.item}: ${x.qty} ${x.unit} (${x.note})`).join('\n');
+      const prompt = [
+        sop, mat,
+        `تم سحب حصر الكميات من "${sourceLabel}" والملف اسمه ${path.basename(exported.xlsxPath || exported.mdPath)}${exported.xlsxPath ? '' : ' (ملف الـ Excel ما اتعملش، التقرير بس)'}.`,
+        `إجمالي المسطح: ${boqData.totalRoomAreaM2} م² | ارتفاع السقف: ${boqData.ceilingHeightM} م`,
+        `البنود المحسوبة:\n${compactItems}`,
+        `الافتراضات المرصودة:\n${boqData.assumptions.join('\n') || 'لا يوجد'}`,
+        'بصفتك المهندس كريم: اكتب ملخص تنفيذي قصير وحاد لإسلام بالمصري: 1) أهم أرقام الحصر (دهانات، حوائط، أرضيات، سيراميك، جبس، فتحات)، 2) أي افتراضات أو نواقص في اللوحة لازم يراجعها قبل التسعير النهائي، 3) أين يجد الملف.',
+      ].join('\n\n');
+      const r = await this.deps.brain.structured('kareem', prompt, { type: 'object', properties: { summary: { type: 'string' } }, required: ['summary'] }, { effort: 'low', timeoutMs: 120000 });
+      reviewText = String(r.summary || '').trim();
+      return { note: reviewText.slice(0, 140) };
+    });
+
+    await execNode(4, async () => {
+      this.deps.skills?.setContext('kareem', { activeProject: boqData.project, activeFile: exported.xlsxPath || exported.mdPath, openGoal: 'مراجعة وتسعير ملف الـ BOQ' });
+      const files = [exported.xlsxPath, exported.mdPath].filter(Boolean).map((p) => ({ name: path.basename(p), path: p }));
+      this.store.chat('kareem').push({
+        role: 'char',
+        text: `📊 **ملف حصر الكميات (BOQ) جاهز — ${boqData.project}:**\n\n${reviewText}`,
+        at: Date.now(),
+        via: 'workflow',
+        files,
+      });
+      this.store.save();
+      this.deps.notify?.('📊 كريم خلّص حصر الكميات (BOQ)', `ملف الكميات جاهز لمشروع ${boqData.project} في شات كريم`);
+      return { waiting: true, note: `تم تسليم ملف ${path.basename(exported.xlsxPath || exported.mdPath)} في شات كريم للمراجعة` };
+    });
+
+    run.summary = `${reviewText}\n\n📁 الملفات: ${[exported.xlsxPath, exported.mdPath].filter(Boolean).join(' | ')}`;
+  }
+
+  // ===== NEW Workflow 3: Shared Business & Market Radar (All Employees -> Boardroom Meetings) =====
+  async _runBusinessRadar(run, input, execNode) {
+    const topic = String(input.topic || 'أحدث تطورات سوق التشطيب والديكور في مصر، أسعار الخامات الرئيسية، استلامات الكومباوندات الجديدة، وأفكار جلب Leads لشركات الإنتيريور').trim();
+    const today = new Date().toISOString().slice(0, 10);
+    await execNode(0, async () => ({ note: `تحديث رادار البيزنس (${today}) · المحور: ${topic.slice(0, 100)}` }));
+
+    let radarMd = '';
+    await execNode(1, async () => {
+      const brain = this.deps.skills?.brainText(['company-brain.md', 'business-dev.md', 'market-intelligence-sop.md']) || '';
+      const prompt = [
+        brain,
+        `المطلوب الآن (تاريخ ${today}): اعمل بحث ويب شامل بـ WebSearch في السوق المصري حول: ${topic}.`,
+        'جهّز ملف ذكاء سوقي مشترك (market-radar.md) لكل موظفي ابتكار يستخدمونه في الاجتماعات، منظم في 4 أقسام حادة ومختصرة:',
+        '1) **السوق العقاري وفرص الـ Leads الآن** (كومباوندات بتسلم في زايد/أكتوبر/الساحل/التجمع + فرص جيمات وتجاري).',
+        '2) **تحركات الخامات والأسعار الهندسية** (سيراميك، دهانات، جبس، ألوميتال، تكييفات) وتأثيرها على تسعير ابتكار.',
+        '3) **توجهات العملاء والمنافسين** (إيه اللي العملاء بيدوروا عليه وبيخافوا منه دلوقتي وإزاي ميزة "قعدة البيت القديم" تكسبهم).',
+        '4) **3 توصيات عاجلة لاجتماع مجلس الإدارة القادم** لرفع المبيعات وتغطية الـ 200,000 جنيه/شهر.',
+      ].join('\n\n');
+
+      if (this.deps.agentChat) {
+        const r = await this.deps.agentChat('boussy', prompt, [], { session: false, model: 'sonnet', effort: 'medium' });
+        if (r.incomplete) throw new Error('البحث خد خطوات كتير وما خلصش. جرّب محور أضيق.');
+        radarMd = String(r.text || '').trim();
+      } else {
+        const r = await this.deps.brain.structured('boussy', prompt, { type: 'object', properties: { radar: { type: 'string' } }, required: ['radar'] }, { effort: 'medium', timeoutMs: 180000 });
+        radarMd = String(r.radar || '').trim();
+      }
+      if (!radarMd) throw new Error('لم يتم توليد ملخص رادار السوق.');
+      return { note: radarMd.slice(0, 150) };
+    });
+
+    await execNode(2, async () => {
+      const full = `# رادار البيزنس والسوق المصري — ابتكار\n> آخر تحديث: ${today}\n\n${radarMd}`;
+      const p = this.deps.skills?.writeRadar(full);
+      if (p) run.outputs.push(p);
+      return { note: 'تم تحديث workspace/_shared/market-radar.md لكل الفريق (جاهز للاجتماعات)' };
+    });
+
+    await execNode(3, async () => {
+      this.store.chat('boussy').push({ role: 'char', text: `🌍 **رادار السوق والبيزنس اتحدّث (${today}) — الفريق كله جاهز للاجتماع:**\n\n${radarMd}`, at: Date.now(), via: 'workflow' });
+      this.store.save();
+      await this.deps.tgFrom?.('boussy', `🌍 يا باشمهندس حدّثنا رادار السوق والبيزنس للفريق كله (${today}). بقينا جاهزين لاجتماع الخطة بحلول وأرقام جديدة.`).catch(() => {});
+      this.deps.notify?.('🌍 رادار البيزنس اتحدّث', 'كل الموظفين معاهم أحدث بيانات السوق جاهزين لاجتماع مجلس الإدارة');
+      return { note: 'تم حقن التحديث تلقائياً في سياق وضع مجلس الإدارة للاجتماعات' };
+    });
+
+    run.summary = radarMd;
+  }
+
+  // ===== Workflow 4: Lead Intake =====
   async _runLeadIntake(run, input, execNode) {
     const name = String(input.name || input.client || 'عميل جديد').trim();
     const phone = String(input.phone || '').replace(/[^\d+]/g, '');
@@ -244,20 +519,20 @@ class WorkflowEngine {
     await execNode(3, async () => {
       this.deps.queueOutbox?.({ charId: 'mohra', chat: chat || '', phone: phone || '', text: draftText, why: `🎯 Workflow الـ Leads: ${name}${location ? ` (${location})` : ''}` });
       this.deps.notify?.('🎯 Lead جديدة مستنية موافقتك', `${name}: راجع رد مهرة في لوحة الشغل`);
-      return { waiting: true, note: 'الرد اتحط في "محتاج موافقتك" في لوحة الشغل (لن يُرسل قبل موافقتك)' };
+      return { waiting: true, note: 'الرد اتحط في "محتاج موافقتك" في لوحة الشغل' };
     });
 
     await execNode(4, async () => {
       const when = Date.now() + 24 * 3600e3;
       const fuText = run._fu || `مساء الخير يا أستاذ ${name} 🤍 حبيت أطمّن لو الميعاد المقترح للمعاينة مناسب لحضرتك أو نختار وقت تاني أريح ليك؟`;
-      this.deps.addFollowup?.({ charId: 'mohra', chat: chat || '', phone: phone || '', when, text: fuText, why: `متابعة 24 ساعة (Workflow الـ Leads)` });
+      this.deps.addFollowup?.({ charId: 'mohra', chat: chat || '', phone: phone || '', when, text: fuText, why: 'متابعة 24 ساعة (Workflow الـ Leads)' });
       return { note: 'اتجدول فولو اب تلقائي بعد 24 ساعة (برضه بموافقتك)' };
     });
 
     run.summary = `تم تسجيل "${name}" وتجهيز رد مهرة على لوحة الموافقات + جدولة متابعة 24 ساعة.`;
   }
 
-  // ===== Workflow 2: Kiro Reel / Story Pack =====
+  // ===== Workflow 5: Kiro Reel / Story Pack =====
   async _runKiroReel(run, input, execNode) {
     const idea = String(input.idea || input.url || input.details || '').trim();
     if (!idea) throw new Error('اكتب فكرة الريل أو حط لينك التمبلت.');
@@ -301,10 +576,10 @@ class WorkflowEngine {
       await this.deps.tgFrom?.('kiro', msg).catch(() => {});
       return { waiting: true, note: 'اتبعتلك دليل التصوير على تليجرام وبقي في لوحة الموافقات' };
     });
-    run.summary = `كيرو جهّز باكيدج الإنتاج كامل وبعتلك قائمة اللقطات على تليجرام.`;
+    run.summary = 'كيرو جهّز باكيدج الإنتاج كامل وبعتلك قائمة اللقطات على تليجرام.';
   }
 
-  // ===== Workflow 3: Weekly Site Update =====
+  // ===== Workflow 6: Weekly Site Update =====
   async _runSiteUpdate(run, input, execNode) {
     const projectName = String(input.project || '').trim();
     const notes = String(input.notes || input.details || '').trim();
@@ -318,7 +593,7 @@ class WorkflowEngine {
         this.deps.skills?.brainText(['company-brain.md']) || '',
         `المشروع: ${projectName}`,
         `تحديثات الموقع هذا الأسبوع: ${notes}`,
-        'اكتب رسالة تقرير أسبوعي مطمئنة وشيك لجروب العميل على الواتساب بالمصري الراقي (بأسلوب ابتكار الودود): 1) اللي تم إنجازه الأسبوع ده في نقط واضحة، 2) خطة الأسبوع الجاي، 3) جملة ودودة تقفل التقرير. بدون توقيع.',
+        'اكتب رسالة تقرير أسبوعي مطمئنة وشيك لجروب العميل على الواتساب بالمصري الراقي: 1) اللي تم إنجازه الأسبوع ده في نقط واضحة، 2) خطة الأسبوع الجاي، 3) جملة ودودة تقفل التقرير. بدون توقيع.',
       ].join('\n\n');
       const r = await this.deps.brain.structured('mohra', prompt, { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] }, { effort: 'low', timeoutMs: 90000 });
       report = String(r.text || '').trim();
@@ -331,28 +606,22 @@ class WorkflowEngine {
     run.summary = `تقرير مشروع "${projectName}" جاهز في لوحة الموافقات.`;
   }
 
-  // ===== Workflow 4: 200k EGP & Profitability Guard =====
+  // ===== Workflow 7: 200k EGP & Profitability Guard =====
   async _runProfit200k(run, _input, execNode) {
     await execNode(0, async () => ({ note: `فحص بتاريخ ${new Date().toLocaleDateString('ar-EG')}` }));
     let snapshot = '';
-    let alertTriggered = false;
     await execNode(1, async () => {
       const acc = (this.deps.accounts?.contextLines?.() || []).join('\n') || 'مفيش بيانات حسابات متسحوبة لسه.';
       const boqList = this.deps.boq?.list?.()?.calcs?.slice(0, 15).map((c) => `${c.name}: ${c.total ? `${c.total} EGP` : 'لسه من غير إجمالي'}`).join(' | ') || 'مفيش حسبات BOQ.';
       snapshot = `الحسابات:\n${acc}\n\nحسبات BOQ:\n${boqList}`;
       return { note: 'تم قراءة ملخص الحسابات والـ BOQ' };
     });
-    await execNode(2, async () => {
-      alertTriggered = true; // دائماً نراجع الفجوة أمام هدف 200,000 جنيه
-      return { note: 'مقارنة الوضع المالي بهدف 200,000 جنيه/شهر وحد 80% للبنود' };
-    });
+    await execNode(2, async () => ({ note: 'مقارنة الوضع المالي بهدف 200,000 جنيه/شهر وحد 80% للبنود' }));
     await execNode(3, async () => {
-      if (!alertTriggered) return { skipped: true, note: 'الوضع المالي آمن' };
       const skill = this.deps.skills?.read('mahmoud', 'cashflow-and-200k-tracker')?.content || '';
       const prompt = [
         this.deps.skills?.brainText(['company-brain.md']) || '',
-        skill,
-        snapshot,
+        skill, snapshot,
         'بصفتك محمود المحاسب: اكتب تقرير إنذار مالي مختصر وحاد للمهندس إسلام في 5 نقط: 1) وضعنا الحالي مقارنة بهدف 200,000 جنيه/شهر، 2) أي مشروع أو بند مقرب من 80% أو فيه نزيف، 3) دفعات لازم تتحصل الأسبوع ده.',
       ].join('\n\n');
       const r = await this.deps.brain.structured('mahmoud', prompt, { type: 'object', properties: { report: { type: 'string' }, urgent: { type: 'boolean' } }, required: ['report'] }, { effort: 'low', timeoutMs: 90000 });
@@ -364,10 +633,10 @@ class WorkflowEngine {
     });
   }
 
-  // ===== Workflow 5: CAD Plan → Standards → Assets Check =====
+  // ===== Workflow 8: CAD Standards & Furnishing Check =====
   async _runCadPlanBoq(run, input, execNode) {
     const req = String(input.request || input.details || '').trim();
-    if (!req) throw new Error('اكتب تفاصيل البلان أو الفراغ المطلوب (مثلاً: مطبخ + دريسنج فيلا زايد).');
+    if (!req) throw new Error('اكتب تفاصيل الفراغ المطلوب (مثلاً: مطبخ + دريسنج فيلا زايد).');
     await execNode(0, async () => ({ note: req.slice(0, 120) }));
     let loaded = [];
     await execNode(1, async () => {
@@ -381,20 +650,15 @@ class WorkflowEngine {
     let assetsNote = '';
     await execNode(2, async () => {
       const dir = this.store.data.settings.cadAssetsDir || '';
-      if (!dir) {
-        assetsNote = 'تحذير: فولدر مكتبة البلوكات غير محدد في الإعدادات — كريم هيقدر يراجع المقاسات ويرسم الحوائط بس بدون فرش بلوكات DWG/SKP.';
-        return { note: assetsNote };
-      }
-      assetsNote = `فولدر مكتبة البلوكات متصل: ${dir}`;
+      assetsNote = dir ? `فولدر مكتبة البلوكات متصل: ${dir}` : 'تحذير: فولدر مكتبة البلوكات غير محدد في الإعدادات — كريم هيراجع المقاسات بدون فرش بلوكات DWG/SKP.';
       return { note: assetsNote };
     });
     await execNode(3, async () => {
       this.deps.skills?.setContext('kareem', { activeProject: input.project || '', openGoal: req, pendingAction: 'CAD & Standards Execution' });
       const prompt = [
-        ...loaded.map((x) => x.content),
-        assetsNote,
+        ...loaded.map((x) => x.content), assetsNote,
         `طلب المهندس إسلام: ${req}`,
-        'التزم بالستاندردز بالملي والسم. قدّم: 1) التوزيع المقترح بالأبعاد والخلوصات القياسية، 2) نقاط الكهرباء والسباكة المطلوبة، 3) أي مقاس ناقص محتاج إسلام يأكده قبل الرسم، 4) حالة البلوكات بصدق بدون أي وعود وهمية.',
+        'التزم بالستاندردز بالملي والسم. قدّم: 1) التوزيع المقترح بالأبعاد والخلوصات القياسية، 2) نقاط الكهرباء والسباكة المطلوبة، 3) أي مقاس ناقص محتاج إسلام يأكده قبل الرسم، 4) حالة البلوكات بصدق.',
       ].join('\n\n');
       const r = await this.deps.brain.structured('kareem', prompt, { type: 'object', properties: { brief: { type: 'string' } }, required: ['brief'] }, { effort: 'medium', timeoutMs: 120000 });
       run.summary = String(r.brief || '').trim();
@@ -405,7 +669,6 @@ class WorkflowEngine {
     await execNode(4, async () => ({ waiting: true, note: 'راجع المقاسات في شات كريم ووافق عشان يبدأ plan_build' }));
   }
 
-  // ===== بوابة Webhook لربط n8n المحلي =====
   async handleN8nWebhook(body = {}, headerSecret = '') {
     const secret = this.store.data.settings.n8nSecret;
     if (!secret || (headerSecret !== secret && body.secret !== secret)) {

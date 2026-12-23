@@ -2658,7 +2658,7 @@ async function openMeetingRoom() {
       ${m.minutes?.summary ? `<div class="mt-pm-sum">📝 ${esc(m.minutes.summary)}${m.minutes.tasks?.length ? ` · ${m.minutes.tasks.length} تاسك` : ''}</div>` : ''}</button>`).join('');
   el.innerHTML = `<div class="mt-setup">
     <button class="mt-x" id="mtClose">✕</button>
-    <h2>🪑 أوضة الاجتماعات</h2>
+    <h2>🪑 أوضة الاجتماعات <button class="btn small ghost" id="mtRadar" title="الفريق يبحث في السوق والمنافسين قبل الاجتماع (كام دقيقة)">🌍 حدّث رادار السوق</button></h2>
     <div id="mtPast" ${pre ? 'hidden' : ''}>
       <div class="mt-bar"><b>الاجتماعات اللي فاتت</b><span class="sp"></span><button class="btn primary" id="mtNew">➕ اجتماع جديد</button></div>
       ${past.length ? `<div class="mt-past">${pastHtml}</div>` : '<div class="mt-empty">لسه ما عملناش اجتماعات. دوس "اجتماع جديد".</div>'}
@@ -2681,6 +2681,16 @@ async function openMeetingRoom() {
     if (kindSel() === 'one' && b.checked) el.querySelectorAll('#mtPeople input').forEach((o) => { if (o !== b) o.checked = false; });
   }));
   $('#mtClose').onclick = () => { el.hidden = true; };
+  const radarBtn = $('#mtRadar');
+  const radarBusy = (on) => { radarBtn.disabled = on; radarBtn.textContent = on ? '⏳ بيبحثوا في السوق...' : '🌍 حدّث رادار السوق'; };
+  office.wfState().then((r) => radarBusy(!!r.workflows.find((w) => w.id === 'wf_business_radar' && w.lastRun?.status === 'running')));
+  radarBtn.onclick = async () => {
+    radarBusy(true);
+    toast('🌍 الفريق بيبحث في السوق، هياخد كام دقيقة. تقدر تكمّل شغلك عادي.', 5000);
+    const r = await office.wfRun({ id: 'wf_business_radar', input: { topic: $('#mtTopic')?.value || '' } });
+    toast(r.ok ? '✅ رادار السوق اتحدّث، والفريق جاهز للاجتماع' : (r.error || 'التحديث ما كملش'), 6000);
+    if (radarBtn.isConnected) radarBusy(false);
+  };
   $('#mtGo').onclick = async () => {
     const members = [...el.querySelectorAll('#mtPeople input:checked')].map((b) => b.value);
     const r = await office.meetingStart({ kind: kindSel(), members, topic: $('#mtTopic').value });

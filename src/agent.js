@@ -712,7 +712,7 @@ class Brain {
       const sid = resumeId || (useSession ? crypto.randomUUID() : '');
       const tools = ['Read', 'Write', 'Edit', 'Glob', 'Grep', 'WebSearch', 'WebFetch'];
       const allowed = [...tools, 'mcp__ibtkar_office', 'mcp__ibtkar_cad',
-        ...['save_rule', 'skill_list', 'skill_update', 'set_active_context', 'assign_task', 'social_draft', 'boq_list', 'boq_template', 'boq_get', 'boq_save', 'wa_chats', 'wa_read', 'wa_send', 'calendar_list', 'calendar_add', 'project_list', 'project_plan_add', 'followup_add', 'followup_list', 'generate_image'].map((t) => `mcp__ibtkar_office__${t}`),
+        ...['save_rule', 'skill_list', 'skill_update', 'set_active_context', 'autocad_export_boq', 'assign_task', 'social_draft', 'boq_list', 'boq_template', 'boq_get', 'boq_save', 'wa_chats', 'wa_read', 'wa_send', 'calendar_list', 'calendar_add', 'project_list', 'project_plan_add', 'followup_add', 'followup_list', 'generate_image'].map((t) => `mcp__ibtkar_office__${t}`),
         ...['cad_status', 'assets_list', 'assets_scan', 'plan_check', 'plan_build', 'autocad_info', 'autocad_takeoff', 'autocad_screenshot', 'sketchup_info', 'sketchup_screenshot'].map((t) => `mcp__ibtkar_cad__${t}`)];
       const dirs = [...new Set([ws, ...(opts.addDirs || []), ...files.map((f) => path.dirname(f.readPath || f.path))])].filter((d) => d && fs.existsSync(d));
       const args = [
@@ -749,7 +749,7 @@ class Brain {
         },
       });
       if (!result) throw noResultError(out);
-      if (result.subtype === 'error_max_turns') return { text: 'خدت خطوات كتير قوي ولسه ما خلصتش. قولّي أكمل؟', sid: result.session_id || sid };
+      if (result.subtype === 'error_max_turns') return { text: 'خدت خطوات كتير قوي ولسه ما خلصتش. قولّي أكمل؟', incomplete: true, sid: result.session_id || sid };
       if (result.is_error || (result.subtype && result.subtype !== 'success')) throw cliError(String(result.result || result.subtype || 'خطأ'));
       return { text: String(result.result || body[body.length - 1] || '').trim(), sid: result.session_id || sid };
     };
@@ -768,7 +768,7 @@ class Brain {
       }
       if (useSession && r.sid) { sessions[charId] = r.sid; this.store.save(); }
       const outputs = changed(ws, before);
-      return { text: r.text || 'خلصت 👌', outputs, events: [] };
+      return { text: r.text || 'خلصت 👌', incomplete: !!r.incomplete, outputs, events: [] };
     } finally {
       fs.rm(sysFile, { force: true }, () => {});
     }
@@ -1019,8 +1019,10 @@ class Brain {
   }
 
   async meetingReply(charId, m) {
-    const board = isBoardroom(m) ? this.skills?.brainText(['company-brain.md', 'business-dev.md']) : '';
-    const lines = [...(board ? [board, ''] : []), ...this.meetingContext(m)];
+    // عقل الشركة ورادار السوق بيدخلوا كل اجتماع، وهيكل مجلس الإدارة لاجتماعات الخطة والبيزنس بس
+    const board = isBoardroom(m);
+    const context = this.skills?.meetingContext() || '';
+    const lines = [...(context ? [context, ''] : []), ...this.meetingContext(m)];
     lines.push('', `## دورك (${this.chars[charId].name}) تتكلم دلوقتي`);
     lines.push('- اتكلم زي ما بتتكلم في اجتماع حقيقي قدام إسلام: رأيك بصراحة، واقتراحات عملية مرقمة لو ليها لازمة، واسأل لو حاجة مش واضحة.');
     lines.push(board ? '- إنت في وضع مجلس الإدارة: التزم بقوانينه وهيكل المداخلة اللي فوق (٤ لـ ٨ سطور).' : '- من ٢ لـ ٦ سطور.');

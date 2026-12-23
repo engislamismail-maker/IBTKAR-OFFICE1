@@ -1,9 +1,9 @@
-// نظام المهارات القابلة للتحديث الذاتي + عقل الشركة + الذاكرة النشطة (active_context.json)
+// نظام المهارات القابلة للتحديث الذاتي + عقل الشركة + رادار السوق + الذاكرة النشطة (active_context.json)
 // Pure JS — zero native modules.
 const fs = require('fs');
 const path = require('path');
 
-const BRAIN_FILES = ['company-brain.md', 'business-dev.md', 'agent-os.md'];
+const BRAIN_FILES = ['company-brain.md', 'business-dev.md', 'agent-os.md', 'market-intelligence-sop.md'];
 const SAFE_NAME = (s) => String(s || 'skill').toLowerCase().replace(/\.md$/i, '').replace(/[^a-z0-9\u0600-\u06ff_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'skill';
 
 class SkillsManager {
@@ -14,7 +14,6 @@ class SkillsManager {
     this.sharedDir = path.join(this.wsRoot, '_shared');
   }
 
-  // نسخ عقل الشركة والمهارات المبدئية لأول مرة فقط (من غير ما نمسح تعديلات إسلام أو تحديثات الموظفين)
   seedAll(charIds = []) {
     fs.mkdirSync(this.sharedDir, { recursive: true });
     const brainSrc = path.join(this.assetsDir, 'knowledge', 'brain');
@@ -58,6 +57,30 @@ class SkillsManager {
     return out.join('\n\n');
   }
 
+  // ملف رادار السوق المشترك (بيتحدّث من Workflow رادار البيزنس وبيتحقن تلقائياً في الاجتماعات)
+  radarPath() {
+    fs.mkdirSync(this.sharedDir, { recursive: true });
+    return path.join(this.sharedDir, 'market-radar.md');
+  }
+
+  readRadar(maxChars = 5000) {
+    try { return fs.readFileSync(this.radarPath(), 'utf8').trim().slice(0, maxChars); } catch { return ''; }
+  }
+
+  writeRadar(markdown) {
+    const p = this.radarPath();
+    fs.writeFileSync(`${p}.tmp`, String(markdown || '').trim() + '\n', 'utf8');
+    fs.renameSync(`${p}.tmp`, p);
+    return p;
+  }
+
+  // حزمة السياق الكاملة للاجتماعات (وضع مجلس الإدارة): عقل الشركة + مهارة البيزنس + أحدث رادار سوق
+  meetingContext() {
+    const base = this.brainText(['company-brain.md', 'business-dev.md', 'market-intelligence-sop.md'], 3800);
+    const radar = this.readRadar(3500);
+    return [base, radar ? `## أحدث رادار للسوق والمنافسين (تم جمعه من الويب)\n${radar}` : ''].filter(Boolean).join('\n\n');
+  }
+
   list(charId) {
     const dir = this.skillsDir(charId);
     const out = [];
@@ -68,15 +91,7 @@ class SkillsManager {
         const stat = fs.statSync(full);
         const title = (/^#\s+(.+)$/m.exec(raw)?.[1] || f.replace(/\.md$/, '')).trim();
         const updatedLine = (/^>\s*(.+)$/m.exec(raw)?.[1] || '').trim();
-        out.push({
-          id: f.replace(/\.md$/, ''),
-          file: f,
-          path: full,
-          title,
-          meta: updatedLine,
-          updatedAt: stat.mtimeMs,
-          bytes: stat.size,
-        });
+        out.push({ id: f.replace(/\.md$/, ''), file: f, path: full, title, meta: updatedLine, updatedAt: stat.mtimeMs, bytes: stat.size });
       } catch { /* ignore */ }
     }
     return out;
@@ -104,24 +119,20 @@ class SkillsManager {
       '',
     ].join('\n');
     const body = String(content || '').trim().replace(/^#\s+[^\n]+\n+(?:>\s*[^\n]+\n+)?/, '');
-    const tmp = `${p}.tmp`;
-    fs.writeFileSync(tmp, `${header}${body}\n`, 'utf8');
-    fs.renameSync(tmp, p);
+    fs.writeFileSync(`${p}.tmp`, `${header}${body}\n`, 'utf8');
+    fs.renameSync(`${p}.tmp`, p);
     return { id, path: p, updatedAt: Date.now() };
   }
 
-  // فهرس مضغوط يتحط في System Prompt لتوفير التوكنز (الموظف يقرأ الملف بـ Read وقت الحاجة فقط)
   promptIndex(charId) {
     const items = this.list(charId);
     if (!items.length) return '';
-    const lines = [
+    return [
       '## مكتبة مهاراتك التخصصية (افتح الملف بأداة Read قبل أي شغل يخصه، وحدّثه بـ skill_update بعد أي بحث جديد)',
       ...items.map((x) => `- **${x.title}** → \`${x.path}\`${x.meta ? ` (${x.meta})` : ''}`),
-    ];
-    return lines.join('\n');
+    ].join('\n');
   }
 
-  // ===== الذاكرة النشطة (active_context.json) — تمنع نسيان الفيلا أو رقم العميل لو الجلسة اتقطعت =====
   contextPath(charId) {
     const dir = path.join(this.wsRoot, charId);
     fs.mkdirSync(dir, { recursive: true });
@@ -165,7 +176,6 @@ class SkillsManager {
     return ['## سياق الشغل النشط الآن (لا تنساه أبداً)', ...bits].join('\n');
   }
 
-  // تلميح تلقائي لو إسلام بعت رقم تليفون مصري في رسالة مستقلة لمهرة أو كيرو
   slotFillHint(charId, userText, lastCharMsg = '') {
     if (!['mohra', 'kiro', 'mo'].includes(charId)) return '';
     const text = String(userText || '').trim();

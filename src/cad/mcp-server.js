@@ -40,12 +40,12 @@ function image(r) {
 
 // أدوات المكتب: بتكلم البرنامج الرئيسي على 127.0.0.1
 const CHAR = process.env.IBTKAR_CHAR || '';
-function office(name, input) {
+function office(name, input, timeout = 180000) {
   const http = require('http');
   const body = JSON.stringify({ token: process.env.IBTKAR_TOKEN, char: CHAR, name, input });
   const u = new URL(process.env.IBTKAR_API || 'http://127.0.0.1:1');
   return new Promise((ok) => {
-    const req = http.request({ hostname: u.hostname, port: u.port, path: '/tool', method: 'POST', headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) }, timeout: 180000 }, (res) => {
+    const req = http.request({ hostname: u.hostname, port: u.port, path: '/tool', method: 'POST', headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) }, timeout }, (res) => {
       let d = '';
       res.on('data', (c) => { d += c; });
       res.on('end', () => { try { const j = JSON.parse(d); ok(j.ok ? text(j.text) : fail(j.error || 'خطأ')); } catch { ok(fail(`رد غريب من البرنامج: ${d.slice(0, 200)}`)); } });
@@ -94,6 +94,13 @@ const OFFICE_TOOLS = [
     description: 'Kiro only: put a ready Instagram/Facebook item in the Meta queue for Islam to approve and publish by hand from Meta Business Suite. kind: post | story | reel. caption in Egyptian Arabic, hashtags list, media = absolute paths of the images/videos (from your out/ or instagram-inbox/ folders). Nothing is ever auto-published.',
     inputSchema: { type: 'object', properties: { kind: { type: 'string', enum: ['post', 'story', 'reel'] }, caption: { type: 'string' }, hashtags: { type: 'array', items: { type: 'string' } }, media: { type: 'array', items: { type: 'string' } }, plan: { type: 'string', description: 'short publishing notes: best time, story stickers, cover frame...' } }, required: ['kind', 'caption'] },
     run: (a) => office('social_draft', a),
+  },
+  {
+    name: 'autocad_export_boq',
+    only: ['kareem'],
+    description: 'Kareem only: full quantity takeoff of the drawing open in AutoCAD (or, if AutoCAD is closed, the latest saved plan) into an Excel .xlsx BOQ + Markdown report in out/, delivered to Islam in your chat. Quantities only, no prices. Pass ceiling_height_m only if Islam gave it or it is written on the drawing; otherwise 3.0 m is used and marked as an assumption. coastal=true for North Coast projects (green gypsum everywhere).',
+    inputSchema: { type: 'object', properties: { project: { type: 'string' }, ceiling_height_m: { type: 'number' }, coastal: { type: 'boolean' } } },
+    run: (a) => office('autocad_export_boq', a, 10 * 60 * 1000), // قراءة اللوحة + المراجعة ممكن يعدّوا ٣ دقايق
   },
   {
     name: 'boq_list',

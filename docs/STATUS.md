@@ -144,14 +144,17 @@ NOT tested: real GPU speed on Islam's PC, a real microphone, real Gemini Live.
 
 
 ## 0.28.0 (Dec 23): workflows + skills pack
-Islam's `ibtkar-workflows-skills-pack.zip`, wired on top of 0.27.0.
+Islam's `ibtkar-workflows-skills-pack.zip` and then its v2, wired on top of 0.27.0. The pack's own copies of these files still contain bugs fixed here: three-way merge any v3, never copy over.
 - **Skills:** `src/skills.js` `SkillsManager`. `seedAll` copies `assets/knowledge/brain/*` to `workspace/_shared` and `starter-skills/<id>/*` to `workspace/<id>/skills` only when missing (Islam's edits survive updates, so changed starter files do NOT reach an installed copy). `agentRun` gets agent-os + active context + an index of skill paths (`brain.skillLines`); files are read on demand. MCP tools `skill_list`, `skill_update`, `set_active_context` (every agent). `active_context.json` is cleared with the chat. `skills/` and `active_context.json` are ignored by `snapshot()` so they don't show as delivered files.
-- **Workflows:** `src/workflows.js`, 5 fixed flows, `store.data.workflows` (enabled) + `wfRuns` (last 80). Real triggers: the button, `POST /webhook/n8n`, and Sunday 10:00 for `wf_profit_200k` (`wfProfitDay`). The "telegram"/"whatsapp" words in `trigger` are labels only. Runs stay `waiting_approval`; approving in the dock does not update the run.
+- **Workflows:** `src/workflows.js`, 8 fixed flows, `store.data.workflows` (enabled) + `wfRuns` (last 80). Real triggers: the button, `POST /webhook/n8n`, and `tickSchedule(now)` from `startScheduler()`. The "telegram"/"whatsapp" words in `trigger` are labels only. Runs stay `waiting_approval`; approving in the dock does not update the run.
+- **Schedule:** Kiro competitor/trend radar Sat-Thu from 9:30, `wf_business_radar` Sun+Wed from 8:30, `wf_profit_200k` Sun from 10:00. `store.data.wfSched` marks a day done only after success; a failure retries after 30 minutes inside the window. These use Islam's Claude subscription; the "enabled" checkbox stops them.
+- **Market radar:** `wf_business_radar` writes `market-radar.md` in `workspace/_shared` (an incomplete run never overwrites it). `skills.meetingContext()` puts brain + BD + radar in EVERY meeting reply. Button `#mtRadar` in the meeting room header runs it with the topic.
+- **BOQ export:** `src/cad/boq-export.js` (takeoff to xlsx + md, never overwrites), used by `wf_kareem_cad_boq` and the MCP tool `autocad_export_boq` (kareem only). Falls back to the last saved plan JSON when AutoCAD is closed. Defaults are listed as assumptions. Its constants differ from `assets/knowledge/boq-methods.md` and Islam has not decided yet: kitchen gypsum (pack green, his rule red), tile waste (12% vs 10%), AC size table.
 - **Webhook:** same local server as `/tool`, 127.0.0.1 only, fixed port 47815 (falls back to a random one if taken), header `x-ibtkar-secret`; 401 bad secret, 409 workflow switched off.
-- **Boardroom mode:** `isBoardroom(m)` in agent.js matches keywords in the meeting topic or Islam's lines (خطة الشركة، تطوير أعمال، بيزنس، أرباح، 200 ألف...), then company-brain + business-dev go in the prompt.
+- **Boardroom mode:** `isBoardroom(m)` in agent.js matches keywords in the meeting topic or Islam's lines (خطة الشركة، تطوير أعمال، بيزنس، أرباح، 200 ألف...) and only switches the longer structured reply; the company context is there in every meeting.
 - **Files in chat:** the last 6 messages always go with an attachment, also on a resumed session.
 - UI: `views/workflows.js` (⚡ in `#dock`), `views/skills.js` (drawer tab 🧠).
-- Tested in the container with a fake Claude CLI. NOT tested: real Claude output, real n8n, real WhatsApp send of these drafts.
+- Tested in the container with a fake Claude CLI. NOT tested: real Claude output and web search, the BOQ export on a real AutoCAD drawing, real n8n, real WhatsApp send of these drafts.
 
 ## Approved next: 0.28 (was "0.27")
 (Item 10 "calendar deadlines per person" is covered by 0.25's unified calendar.)
