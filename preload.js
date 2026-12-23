@@ -132,6 +132,7 @@ contextBridge.exposeInMainWorld('office', {
   openFile: invoke('library:open'),
   transcribe: invoke('voice:transcribe'),
   voicePrepare: invoke('voice:prepare'),
+  voiceLog: (step, info) => ipcRenderer.send('voice:log', { step, info }),
   boqOpenWindow: invoke('boq:window'),
   updateGet: invoke('update:get'),
   updateCheck: invoke('update:check'),

@@ -68,7 +68,7 @@ function renderTokens() {
     const el = document.createElement('div');
     el.className = `token ${c.real ? 'real' : 'ambient'}`;
     el.dataset.id = c.id;
-    if (is3D()) Office3D.track(c.id, el, home3(c)); else placeToken(el, c, c.pos);
+    placeToken(el, c, c.pos);
     el.style.setProperty('--bob', `${(Math.random() * 3).toFixed(2)}s`);
     el.innerHTML = `
       <span class="shadow"></span>
@@ -82,8 +82,8 @@ function renderTokens() {
   const bar = document.createElement('button');
   bar.className = 'hotspot';
   bar.id = 'barSpot';
-  if (is3D()) Office3D.pin('bar', bar, { ...BAR3, y: BAR3.y + 1.6 });
-  else { bar.style.left = `${BAR.x}%`; bar.style.top = `${BAR.y}%`; }
+  bar.style.left = `${BAR.x}%`;
+  bar.style.top = `${BAR.y}%`;
   bar.textContent = '☕ البار';
   bar.title = 'اطلب مشروب وفريدة تجيبه';
   bar.addEventListener('click', openBar);
@@ -104,55 +104,15 @@ function placeToken(el, c, p) {
   el.classList.toggle('near-left', p.x < 18);
 }
 function moveTo(id, p) {
-  if (is3D()) { Office3D.moveTo(id, p); return; }
   const c = byId(id); const el = tokenEl(id);
   if (!c || !el) return;
   placeToken(el, c, p);
   el.classList.add('walking'); clearTimeout(el._walkT);
   el._walkT = setTimeout(() => el.classList.remove('walking'), 2500);
 }
-function goHome(id) { const c = byId(id); if (c) moveTo(id, is3D() ? home3(c) : c.pos); }
-function posOf(c) { return is3D() ? home3(c) : c.pos; }
-// مكان جنب حد (علشان فريدة أو زميل يقف جنبه)
-function besideOf(c, side = -1) {
-  const p = posOf(c);
-  return is3D() ? { x: p.x + 0.55 * side, y: p.y, z: p.z + 0.35 } : { x: p.x + 3 * side, y: p.y + 1.5 };
-}
-
-// ===== وضع الـ 3D =====
-const VIEW_KEY = 'officeView';
-let view = 'photo';
-
-const is3D = () => view === '3d' && !!window.Office3D;
-const G = 0.27; const U = 3.25;
-// أماكن كل واحد جوه المبنى الـ 3D
-const DEFAULT3D = {
-  boussy: { x: -4.75, y: U, z: -1.55 }, simo: { x: -1.6, y: U, z: -0.3 }, kareem: { x: 4.1, y: U, z: -2.85 },
-  sarah: { x: -4.3, y: G, z: 0.25 }, kiro: { x: 2.9, y: G, z: 0.5 }, mohra: { x: 4.1, y: G, z: 0.5 },
-  ziko: { x: 5.3, y: G, z: 0.5 }, mahmoud: { x: 3.2, y: G, z: 2.8 }, mo: { x: 4.9, y: G, z: 2.8 },
-  batman: { x: -2.4, y: G, z: 2.95 }, farida: { x: -0.85, y: G, z: -1.35 },
-};
-const BAR3 = { x: -0.85, y: G, z: -1.35 };
-const ISLAM3 = { x: 0.9, y: G, z: 3.7 };
-function home3(c) { return c.pos3 || DEFAULT3D[c.id] || { x: 0, y: G, z: 1 }; }
-function setView(v) {
-  view = v === '3d' && window.Office3D ? '3d' : 'photo';
-  try { localStorage.setItem(VIEW_KEY, view); } catch { /* ignore */ }
-  const stage = $('#stage');
-  stage.classList.toggle('mode-3d', view === '3d');
-  $('#btnView').textContent = view === '3d' ? '🖼️ صورة المكتب' : '🧊 3D';
-  $('#roomNav').hidden = view !== '3d';
-  if (view === '3d') {
-    Office3D.untrackAll();
-    Office3D.start(stage, { day: isOpen() });
-    Office3D.resume();
-  } else if (window.Office3D) {
-    Office3D.stop();
-    Office3D.untrackAll();
-  }
-  renderTokens();
-  for (const c of S.characters) { const el = tokenEl(c.id); if (el && !is3D()) { el.style.display = ''; el.style.zIndex = String(Math.round(c.pos.y)); } }
-}
+function goHome(id) { const c = byId(id); if (c) moveTo(id, c.pos); }
+// مكان جنب حد (علشان فريدة تقف جنبه)
+const besideOf = (c) => ({ x: c.pos.x - 3, y: c.pos.y + 1.5 });
 
 // ===== تحريك الشخصيات بالماوس =====
 const BAR = { x: 57.5, y: 45, zone: { x1: 50, x2: 64, y1: 44, y2: 62 } };
@@ -163,18 +123,12 @@ function enableDrag(el, c) {
     e.stopPropagation();
     const rect = $('#tokens').getBoundingClientRect();
     const start = { cx: e.clientX, cy: e.clientY, x: c.pos.x, y: c.pos.y };
-    const three = is3D();
     let moving = false;
     const onMove = (ev) => {
       const dx = ev.clientX - start.cx;
       const dy = ev.clientY - start.cy;
       if (!moving && Math.hypot(dx, dy) < 6) return;
       if (!moving) { moving = true; el.classList.add('dragging'); el.querySelector('.bubble')?.remove(); }
-      if (three) {
-        const p3 = Office3D.floorAt(ev.clientX, ev.clientY + 4);
-        if (p3) { Office3D.moveTo(c.id, p3, true); el._p = p3; }
-        return;
-      }
       const p = { x: Math.max(1, Math.min(99, start.x + (dx / rect.width) * 100)), y: Math.max(8, Math.min(99, start.y + (dy / rect.height) * 100)) };
       placeToken(el, c, p);
       el._p = p;
@@ -189,13 +143,8 @@ function enableDrag(el, c) {
       const p = el._p;
       if (!p) return;
       el._p = null;
-      if (three) {
-        c.pos3 = p;
-        await office.savePos({ id: c.id, ...p, mode: '3d' });
-      } else {
-        c.pos = { ...c.pos, x: p.x, y: p.y };
-        await office.savePos({ id: c.id, x: p.x, y: p.y });
-      }
+      c.pos = { ...c.pos, x: p.x, y: p.y };
+      await office.savePos({ id: c.id, x: p.x, y: p.y });
       afterDrop(c, p);
     };
     window.addEventListener('pointermove', onMove);
@@ -206,18 +155,17 @@ function enableDrag(el, c) {
 // لما حد يتحط جنب حد: يتكلموا مع بعض. ولو اتحط عند البار: فريدة تعمله مشروب.
 function afterDrop(c, p) {
   if (!isOpen()) return;
-  const atBar = is3D() ? (Math.abs(p.y - BAR3.y) < 0.5 && Math.hypot(p.x - BAR3.x, p.z - BAR3.z) < 1.8) : inBar(p);
+  const atBar = inBar(p);
   if (c.id !== 'farida' && atBar) {
     const f = byId('farida');
-    if (!faridaBusy) moveTo('farida', is3D() ? { x: p.x + 0.6, y: p.y, z: p.z - 0.3 } : { x: p.x + 3.5, y: p.y - 1.5 });
+    if (!faridaBusy) moveTo('farida', { x: p.x + 3.5, y: p.y - 1.5 });
     talk(c.id, 'farida', `إسلام بعتك عند البار، وفريدة واقفة هناك. اطلب منها مشروب بأسلوبك وهي ترد (هي ست البيت بتاعة المكتب: ${f.title}).`, () => { if (!faridaBusy) goHome('farida'); });
     return;
   }
   let best = null;
   for (const o of S.characters) {
     if (o.id === c.id || tokenEl(o.id)?.classList.contains('away')) continue;
-    let d;
-    if (is3D()) { const q = home3(o); d = Math.abs(q.y - p.y) > 0.5 ? 99 : Math.hypot(q.x - p.x, q.z - p.z) * 7; } else d = Math.hypot((o.pos.x - p.x) * 1.78, o.pos.y - p.y);
+    const d = Math.hypot((o.pos.x - p.x) * 1.78, o.pos.y - p.y);
     if (d < 14 && (!best || d < best.d)) best = { o, d };
   }
   if (!best) { say(c.id, pick(['تمام، هقعد هنا 👍', 'مكان حلو ده 😄', 'ماشي يا باشمهندس 👌']), 3500); return; }
@@ -270,26 +218,32 @@ function serveDrink(drink, toId, fromIslam = true) {
   const name = drink.replace(/\s*\S+$/u, '').trim() || drink;
   faridaBusy = true;
   el.classList.remove('away');
-  moveTo('farida', is3D() ? BAR3 : { x: 56.5, y: 52 });
-  say('farida', fromIslam ? `حاضر، ${name} ${toId ? `لـ${byId(toId).name}` : 'للباشمهندس إسلام'} 😊` : `أعمل ${name} لـ${byId(toId).name} 😊`, 3000);
-  setTimeout(() => {
-    say('farida', `بحضّر الـ${name}... ⏳`, 3000);
-    setTimeout(() => {
-      const target = toId ? byId(toId) : null;
-      moveTo('farida', target ? besideOf(target) : (is3D() ? ISLAM3 : { x: 60, y: 90 }));
+  const target = toId ? byId(toId) : null;
+  const arrived = () => {
+    if (target) {
+      say('farida', `اتفضل يا ${target.name}، الـ${name} بتاعك${fromIslam ? ' من الباشمهندس إسلام' : ''} 😊`, 5000);
+      tick('farida', `وصّلت ${name} لـ${target.name}`);
       setTimeout(() => {
-        if (target) {
-          say('farida', `اتفضل يا ${target.name}، الـ${name} بتاعك${fromIslam ? ' من الباشمهندس إسلام' : ''} 😊`, 5000);
-          tick('farida', `وصّلت ${name} لـ${target.name}`);
-          setTimeout(() => {
-            const thanks = pick([`تسلم إيدك يا فريدة 😍`, fromIslam ? `الله! شكرًا يا باشمهندس إسلام 🙏` : 'إنتي جيتي في وقتك يا فريدة 😄', `ربنا يخليكي يا فريدة، كنت محتاجها والله ${drink.split(' ').pop()}`]);
-            say(target.id, thanks, 5000);
-            tick(target.id, thanks);
-          }, 3000);
-        } else {
-          say('farida', `اتفضل يا باشمهندس إسلام، الـ${name} بتاعتك 😊 بالهنا والشفا`, 6000);
-          tick('farida', `جابت لإسلام ${name}`);
-        }
+        const thanks = pick([`تسلم إيدك يا فريدة 😍`, fromIslam ? `الله! شكرًا يا باشمهندس إسلام 🙏` : 'إنتي جيتي في وقتك يا فريدة 😄', `ربنا يخليكي يا فريدة، كنت محتاجها والله ${drink.split(' ').pop()}`]);
+        say(target.id, thanks, 5000);
+        tick(target.id, thanks);
+      }, 3000);
+    } else {
+      say('farida', `اتفضل يا باشمهندس إسلام، الـ${name} بتاعتك 😊 بالهنا والشفا`, 6000);
+      tick('farida', `جابت لإسلام ${name}`);
+    }
+  };
+  const making = () => say('farida', `بحضّر الـ${name}... ⏳`, 3000);
+  say('farida', fromIslam ? `حاضر، ${name} ${toId ? `لـ${target.name}` : 'للباشمهندس إسلام'} 😊` : `أعمل ${name} لـ${target.name} 😊`, 3000);
+  // في الـ 3D هي بتمشي بجد، فالكلام بيتقال لما توصل
+  if (is3D()) { V3.o.deliver(toId, { onReady: making, onArrive: arrived, onEnd: () => { faridaBusy = false; } }); return; }
+  moveTo('farida', { x: 56.5, y: 52 });
+  setTimeout(() => {
+    making();
+    setTimeout(() => {
+      moveTo('farida', target ? besideOf(target) : { x: 60, y: 90 });
+      setTimeout(() => {
+        arrived();
         setTimeout(() => { goHome('farida'); faridaBusy = false; }, 7000);
       }, 2700);
     }, 3000);
@@ -305,9 +259,12 @@ function refreshTokenStates() {
     el.classList.toggle('busy', busy.has(c.id));
     el.classList.toggle('selected', selected === c.id);
   }
+  sync3D();
+  V3.o?.select(selected);
 }
 
 function say(charId, text, ms = 8000, cls = '') {
+  if (cls !== 'busy') V3.o?.say(charId, text, ms); // في الـ 3D الشغل بيبان من sync3D
   const el = tokenEl(charId);
   if (!el) return;
   el.querySelector('.bubble')?.remove();
@@ -506,23 +463,40 @@ async function paneChat(c, pane) {
 // ===== المايك =====
 // الشات العادي (إملاء): دوس تبدأ، ودوس تاني تبعت. مفيش قطع لوحده لما تسكت (لحد ٣ دقايق) علشان تفكر براحتك.
 // المكالمة بس هي اللي بتحس إنك خلصت (VAD) وبتبعت لوحدها.
-const mic = { busy: false, h: null };
+// الحالة مربوطة بـ id الزرار والخانة (مش العنصر نفسه)، علشان لو الشاشة اترسمت تاني وإحنا بنسجل ما يعلقش.
+// gen بيزيد مع كل تسجيل: أي رد متأخر من تسجيل قديم بيتجاهل.
+const mic = { state: 'idle', h: null, gen: 0, btnId: '', inputId: '', where: null, ms: 0, paint: null };
+const STT_LIMIT_MS = 75000;
+const MIC_FAIL = 'مش قادر أوصل للمايك. اتأكد إن فيه مايك متوصل، ومفيش برنامج تاني ماسكه، وإن الويندوز سامح للبرامج تستخدمه.';
+const micWhere = () => `${selected || ''}|${WS.kind || ''}|${WS.waWho}|${MEET.id || ''}`;
+const withLimit = (p, ms, msg) => { let t; return Promise.race([p, new Promise((_, no) => { t = setTimeout(() => no(new Error(msg)), ms); })]).finally(() => clearTimeout(t)); };
+const sttLimited = (audio) => withLimit(office.transcribe(audio), STT_LIMIT_MS, 'الكلام اتأخر في الكتابة، غالبًا النت ضعيف. جرّب تاني.').catch((e) => ({ ok: false, error: e.message }));
+
+async function openMic() {
+  const p = navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+  let late = false;
+  p.then((s) => { if (late) s.getTracks().forEach((t) => t.stop()); }, () => {});
+  try { return await withLimit(p, 10000, 'المايك ما ردش'); } catch (e) { late = true; office.voiceLog('mic-error', { error: e.message }); throw e; }
+}
 
 // vad=true: بيقف لوحده بعد silenceMs سكوت بعد الكلام (للمكالمة). vad=false: يدوي لحد maxMs.
 // أرضية الدوشة بتتحسب بالحد الأدنى المتحرك (rolling minimum) من غير فترة معايرة في الأول،
 // فلو بدأت تتكلم أول ما تدوس، الكلام ما بيتحسبش دوشة.
 async function listenOnce({ onLevel, onTick, vad = true, silenceMs = 2200, maxMs = 45000, idleMs = 20000 } = {}) {
-  const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
-  const ctx = new AudioContext();
-  const src = ctx.createMediaStreamSource(stream);
-  const an = ctx.createAnalyser();
-  an.fftSize = 2048;
-  src.connect(an);
-  const mime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus') ? 'audio/webm;codecs=opus' : 'audio/webm';
-  const rec = new MediaRecorder(stream, { mimeType: mime, audioBitsPerSecond: 32000 });
+  const stream = await openMic();
+  let ctx; let an; let rec;
   const parts = [];
-  rec.ondataavailable = (e) => { if (e.data.size) parts.push(e.data); };
-  rec.start(250);
+  const close = () => { stream.getTracks().forEach((t) => t.stop()); ctx?.close().catch(() => {}); };
+  try {
+    ctx = new AudioContext();
+    an = ctx.createAnalyser();
+    an.fftSize = 2048;
+    ctx.createMediaStreamSource(stream).connect(an);
+    const mime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus') ? 'audio/webm;codecs=opus' : 'audio/webm';
+    rec = new MediaRecorder(stream, { mimeType: mime, audioBitsPerSecond: 32000 });
+    rec.ondataavailable = (e) => { if (e.data.size) parts.push(e.data); };
+    rec.start(250);
+  } catch (e) { close(); throw e; }
   let started = !vad; // في الإملاء اليدوي أي تسجيل بيتبعت
   let lastVoice = 0;
   let noise = 0.004; // أرضية دوشة مبدئية واطية
@@ -536,15 +510,24 @@ async function listenOnce({ onLevel, onTick, vad = true, silenceMs = 2200, maxMs
       if (done) return;
       done = true;
       clearInterval(timer);
-      const close = () => { stream.getTracks().forEach((t) => t.stop()); ctx.close().catch(() => {}); };
       if (cancel || !started) { try { rec.stop(); } catch { /* ignore */ } close(); resolve(null); return; }
-      rec.onstop = async () => {
+      let sent = false;
+      const deliver = async () => {
+        if (sent) return;
+        sent = true;
         close();
-        const blob = new Blob(parts, { type: 'audio/webm' });
-        resolve({ data: new Uint8Array(await blob.arrayBuffer()), mime: 'audio/webm', ms: Math.round(performance.now() - t0) });
+        try {
+          const data = new Uint8Array(await new Blob(parts, { type: 'audio/webm' }).arrayBuffer());
+          resolve({ data, mime: 'audio/webm', ms: Math.round(performance.now() - t0) });
+        } catch { resolve(null); }
       };
-      try { rec.stop(); } catch { close(); resolve(null); }
+      rec.onstop = deliver;
+      setTimeout(deliver, 2000); // لو المسجّل وقف قبل كده ومفيش onstop
+      try { rec.stop(); } catch { deliver(); }
     };
+    // المايك اتفصل أو برنامج تاني خده: نبعت اللي اتسجل بدل ما نفضل مستنيين
+    rec.onerror = () => finish(false);
+    stream.getAudioTracks()[0]?.addEventListener('ended', () => finish(false));
     timer = setInterval(() => {
       an.getFloatTimeDomainData(buf);
       let sum = 0;
@@ -569,44 +552,77 @@ async function listenOnce({ onLevel, onTick, vad = true, silenceMs = 2200, maxMs
 const fmtSec = (ms) => { const t = Math.floor(ms / 1000); return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`; };
 
 // زرار 🎤 (إملاء): دوسة تبدأ، ودوسة تانية توقف وتبعت (Gemini أو Groq). لحد ٣ دقايق.
-async function toggleMic(btn, input) {
-  if (mic.busy) return;
-  if (mic.h) { mic.h.stop(); return; }
-  const label = btn.dataset.label || (btn.dataset.label = btn.textContent);
-  try {
-    mic.h = await listenOnce({
-      vad: false, maxMs: 180000,
-      onLevel: (l) => btn.style.setProperty('--lvl', l.toFixed(2)),
-      onTick: (ms) => { btn.textContent = `🔴 ${fmtSec(ms)} · دوس للإرسال`; },
-    });
-  } catch {
-    toast('مش قادر أوصل للمايك. اتأكد إن فيه مايك متوصل وإن الويندوز سامح للبرامج تستخدمه.', 6000);
-    return;
+function micPaint() {
+  const btn = micWhere() === mic.where ? document.getElementById(mic.btnId) : null;
+  const on = mic.state !== 'idle';
+  const txt = mic.state === 'recording' ? `🔴 ${fmtSec(mic.ms)} · دوس للإرسال` : mic.state === 'transcribing' ? '⏳ بكتب كلامك...' : '⏳ بفتح المايك...';
+  if (btn) {
+    btn.dataset.label ||= btn.textContent;
+    btn.textContent = on ? txt : btn.dataset.label;
+    btn.classList.toggle('rec', mic.state === 'recording');
+    if (mic.state !== 'recording') btn.style.setProperty('--lvl', 0);
   }
-  btn.classList.add('rec');
-  const audio = await mic.h.promise;
-  mic.h = null;
-  btn.classList.remove('rec');
-  btn.style.setProperty('--lvl', 0);
-  if (!audio) { btn.textContent = label; return; }
-  mic.busy = true;
-  btn.textContent = '⏳ بكتب كلامك...';
+  // الزرار مش باين (قفلت الشاشة أو رحت لموظف تاني): شريط أحمر علشان التسجيل ما يستخباش
+  let pill = $('#micPill');
+  const need = on && !btn?.offsetParent;
+  if (!need) { pill?.remove(); return; }
+  if (!pill) {
+    pill = document.createElement('button');
+    pill.id = 'micPill';
+    pill.addEventListener('click', () => mic.h?.stop());
+    document.body.append(pill);
+  }
+  pill.className = `mic-pill ${mic.state === 'recording' ? '' : 'wait'}`;
+  pill.textContent = txt;
+}
+function micSet(state) {
+  mic.state = state;
+  clearInterval(mic.paint);
+  if (state !== 'idle') mic.paint = setInterval(micPaint, 200);
+  micPaint();
+}
+
+async function toggleMic(btn, input) {
+  if (mic.state === 'recording') { mic.h?.stop(); return; }
+  if (mic.state !== 'idle') { toast('ثانية واحدة، لسه بكتب الكلام اللي قبله.', 2500); return; }
+  const gen = ++mic.gen;
+  Object.assign(mic, { btnId: btn.id, inputId: input.id, where: micWhere(), ms: 0 });
+  micSet('starting');
   try {
-    const r = await office.transcribe(audio);
-    if (r?.ok) toast(r.note ? `⚠️ ${r.note}` : `⏱ ${r.ms} ms · ${r.device === 'gemini' ? 'Gemini' : 'Groq'}`, r.note ? 5000 : 2500);
-    if (r.ok && r.text) {
-      input.value = (input.value ? `${input.value.trimEnd()} ` : '') + r.text;
-      input.focus();
-    } else toast(r.error || 'ما فهمتش الكلام، جرب تاني.', 6000);
+    try {
+      mic.h = await listenOnce({
+        vad: false, maxMs: 180000,
+        onLevel: (l) => document.getElementById(mic.btnId)?.style.setProperty('--lvl', l.toFixed(2)),
+        onTick: (ms) => { mic.ms = ms; },
+      });
+    } catch { toast(MIC_FAIL, 6000); return; }
+    micSet('recording');
+    const audio = await mic.h.promise;
+    mic.h = null;
+    if (!audio) return;
+    micSet('transcribing');
+    const r = await sttLimited(audio);
+    if (gen !== mic.gen) return;
+    if (!r?.ok || !r.text) { toast(r?.error || 'ما فهمتش الكلام، جرب تاني.', 6000); return; }
+    toast(r.note ? `⚠️ ${r.note}` : `⏱ ${r.ms} ms · ${r.device === 'gemini' ? 'Gemini' : 'Groq'}`, r.note ? 5000 : 2500);
+    const box = micWhere() === mic.where ? document.getElementById(mic.inputId) : null;
+    if (box) {
+      box.value = (box.value ? `${box.value.trimEnd()} ` : '') + r.text;
+      box.focus();
+    } else {
+      // الشاشة اتغيرت: الكلام ما يضيعش
+      const copied = await navigator.clipboard.writeText(r.text).then(() => true, () => false);
+      toast(`${copied ? '📋 كلامك اتنسخ، الصقه مكان ما تحب' : '📝 كلامك'}: ${r.text}`, 12000);
+    }
   } finally {
-    mic.busy = false;
-    btn.textContent = label;
+    if (gen === mic.gen) { mic.h = null; micSet('idle'); }
   }
 }
 
 // ===== المكالمة: زي وضع الصوت في Claude =====
 // تدوس مرة: يسمعك، لما تسكت يبعت كلامك، الشخصية ترد بصوتها، وبعدها يسمعك تاني لوحده
-const call = { on: false, id: null, h: null };
+// gen: كل مكالمة ليها رقم، فمكالمة قديمة لسه مستنية رد ما تقدرش تكمل أو تقفل المكالمة الجديدة
+const call = { on: false, id: null, h: null, gen: 0 };
 function setCallState(state, level) {
   const bar = $('#callBar');
   if (!bar) return;
@@ -628,37 +644,41 @@ async function startCall(c) {
     const r = await startLiveCall(c);
     if (r) return;
   }
+  const gen = ++call.gen;
+  const mine = () => call.on && call.gen === gen;
   call.on = true;
   call.id = c.id;
   $('#callBtn').classList.add('on');
   $('#callBtn').textContent = '⏹️ اقفل المكالمة';
   try {
     office.voicePrepare?.();
-    while (call.on && selected === c.id) {
+    while (mine() && selected === c.id) {
       setCallState('listening', 0);
       try {
-        call.h = await listenOnce({ vad: true, silenceMs: 2200, onLevel: (l) => setCallState('listening', l) });
+        const h = await listenOnce({ vad: true, silenceMs: 2200, onLevel: (l) => { if (mine()) setCallState('listening', l); } });
+        if (!mine()) { h.cancel(); break; }
+        call.h = h;
       } catch {
-        toast('مش قادر أوصل للمايك. اتأكد إن فيه مايك متوصل وإن الويندوز سامح للبرامج تستخدمه.', 6000);
+        if (mine()) toast(MIC_FAIL, 6000);
         break;
       }
       const audio = await call.h.promise;
-      call.h = null;
-      if (!call.on) break;
+      if (mine()) call.h = null;
+      if (!mine()) break;
       if (!audio) continue;
       setCallState('writing');
-      const r = await office.transcribe(audio);
+      const r = await sttLimited(audio);
       if (r?.ok) toast(`⏱ ${r.ms} ms · ${r.device === 'gemini' ? 'Gemini' : 'Groq'}`, 2000);
-      if (!call.on) break;
+      if (!mine()) break;
       if (!r.ok) { toast(r.error, 6000); if (/إنترنت|مش شغال/.test(r.error || '')) break; continue; }
       if (!r.text) continue;
       setCallState('thinking');
       const res = await voiceTurn(c, r.text);
-      if (!call.on) break;
+      if (!mine()) break;
       if (!res?.ok) { toast(res?.error || 'حصلت مشكلة، جرب تاني.', 6000); continue; }
     }
   } finally {
-    endCall();
+    if (call.gen === gen) endCall();
   }
 }
 // دور واحد في المكالمة: كلامك يتكتب في الشات، والرد يتكتب ويتقال جملة جملة وهو لسه بيوصل
@@ -669,8 +689,9 @@ async function voiceTurn(c, text) {
   let shown = '';
   let bubble = null;
   let q = null;
+  const gen = call.gen;
   deltaSinks.set(reqId, (d) => {
-    if (!call.on) return;
+    if (!call.on || call.gen !== gen) return;
     if (!q) { q = startSpeech(c.id); setCallState('speaking'); }
     q.feed(d);
     shown += d;
@@ -755,23 +776,30 @@ function liveInterrupt() {
   setCallState('listening');
 }
 async function startLiveCall(c) {
-  let stream;
-  try {
-    stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
-  } catch {
-    toast('مش قادر أوصل للمايك. اتأكد إن فيه مايك متوصل وإن الويندوز سامح للبرامج تستخدمه.', 6000);
-    return true;
-  }
-  call.on = true; call.id = c.id; live.on = true;
+  const gen = ++call.gen;
+  const mine = () => call.on && call.gen === gen;
+  call.on = true; call.id = c.id;
   $('#callBtn').classList.add('on');
   $('#callBtn').textContent = '⏳ بتصل...';
   setCallState('thinking');
-  const r = await office.liveStart({ charId: c.id });
+  let stream;
+  try {
+    stream = await openMic();
+  } catch {
+    if (mine()) { toast(MIC_FAIL, 6000); endCall(); }
+    return true;
+  }
+  const drop = () => stream.getTracks().forEach((t) => t.stop());
+  if (!mine()) { drop(); return true; }
+  live.on = true;
+  const r = await office.liveStart({ charId: c.id }).catch((e) => ({ ok: false, error: e.message }));
+  // إسلام قفل وهي لسه بتتصل: نقفل خالص، ومن غير ما نفتح مكالمة عادية بدلها
+  if (!mine()) { drop(); if (r?.ok && !call.on) office.liveStop(); return true; }
   if (!r?.ok) {
-    stream.getTracks().forEach((t) => t.stop());
-    live.on = false; call.on = false;
-    $('#callBtn').classList.remove('on'); $('#callBtn').textContent = '📞 مكالمة';
-    $('#callBar').hidden = true;
+    drop();
+    office.voiceLog('live-error', { error: r?.error });
+    live.on = false;
+    endCall();
     toast(`${r?.error || 'Gemini Live ما اشتغلش'}، هكمل بالمكالمة العادية.`, 6000);
     return false; // المكالمة العادية تشتغل بدلها
   }
@@ -780,6 +808,7 @@ async function startLiveCall(c) {
     live.play = new AudioContext({ sampleRate: 24000 });
     const ctx = new AudioContext({ sampleRate: 16000 });
     await ctx.audioWorklet.addModule('pcm-worklet.js');
+    if (!mine()) { drop(); ctx.close().catch(() => {}); return true; }
     const src = ctx.createMediaStreamSource(stream);
     const node = new AudioWorkletNode(ctx, 'pcm16', { processorOptions: { chunk: 1600 } });
     node.port.onmessage = (e) => {
@@ -798,7 +827,7 @@ async function startLiveCall(c) {
     setCallState('listening', 0);
     toast(`📞 ${c.name} معاك على Gemini Live`, 2500);
   } catch (err) {
-    stream.getTracks().forEach((t) => t.stop());
+    drop();
     toast(`مشكلة في الصوت: ${err.message}`, 6000);
     endCall();
   }
@@ -819,6 +848,7 @@ function endLive() {
 
 function endCall() {
   endLive();
+  call.gen++;
   call.on = false;
   call.h?.cancel();
   call.h = null;
@@ -2237,6 +2267,7 @@ function fallbackVoice(charId, text) {
     u.rate = 1;
     u.onend = resolve;
     u.onerror = resolve;
+    setTimeout(resolve, 6000 + u.text.length * 130); // ويندوز ساعات ما بيبعتش onend
     speechSynthesis.speak(u);
   });
 }
@@ -2508,7 +2539,6 @@ function ambientLoop() {
       }
     }
     ambientLoop();
-  bustleLoop();
   }, delay);
 }
 
@@ -2525,8 +2555,10 @@ function ambientTalk() {
   if (free.length < 2) return;
   const a = pick(free.filter((c) => !c.real) .length ? free.filter((c) => !c.real) : free);
   const b = pick(free.filter((c) => c.id !== a.id));
-  moveTo(a.id, is3D() ? besideOf(b, posOf(b).x > 0 ? -1 : 1) : { x: b.pos.x + (b.pos.x > 50 ? -4 : 4), y: b.pos.y + 1 });
-  setTimeout(() => talk(a.id, b.id, `إنت قمت رحت لـ${b.name} عند مكانه في المكتب. افتح معاه دردشة قصيرة.`, () => setTimeout(() => goHome(a.id), 1500)), 2700);
+  const situation = `إنت قمت رحت لـ${b.name} عند مكانه في المكتب. افتح معاه دردشة قصيرة.`;
+  if (is3D()) { V3.o.visit(a.id, b.id, () => talk(a.id, b.id, situation, () => V3.o?.release(a.id))); return; }
+  moveTo(a.id, { x: b.pos.x + (b.pos.x > 50 ? -4 : 4), y: b.pos.y + 1 });
+  setTimeout(() => talk(a.id, b.id, situation, () => setTimeout(() => goHome(a.id), 1500)), 2700);
 }
 
 // ===== خلية النحل: حركة خفيفة طول الوقت (CSS بس، من غير API ولا تقل على الجهاز) =====
@@ -2664,6 +2696,7 @@ function meetLine(x) {
 function renderMeeting() {
   const m = MEET.m; const el = $('#meeting');
   if (!m) return;
+  sync3D();
   const open = m.status === 'open';
   el.innerHTML = `<div class="mt-room">
     <header class="mt-head"><button class="mt-x" id="mtBack">✕</button>
@@ -2734,10 +2767,13 @@ async function reload() {
   // نحافظ على الشخصية المفتوحة
   renderTop();
   renderBoard();
+  sync3D();
+  v3Board();
 }
 
 async function init() {
   S = await office.getState();
+  v3Init();
   renderTokens();
   renderTop();
   renderBoard();
@@ -2758,8 +2794,10 @@ async function init() {
       localStorage.setItem('dragHint', '1');
     }
   } catch { /* ignore */ }
-  setInterval(() => { renderTop(); hourly(); }, 15000);
+  setInterval(() => { renderTop(); hourly(); sync3D(); }, 15000);
+  setInterval(v3Board, 5 * 60 * 1000);
   ambientLoop();
+  bustleLoop();
 
   $('#drawerClose').addEventListener('click', closeDrawer);
   $('#modalClose').addEventListener('click', closeModal);

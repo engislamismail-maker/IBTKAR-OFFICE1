@@ -35,8 +35,8 @@ function getFetch() {
   return fetch;
 }
 
-// POST models/{model}:generateContent، ومحاولة واحدة زيادة لو النت قطع أو 5xx
-async function generate({ key, model, body, timeoutMs = 120000, noFallback = false }) {
+// POST models/{model}:generateContent. لو 5xx بيستنى ويعيد (retryWaits)، ولو النت قطع أو المهلة خلصت بيعيد مرة واحدة
+async function generate({ key, model, body, timeoutMs = 120000, noFallback = false, retryWaits = [1000, 2500] }) {
   if (!key) throw Object.assign(new Error('مفتاح Gemini مش متحط. حطه في الإعدادات ⚙️ أو GEMINI_API_KEY في ملف .env.'), { code: 'NO_KEY' });
   const doFetch = getFetch();
   const url = `${BASE}/models/${encodeURIComponent(model)}:generateContent`;
@@ -44,23 +44,29 @@ async function generate({ key, model, body, timeoutMs = 120000, noFallback = fal
     const ctl = new AbortController();
     const t = setTimeout(() => ctl.abort(), timeoutMs);
     try {
-      return await doFetch(url, { method: 'POST', headers: { 'content-type': 'application/json', 'x-goog-api-key': key }, body: JSON.stringify(body), signal: ctl.signal });
+      const r = await doFetch(url, { method: 'POST', headers: { 'content-type': 'application/json', 'x-goog-api-key': key }, body: JSON.stringify(body), signal: ctl.signal });
+      const raw = await r.text(); // جوه المهلة: لو الرد وقف في النص ما نستناش للأبد
+      let json = null;
+      try { json = JSON.parse(raw); } catch { /* not json */ }
+      return { res: r, j: json };
     } finally { clearTimeout(t); }
   };
   const t0 = Date.now();
-  let res;
-  try {
-    res = await once();
-    // 5xx (غالبا 503 ضغط عند جوجل): نستنى ونعيد مرتين، وبعدين نجرب الموديل البديل
-    for (const wait of [1000, 2500]) { if (res.status < 500) break; await sleep(wait); res = await once(); }
-  } catch (e) {
-    if (!NET_RE.test(String(e?.message || e)) && e?.name !== 'AbortError') throw e;
-    await sleep(800);
-    try { res = await once(); } catch (e2) { throw Object.assign(new Error('مش قادر أوصل لـ Gemini. اتأكد إن النت شغال.'), { code: 'NET', cause: e2 }); }
+  let res; let j;
+  let netFails = 0;
+  for (let n = 0; ;) {
+    try { ({ res, j } = await once()); } catch (e) {
+      if (!NET_RE.test(String(e?.message || e)) && e?.name !== 'AbortError') throw e;
+      if (++netFails > 1 || n >= retryWaits.length) throw Object.assign(new Error('مش قادر أوصل لـ Gemini. اتأكد إن النت شغال.'), { code: 'NET', cause: e });
+      n++;
+      await sleep(800);
+      continue;
+    }
+    // 5xx (غالبا 503 ضغط عند جوجل)
+    if (res.status < 500 || n >= retryWaits.length) break;
+    await sleep(retryWaits[n++]);
   }
   const ms = Date.now() - t0;
-  let j = null;
-  try { j = await res.json(); } catch { /* not json */ }
   if (!res.ok) {
     const m = j?.error?.message || '';
     if (res.status === 400 && /API key/i.test(m)) throw Object.assign(new Error('مفتاح Gemini غلط.'), { code: 'AUTH' });

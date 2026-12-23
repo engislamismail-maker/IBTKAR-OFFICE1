@@ -19,14 +19,14 @@ function instruction(vocab = VOCAB) {
   ].join('\n');
 }
 
-async function transcribe(buf, { key, model = api.MODELS.stt, mime = 'audio/webm', vocab } = {}) {
+async function transcribe(buf, { key, model = api.MODELS.stt, mime = 'audio/webm', vocab, retry = true } = {}) {
   const type = String(mime || 'audio/webm').split(';')[0].trim().toLowerCase() || 'audio/webm';
   const body = {
     contents: [{ role: 'user', parts: [{ inlineData: { mimeType: type, data: Buffer.from(buf).toString('base64') } }, { text: 'Transcribe this voice note.' }] }],
     systemInstruction: { parts: [{ text: instruction(vocab) }] },
     generationConfig: { temperature: 0, maxOutputTokens: 4096 },
   };
-  const { json, ms } = await api.generate({ key, model, body, timeoutMs: 90000 });
+  const { json, ms } = await api.generate({ key, model, body, timeoutMs: 25000, noFallback: true, retryWaits: retry ? [1000] : [] });
   const text = api.textOf(json).replace(/^["'«]+|["'»]+$/g, '').trim();
   return { text, ms, usage: json.usageMetadata || {}, usd: api.costOf('stt', json.usageMetadata) };
 }

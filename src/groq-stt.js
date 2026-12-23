@@ -8,7 +8,7 @@ const EXT = { 'audio/webm': 'webm', 'audio/ogg': 'ogg', 'audio/wav': 'wav', 'aud
 const fileName = (mime) => `voice.${EXT[String(mime || '').split(';')[0].trim().toLowerCase()] || 'webm'}`;
 const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 
-async function transcribe(buf, { key, mime = 'audio/webm', prompt = PROMPT } = {}) {
+async function transcribe(buf, { key, mime = 'audio/webm', prompt = PROMPT, timeoutMs = 30000, tries = 2 } = {}) {
   if (!key) throw Object.assign(new Error('مفتاح Groq مش متحط. حطه في الإعدادات ⚙️ أو في ملف .env.'), { code: 'NO_KEY' });
   const { net } = require('electron');
   const type = String(mime || 'audio/webm').split(';')[0].trim();
@@ -20,24 +20,34 @@ async function transcribe(buf, { key, mime = 'audio/webm', prompt = PROMPT } = {
     fd.append('prompt', prompt);
     fd.append('response_format', 'json');
     fd.append('temperature', '0');
-    return net.fetch(URL, { method: 'POST', headers: { Authorization: `Bearer ${key}` }, body: fd });
+    // المهلة بتغطي الرد كله (مش أول سطر بس)، علشان المايك ما يفضلش مستني للأبد
+    const ctl = new AbortController();
+    const t = setTimeout(() => ctl.abort(), timeoutMs);
+    try {
+      const r = await net.fetch(URL, { method: 'POST', headers: { Authorization: `Bearer ${key}` }, body: fd, signal: ctl.signal });
+      const raw = await r.text();
+      let json = null;
+      try { json = JSON.parse(raw); } catch { /* مش JSON */ }
+      return { status: r.status, ok: r.ok, json };
+    } finally { clearTimeout(t); }
   };
   const t0 = Date.now();
   let res;
-  // محاولة واحدة زيادة بعد 800ms لو النت قطع أو Groq رجّع 5xx
-  try {
-    res = await once();
-    if (res.status >= 500) { await sleep(800); res = await once(); }
-  } catch {
+  // محاولة واحدة زيادة بعد 800ms لو النت قطع أو الرد اتأخر أو Groq رجّع 5xx
+  for (let n = 1; ; n++) {
+    try {
+      res = await once();
+      if (res.status < 500 || n >= tries) break;
+    } catch (e) {
+      if (n >= tries) throw Object.assign(new Error('Groq ما ردش. اتأكد إن النت شغال.'), { code: 'NET', cause: e });
+    }
     await sleep(800);
-    res = await once();
   }
   const ms = Date.now() - t0;
   if (res.status === 401 || res.status === 403) throw Object.assign(new Error('مفتاح Groq غلط.'), { code: 'AUTH' });
   if (res.status === 429) throw new Error('Groq: وصلت للحد المسموح دلوقتي، استنى دقيقة.');
-  if (!res.ok) { let m = ''; try { m = (await res.json())?.error?.message || ''; } catch { /* ignore */ } throw new Error(`Groq رد بـ ${res.status} ${m}`.trim()); }
-  const j = await res.json();
-  return { text: String(j.text || '').trim(), ms };
+  if (!res.ok) throw new Error(`Groq رد بـ ${res.status} ${res.json?.error?.message || ''}`.trim());
+  return { text: String(res.json?.text || '').trim(), ms };
 }
 
 // ملف .env بسيط: KEY=value في كل سطر

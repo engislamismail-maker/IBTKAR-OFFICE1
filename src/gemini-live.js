@@ -101,6 +101,12 @@ class LiveSession extends EventEmitter {
   // b64: PCM 16-bit little-endian، 16kHz، mono
   sendAudio(b64) {
     if (!this.ready || !b64) return;
+    // النت وقع من غير ما الاتصال يقفل: الصوت بيتكوّم ومبيتبعتش (٥٠٠ ك.ب ≈ ١٢ ثانية)، فنقفل ونقول
+    if (this.ws?.bufferedAmount > 500000) {
+      this.close();
+      this.emit('close', { code: 0, reason: 'النت وقع أثناء المكالمة', byUs: false });
+      return;
+    }
     this.inSec += (b64.length * 0.75) / 2 / 16000;
     this._send({ realtimeInput: { audio: { data: b64, mimeType: 'audio/pcm;rate=16000' } } });
   }

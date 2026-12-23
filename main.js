@@ -132,21 +132,31 @@ const sttProvider = () => (store.data.settings.sttProvider === 'groq' ? 'groq' :
 
 // المايك وفويسات تليجرام: Gemini لو متختار وفيه مفتاح، وإلا (أو لو حصل خطأ) Groq
 async function stt(buf, mime = 'audio/webm') {
-  const groq = () => groqStt.transcribe(buf, { key: getGroqKey(), mime, prompt: groqPrompt() }).then((r) => ({ ...r, device: 'groq' }));
+  // المدة القصوى كلها أقل من ٧٥ ثانية (مهلة الواجهة): Gemini ٢٥ث وبعده Groq ٣٠ث، أو واحد لوحده بمحاولتين
+  const groq = (tries = 2) => groqStt.transcribe(buf, { key: getGroqKey(), mime, prompt: groqPrompt(), tries }).then((r) => ({ ...r, device: 'groq' }));
   if (sttProvider() === 'gemini' && getGeminiKey()) {
     let gErr;
     try {
       const key = geminiGuard();
-      const r = await geminiStt.transcribe(buf, { key, model: gModel('stt'), mime });
+      const r = await geminiStt.transcribe(buf, { key, model: gModel('stt'), mime, retry: !getGroqKey() });
       store.addGemini('stt', r.usd);
       return { text: r.text, ms: r.ms, device: 'gemini' };
     } catch (e) { gErr = e; }
-    if (getGroqKey()) { const r = await groq(); return { ...r, note: `Gemini: ${gErr.message} (اشتغلت بـ Groq)` }; }
+    if (getGroqKey()) { const r = await groq(1); return { ...r, note: `Gemini: ${gErr.message} (اشتغلت بـ Groq)` }; }
     throw gErr;
   }
   return groq();
 }
-
+// سجل خطوات الصوت (مواعيد وأحجام وأخطاء بس، من غير الكلام نفسه): logs/voice.log
+function voiceLog(step, info = {}) {
+  try {
+    const dir = path.join(store.dir, 'logs');
+    const f = path.join(dir, 'voice.log');
+    fs.mkdirSync(dir, { recursive: true });
+    if (fs.existsSync(f) && fs.statSync(f).size > 1e6) fs.renameSync(f, `${f}.old`);
+    fs.appendFileSync(f, `${new Date().toISOString()} ${step} ${JSON.stringify(info)}\n`);
+  } catch { /* السجل مش مهم قد الصوت */ }
+}
 
 function setApiKey(key) {
   const s = store.data.settings;
@@ -2735,13 +2745,19 @@ function registerIpc() {
   // المايك اتداس أو المكالمة اتفتحت: نجهّز فهم الكلام وإسلام لسه بيتكلم
   ipcMain.handle('voice:prepare', () => true);
 
+  ipcMain.on('voice:log', (_e, { step, info } = {}) => voiceLog(String(step || '').slice(0, 40), { ...info }));
   ipcMain.handle('voice:transcribe', async (_e, audio) => {
+    const t0 = Date.now();
+    let bytes = 0;
     try {
       const buf = Buffer.from(audio?.data || audio || []);
+      bytes = buf.length;
       if (buf.length < 1500) return { ok: false, error: 'التسجيل قصير قوي، اتكلم تاني.' };
       const r = await stt(buf, audio?.mime || 'audio/webm');
+      voiceLog('stt', { bytes, by: r.device, ms: Date.now() - t0, note: r.note || undefined });
       return { ok: true, text: r.text, ms: r.ms, device: r.device, note: r.note || '' };
     } catch (err) {
+      voiceLog('stt-error', { bytes, ms: Date.now() - t0, error: err.message });
       const net = err.code === 'NET' || /fetch failed|ENOTFOUND|ECONN|network|getaddrinfo|ERR_INTERNET/i.test(String(err.message));
       return { ok: false, error: net ? 'المايك محتاج إنترنت. اتأكد إن النت شغال وجرب تاني.' : err.message };
     }

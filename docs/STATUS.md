@@ -1,4 +1,4 @@
-# Ibtkar Office: status and handoff (v0.25.1, Dec 4 2026)
+# Ibtkar Office: status and handoff (v0.26.0, Dec 23 2026)
 
 Read this first. It's enough for small fixes, so you don't need to re-read the whole codebase.
 
@@ -122,7 +122,19 @@ An Electron 38 Windows app: a virtual office of AI employees on his always-on PC
 ## 0.25.1 (Dec 4): Gemini 503
 Islam saw `503 high demand` on the Gemini test. Model IDs re-checked on ai.google.dev Dec 4 2026: gemini-3.8-flash, gemini-3.8-live, gemini-nano-banana-2.1 are all current stable (2.0/1.5 are shut down, Imagen 4 shut down). 503 = Google overload, not a bad ID (bad ID gives 404). Fix: more retries + fallback model + clear Arabic BUSY message.
 
-## Approved next: 0.26 (was "0.25")
+## 0.26.0 (Dec 23): 3D office + mic freeze fixes
+**3D office** (Islam approved the plan and the trial page). The picture stays the default on every start; the 🧊 button sits on the picture (`#btn3d`), the 8 top buttons are unchanged.
+- `renderer/office3d/`: `three.min.js` (0.147 UMD, local because of the CSP), `OrbitControls.js`, `world.js` (`buildWorld` → nav grids, `spots`, stair, `board(list)`), `people.js` (`makePeople`, one skinned mesh each), `office3d.js` (`createOffice3D(box, hooks, opts)`: camera, walking, labels, pins, speed guard). It knows nothing about app data.
+- `renderer/views/office3d-view.js`: the bridge. `open3D/close3D` (scripts load on first press; close frees GPU memory), `sync3D()` (running tasks and `busy` → at desk with the label, open meeting → meeting room, after hours → only boussy/kiro/mohra/kareem stay), `v3Board()` (today's calendar items on the wall), `v3Active()` (stops rendering when minimised, under WhatsApp/Meta, or under the meeting room).
+- Person `mode`: free | work | meet | gone. `go(..., {arrive, done})`: `done` fires exactly once ('end' or 'cancel').
+- Speed guard: ~30 fps full, ~21 lite, ~10 when the window has no focus; slow PC → lite → back to the picture with a toast. `window.O3D_TEST = true` before opening turns the guard off (containers have no GPU).
+- No drag-and-drop in 3D (picture only). Old dead 3D hooks (`DEFAULT3D`, `setView`...) removed; `positions3d` in main.js is unused.
+- Fixed on the way: `ambientLoop` started one more `bustleLoop` every round, so timers piled up on a 24/7 PC.
+
+**Mic** (audit section 0): Groq 30 s limit covering the body, Gemini STT 25 s with no fallback chain (Groq is the fallback), 75 s renderer limit; `mic` state machine by element id (re-render safe, red pill when its button is not visible, text goes to the clipboard if the screen changed); recorder cleanup on error/unplug; `call.gen` so an old call cannot touch a new one; hang-up while connecting no longer starts a classic call; `logs/voice.log` (timings and errors, no speech text). The audit's "20 s silence watchdog" was NOT used (Gemini Live is silent while the user is quiet); a stuck send buffer closes the call instead.
+NOT tested: real GPU speed on Islam's PC, a real microphone, real Gemini Live.
+
+## Approved next: 0.27 (was "0.26")
 (Item 10 "calendar deadlines per person" is covered by 0.25's unified calendar.)
 9. Supplier sites list in Settings + daily morning price update by Boussy & Mahmoud into a growing materials DB (start from /mnt/project-files/boq-methods/supplier-prices.json; bnaia API best).
 10. Calendar notes/deadlines with date+time for a specific person.
