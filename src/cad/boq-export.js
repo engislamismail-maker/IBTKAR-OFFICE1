@@ -5,16 +5,19 @@ const path = require('path');
 
 const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 const WET_TYPES = new Set(['حمام', 'مطبخ', 'غسيل']);
+// نفس أرقام assets/knowledge/boq-methods.md (قرار إسلام): أي تغيير هناك يتعمل هنا
+const TILE_WASTE = 0.10;
+const AC_TABLE = [[16, 1.5], [24, 2.25], [32, 3], [45, 4], [60, 5]]; // [لحد كام م²، حصان]
 const OUTDOOR_TYPES = new Set(['بلكونة']);
 
-// تقدير قدرة التكييف (حصان) حسب المساحة في مصر (~800 BTU/m² مع أمان)
+// قدرة التكييف (حصان) للوحدة الواحدة حسب المساحة. أكبر من 60 م² بتتقسم على أكتر من وحدة (acUnits)
 function estimateAcHp(areaM2, type) {
   if (WET_TYPES.has(type) || OUTDOOR_TYPES.has(type) || type === 'طرقة' || areaM2 < 6) return 0;
-  if (areaM2 <= 14) return 1.5;
-  if (areaM2 <= 22) return 2.25;
-  if (areaM2 <= 32) return 3;
-  if (areaM2 <= 44) return 4;
-  return 5;
+  const perUnit = areaM2 / acUnits(areaM2);
+  return AC_TABLE.find(([max]) => perUnit <= max)[1];
+}
+function acUnits(areaM2) {
+  return Math.max(1, Math.ceil(areaM2 / AC_TABLE[AC_TABLE.length - 1][0]));
 }
 
 // تقدير عدد سبوتات الإضاءة حسب المساحة وشدة الإضاءة (تقريبي: 150-300 lux)
@@ -113,7 +116,7 @@ function computeBoq(takeoff, opts = {}) {
 
   // 2. تحليل الغرف
   let dryFloorM2 = 0; let dryPerimM = 0;
-  let wetFloorM2 = 0; let wetPerimM = 0;
+  let wetFloorM2 = 0; let wetPerimM = 0; let kitchenFloorM2 = 0;
   let outdoorFloorM2 = 0; let outdoorPerimM = 0;
   let totalSpots = 0;
   const acBreakdown = {};
@@ -127,11 +130,12 @@ function computeBoq(takeoff, opts = {}) {
     const isOut = OUTDOOR_TYPES.has(type);
     const wallGross = perim * heightM;
     const hp = estimateAcHp(area, type);
+    const units = hp ? acUnits(area) : 0;
     const spots = estimateSpots(area, type);
     totalSpots += spots;
-    if (hp > 0) acBreakdown[`${hp} حصان`] = (acBreakdown[`${hp} حصان`] || 0) + 1;
+    if (hp > 0) acBreakdown[`${hp} حصان`] = (acBreakdown[`${hp} حصان`] || 0) + units;
 
-    if (isWet) { wetFloorM2 += area; wetPerimM += perim; }
+    if (isWet) { wetFloorM2 += area; wetPerimM += perim; if (type === 'مطبخ') kitchenFloorM2 += area; }
     else if (isOut) { outdoorFloorM2 += area; outdoorPerimM += perim; }
     else { dryFloorM2 += area; dryPerimM += perim; }
 
@@ -141,14 +145,16 @@ function computeBoq(takeoff, opts = {}) {
       area_m2: r2(area),
       perimeter_m: r2(perim),
       wall_gross_m2: r2(wallGross),
-      ac_hp: hp || '—',
+      ac_hp: units > 1 ? `${units} وحدة × ${hp}` : hp || '—',
       est_spots: spots,
-      gypsum_type: (coastal || isWet) ? 'أخضر مقاوم للرطوبة' : 'أبيض عادي',
+      gypsum_type: coastal ? 'أخضر مقاوم للرطوبة' : type === 'مطبخ' ? 'أحمر مقاوم للحريق' : isWet ? 'أخضر مقاوم للرطوبة' : 'أبيض عادي',
     });
   }
 
   const totalRoomAreaM2 = r2(dryFloorM2 + wetFloorM2 + outdoorFloorM2);
   const totalOpeningsAreaM2 = r2(winAreaM2 + doorAreaM2);
+
+  if (Object.keys(acBreakdown).length) assumptions.push('قدرات التكييف محسوبة لسقف حوالي 3 م من غير زيادة الحر (زوّد 15% للدور الأخير أو واجهة الشمس أو المطبخ المفتوح).');
 
   // 3. الحوائط والمباني
   const rawWallLenM = Number(takeoff?.walls?.total_line_length_m) || 0;
@@ -167,18 +173,19 @@ function computeBoq(takeoff, opts = {}) {
   const paintTotalM2 = r2(paintWallsM2 + paintCeilingsM2);
 
   // 5. الأرضيات والسيراميك والوزر والعزل
-  const dryFloorWithWasteM2 = r2(dryFloorM2 * 1.12); // +12% هالك
+  const dryFloorWithWasteM2 = r2(dryFloorM2 * (1 + TILE_WASTE));
   const skirtingM = r2(Math.max(0, dryPerimM - doorWidthSumM));
-  const wetFloorWithWasteM2 = r2(wetFloorM2 * 1.12);
-  const wetWallTileWithWasteM2 = r2(wetWallsNetM2 * 1.12);
-  const outdoorFloorWithWasteM2 = r2(outdoorFloorM2 * 1.12);
+  const wetFloorWithWasteM2 = r2(wetFloorM2 * (1 + TILE_WASTE));
+  const wetWallTileWithWasteM2 = r2(wetWallsNetM2 * (1 + TILE_WASTE));
+  const outdoorFloorWithWasteM2 = r2(outdoorFloorM2 * (1 + TILE_WASTE));
   const waterproofingM2 = r2((wetFloorM2 + outdoorFloorM2) + (wetPerimM + outdoorPerimM) * 0.25);
 
   // 6. الجبس بورد وبيوت النور
   const ceilDrawnM2 = Number(takeoff?.ceilings?.total_area_m2) || 0;
   const ceilLinesM = Number(takeoff?.ceilings?.lines_m) || 0;
   const gypsumWhiteM2 = coastal ? 0 : r2((ceilDrawnM2 > 0 ? Math.max(0, ceilDrawnM2 - wetFloorM2) : dryFloorM2) * 1.1);
-  const gypsumGreenM2 = coastal ? r2((ceilDrawnM2 > 0 ? ceilDrawnM2 : (dryFloorM2 + wetFloorM2)) * 1.1) : r2(wetFloorM2 * 1.1);
+  const gypsumGreenM2 = coastal ? r2((ceilDrawnM2 > 0 ? ceilDrawnM2 : (dryFloorM2 + wetFloorM2)) * 1.1) : r2((wetFloorM2 - kitchenFloorM2) * 1.1);
+  const gypsumRedM2 = coastal ? 0 : r2(kitchenFloorM2 * 1.1);
   const lightCoveM = ceilLinesM > 0 ? r2(ceilLinesM) : r2(dryPerimM * 0.75);
   if (ceilDrawnM2 === 0) assumptions.push('لا توجد ليرة أسقف مرسومة (IBK-CEIL)؛ تم افتراض جبس بورد فلات لكامل مسطح الغرف + بيت نور 75% من محيط الغرف الجافة (افتراضي).');
 
@@ -187,13 +194,14 @@ function computeBoq(takeoff, opts = {}) {
     { cat: 'أعمال المباني', item: 'حوائط ومباني (صافي بعد خصم الفتحات)', unit: 'م²', qty: wallMasonryNetM2, waste: '—', note: `طول محوري تقديري ${estWallCenterLenM} م.ط × ارتفاع ${heightM} م` },
     { cat: 'أعمال البياض', item: 'محارة حوائط وأسقف (داخلي)', unit: 'م²', qty: plasterTotalM2, waste: '—', note: heightAssumed ? 'افتراضي بارتفاع 3 م' : '' },
     { cat: 'العزل المائي', item: 'عزل مائي للحمامات والمطبخ والبلكونات + وزرة 25 سم', unit: 'م²', qty: waterproofingM2, waste: '—', note: 'سيكا / أنسومات معتمد' },
-    { cat: 'الأرضيات والسيراميك', item: 'أرضيات الغرف والريسبشن والطرقة (بورسلين/سيراميك/HDF)', unit: 'م²', qty: dryFloorWithWasteM2, waste: '12%', note: `صافي المسطح ${r2(dryFloorM2)} م²` },
+    { cat: 'الأرضيات والسيراميك', item: 'أرضيات الغرف والريسبشن والطرقة (بورسلين/سيراميك/HDF)', unit: 'م²', qty: dryFloorWithWasteM2, waste: `${TILE_WASTE * 100}%`, note: `صافي المسطح ${r2(dryFloorM2)} م²` },
     { cat: 'الأرضيات والسيراميك', item: 'وزر أرضيات للغرف والريسبشن', unit: 'م.ط', qty: skirtingM, waste: '—', note: 'المحيط بعد خصم عروض الأبواب' },
-    { cat: 'الأرضيات والسيراميك', item: 'سيراميك أرضيات حمامات ومطبخ', unit: 'م²', qty: wetFloorWithWasteM2, waste: '12%', note: `صافي ${r2(wetFloorM2)} م²` },
-    { cat: 'الأرضيات والسيراميك', item: 'سيراميك حوائط حمامات ومطبخ (حتى 2.8 م)', unit: 'م²', qty: wetWallTileWithWasteM2, waste: '12%', note: `صافي ${r2(wetWallsNetM2)} م²` },
-    ...(outdoorFloorM2 > 0 ? [{ cat: 'الأرضيات والسيراميك', item: 'سيراميك بلكونات وتراس (خارجي مانع للانزلاق)', unit: 'م²', qty: outdoorFloorWithWasteM2, waste: '12%', note: `صافي ${r2(outdoorFloorM2)} م²` }] : []),
+    { cat: 'الأرضيات والسيراميك', item: 'سيراميك أرضيات حمامات ومطبخ', unit: 'م²', qty: wetFloorWithWasteM2, waste: `${TILE_WASTE * 100}%`, note: `صافي ${r2(wetFloorM2)} م²` },
+    { cat: 'الأرضيات والسيراميك', item: 'سيراميك حوائط حمامات ومطبخ (حتى 2.8 م)', unit: 'م²', qty: wetWallTileWithWasteM2, waste: `${TILE_WASTE * 100}%`, note: `صافي ${r2(wetWallsNetM2)} م²` },
+    ...(outdoorFloorM2 > 0 ? [{ cat: 'الأرضيات والسيراميك', item: 'سيراميك بلكونات وتراس (خارجي مانع للانزلاق)', unit: 'م²', qty: outdoorFloorWithWasteM2, waste: `${TILE_WASTE * 100}%`, note: `صافي ${r2(outdoorFloorM2)} م²` }] : []),
     ...(gypsumWhiteM2 > 0 ? [{ cat: 'الأسقف والجبس بورد', item: 'جبس بورد أبيض عادي (ريسبشن وغرف)', unit: 'م²', qty: gypsumWhiteM2, waste: '10%', note: ceilDrawnM2 ? 'من ليرة الأسقف' : 'افتراضي لكامل المسطح الجاف' }] : []),
-    ...(gypsumGreenM2 > 0 ? [{ cat: 'الأسقف والجبس بورد', item: 'جبس بورد أخضر مقاوم للرطوبة (حمامات/مطبخ/ساحل)', unit: 'م²', qty: gypsumGreenM2, waste: '10%', note: coastal ? 'ساحل شمالي: كامل الوحدة أخضر' : 'مناطق رطبة' }] : []),
+    ...(gypsumGreenM2 > 0 ? [{ cat: 'الأسقف والجبس بورد', item: 'جبس بورد أخضر مقاوم للرطوبة (حمامات/غسيل/ساحل)', unit: 'م²', qty: gypsumGreenM2, waste: '10%', note: coastal ? 'ساحل شمالي: كامل الوحدة أخضر' : 'مناطق رطبة' }] : []),
+    ...(gypsumRedM2 > 0 ? [{ cat: 'الأسقف والجبس بورد', item: 'جبس بورد أحمر مقاوم للحريق (مطبخ)', unit: 'م²', qty: gypsumRedM2, waste: '10%', note: 'المطبخ' }] : []),
     { cat: 'الأسقف والجبس بورد', item: 'بيوت نور ومجاري إضاءة مخفية (LED Cove)', unit: 'م.ط', qty: lightCoveM, waste: '—', note: ceilLinesM ? 'من ليرة الأسقف' : 'تقديري 75% من محيط الجاف (افتراضي)' },
     { cat: 'أعمال الدهانات', item: 'دهانات حوائط جافة (تأسيس سيلر + 3 معجون + بطانة + وشين)', unit: 'م²', qty: paintWallsM2, waste: '—', note: 'دهانات الجزيرة / جوتن — بعد خصم الفتحات والمناطق الرطبة' },
     { cat: 'أعمال الدهانات', item: 'دهانات أسقف (داخلي كامل)', unit: 'م²', qty: paintCeilingsM2, waste: '—', note: 'إجمالي مسطح الأسقف' },
@@ -217,7 +225,7 @@ function computeBoq(takeoff, opts = {}) {
     calculatorSeed: {
       paint: { area: Math.round(totalRoomAreaM2), h: heightM },
       tile: { dry: dryFloorWithWasteM2, wetFloor: wetFloorWithWasteM2, wetWall: wetWallTileWithWasteM2 },
-      gypsum: { white: gypsumWhiteM2, green: gypsumGreenM2, cove: lightCoveM },
+      gypsum: { white: gypsumWhiteM2, green: gypsumGreenM2, red: gypsumRedM2, cove: lightCoveM },
     },
   };
 }
