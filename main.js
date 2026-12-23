@@ -3282,6 +3282,8 @@ function applyAutoStart() {
 app.whenReady().then(() => {
   if (!gotLock) return;
   store = new Store(app.getPath('userData'));
+  // 0.29: وردية الليل بقت من ١ لـ ٦ الصبح (٧ كانت القيمة الافتراضية القديمة). مرة واحدة بس، علشان لو إسلام رجّعها ٧ تفضل
+  if (!store.data.night6) { store.data.night6 = true; if (store.data.settings.nightEnd === 7) store.data.settings.nightEnd = 6; store.save(); }
   if (process.env.IBTKAR_SELFTEST === 'claude-install') {
     const out = process.env.IBTKAR_SELFTEST_OUT || 'selftest-claude.txt';
     (async () => {

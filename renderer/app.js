@@ -2696,7 +2696,7 @@ async function openMeetingRoom() {
     <div id="mtForm" ${pre ? '' : 'hidden'}>
     ${past.length ? '<button class="btn ghost small" id="mtBackList">→ الاجتماعات اللي فاتت</button>' : ''}
     <div class="mt-kinds"><label><input type="radio" name="mk" value="team" ${pre?.kind === 'one' ? '' : 'checked'}> 👥 اجتماع الفريق</label><label><input type="radio" name="mk" value="one" ${pre?.kind === 'one' ? 'checked' : ''}> 🤝 ون تو ون</label></div>
-    <div class="mt-people" id="mtPeople">${people.map((c) => `<label class="mt-p ${c.real ? 'real' : ''}"><input type="checkbox" value="${c.id}" ${(pre?.members?.length ? pre.members : S.characters.filter((x) => x.real).map((x) => x.id)).includes(c.id) ? 'checked' : ''}><img src="${meetPortrait(c.id)}" alt=""><span>${esc(c.name)}</span><small>${esc(c.title.split('،')[0])}</small></label>`).join('')}</div>
+    <div class="mt-people" id="mtPeople">${people.map((c) => `<label class="mt-p ${c.real ? 'real' : ''}"><input type="checkbox" value="${c.id}" ${(pre?.members?.length ? pre.members : ['boussy', 'kiro', 'mohra', 'kareem']).includes(c.id) ? 'checked' : ''}><img src="${meetPortrait(c.id)}" alt=""><span>${esc(c.name)}</span><small>${esc(c.title.split('،')[0])}</small></label>`).join('')}</div>
     <label class="mt-topic">الموضوع<input id="mtTopic" value="${esc(pre?.topic || '')}" placeholder="مثلاً: خطة ماركتينج ديسمبر، أو متابعة مشروع نيو جيزة"></label>
     <button class="btn primary" id="mtGo">ابدأ الاجتماع</button>
     </div>

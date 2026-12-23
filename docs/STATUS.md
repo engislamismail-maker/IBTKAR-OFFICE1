@@ -1,4 +1,4 @@
-# Ibtkar Office: status and handoff (v0.28.0, Dec 23 2026)
+# Ibtkar Office: status and handoff (v0.29.0, Dec 23 2026)
 
 Read this first. It's enough for small fixes, so you don't need to re-read the whole codebase.
 
@@ -13,9 +13,8 @@ Read this first. It's enough for small fixes, so you don't need to re-read the w
 
 ## What it is
 An Electron 38 Windows app: a virtual office of AI employees on his always-on PC.
-- **Real employees** run as Claude Code CLI agents on his Claude Pro subscription: boussy (manager), kiro (marketing), mohra (customer service), kareem (engineer).
-- **The others** (sarah, simo, mahmoud, mo, ziko, batman, farida) are scripted or chat-only.
-- **Mahmoud** is not an agent. His collections logic is code.
+- **Real employees** run as Claude Code CLI agents on his Claude subscription: boussy (manager) and `REAL_TEAM` = kiro (marketing), mohra (customer service), kareem (engineer), sarah (interior design), mahmoud (accounts), mo (sales). Light work goes to Gemini Flash first.
+- **The others** (simo, ziko, batman, farida) are scripted or chat-only.
 
 ## Build and release
 - `gh workflow run build-windows.yml -R engislamismail-maker/IBTKAR-OFFICE1 --ref main`
@@ -156,7 +155,22 @@ Islam's `ibtkar-workflows-skills-pack.zip` and then its v2, wired on top of 0.27
 - UI: `views/workflows.js` (⚡ in `#dock`), `views/skills.js` (drawer tab 🧠).
 - Tested in the container with a fake Claude CLI. NOT tested: real Claude output and web search, the BOQ export on a real AutoCAD drawing, real n8n, real WhatsApp send of these drafts.
 
-## Approved next: 0.28 (was "0.27")
+## 0.29.0 (Dec 23): the autonomous daily shift (Islam's spec, he called it v0.26.0)
+- **Schedule** (`SCHEDULE` in `src/workflows.js`, ticked every minute; Friday off; each entry runs once a day with a catch-up window and retries after 30 min): 8:30 market radar (Sun+Wed) then morning brief, 9:30 Kiro radar (with one full post draft when `dailyPost` is on), 13:00 silent money check, 17:00 daily harvest. Texts and numbers come from code only (`src/shift.js`), no model. Legacy `autoMarketing()` and the separate collections job are gone. Night 1-6: slow tasks, then one skill research (`nightResearch`).
+- **Queue and locks** (`src/bg-queue.js`): all background work goes through `bg`, one job at a time. `locks.during(charId)` wraps Islam's chat, calls and meetings, and a job waits while one of its employees is held. `heavy` jobs count against `autoMaxRuns` (default 30 a day, 0 = no limit). A workflow started by an agent tool runs directly, never via the queue (deadlock).
+- **Gemini first:** `brain.fastStructured()` (30 s, 1 retry, then Claude; `geminiOnly` returns null instead, used by the critic).
+- **WhatsApp watcher** (`src/wa-watcher.js`): every 20 min, 9-18, not Friday. `wa.chatsQuick()` never waits. No tokens unless there is a new message. Ignore-list `waWatchIgnore`. Opening a chat clears its unread badge, so failures are kept in `waWatch.retry` (3 tries). Skips while Islam has WhatsApp open.
+- **Telegram approvals** (`src/tg-approvals.js`): every pending outbox or social item gets 3 buttons. A tap on an old message or changed text re-sends instead of approving. Edit waits 5 min for text or voice. Posts say "اعتمده" because publishing is still manual. Commands `/status`, `/pending`, `/run <number or id> [details]`.
+- **Leads** (`src/leads.js`, `renderer/views/leads.js`): Mo's drawer tab, stages, convert to project; tools `lead_list`, `lead_update`. Client follow-up two days after a message is really sent.
+- **Learning** (`src/style-learning.js`): `learned-edits.json` (40, top 8 injected) and `output-history.json` (14).
+- **Watchdog** (`src/watchdog.js`): every 5 min, heals once, then one alert per issue per hour. Light in the top bar.
+- **Money check:** installments due (accounts app + client groups) and spending over 80% of the project's BOQ. Trade split is guessed from expense descriptions (`tradeOf`).
+- **BOQ export:** indicative price column (only gypsum boards and AC have prices), separate sheet for items outside the basic package. With a project name it saves area and height in the calculator, flagged `takeoff`, never used as a budget.
+- **UI:** modals share the dark tokens; `.board` dock rules are scoped to `#board.board`. In regexes over Arabic text never use `\W` (it matches Arabic letters); use `\p{L}` with `u`.
+- Tested in the container with fake Telegram, WhatsApp, Gemini and Claude. NOT tested: the real services, AutoCAD, real answer quality, Windows sleep behaviour.
+- Left out on purpose: Sarah's twice-weekly idea (Islam's spec didn't include it).
+
+## Approved next: 0.30 (was "0.28")
 (Item 10 "calendar deadlines per person" is covered by 0.25's unified calendar.)
 9. Supplier sites list in Settings + daily morning price update by Boussy & Mahmoud into a growing materials DB (start from /mnt/project-files/boq-methods/supplier-prices.json; bnaia API best).
 10. Calendar notes/deadlines with date+time for a specific person.

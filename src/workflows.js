@@ -384,7 +384,7 @@ class WorkflowEngine {
         const r = await this.deps.brain.structured('kiro', prompt, { type: 'object', properties: { report: { type: 'string' } }, required: ['report'] }, { effort: 'medium', timeoutMs: 180000 });
         reportText = String(r.report || '').trim();
       }
-      const cut = reportText.search(/^\W*HOOKS\W*:?\W*$/m);
+      const cut = reportText.search(/^[^\p{L}\p{N}\n]*HOOKS[^\p{L}\p{N}\n]*$/mu);
       if (cut > 0) {
         this.deps.style?.addOutputs('kiro', 'radar', reportText.slice(cut).split('\n').slice(1).map((x) => x.replace(/^[\s\-*•\d.)]+/, '').trim()).filter((x) => x.length > 3).slice(0, 6));
         reportText = reportText.slice(0, cut).trim();
